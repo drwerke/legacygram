@@ -1,0 +1,1011 @@
+/* de: Localizable.strings. Fill in every "" with the translation of the English comment above it.
+ * Keep every %@ %ld %d (same order, or positional %1$@ %2$ld); \" and \n as in English. See docs/TRANSLATING.md. */
+
+/* Legacygram UI strings (English). Keys must match in every .lproj: run `make -C ios lint`. */
+
+/* English: Legacygram */
+"app.name" = "Legacygram";
+/* English: OK */
+"alert.ok" = "OK";
+/* English: Cancel */
+"alert.cancel" = "Abbrechen";
+/* English: Chat on Telegram from your iOS 6 device. */
+"welcome.description" = "Chatte auf Telegram mit deinem iOS-6-Gerät.";
+/* English: Unofficial client. Not affiliated with or endorsed by Telegram. */
+"welcome.unofficial" = "Inoffizieller Client. Weder mit Telegram verbunden noch von Telegram unterstützt.";
+/* English: Start Messaging */
+"welcome.start" = "Los geht’s";
+/* English: Your Phone */
+"phone.title" = "Deine Nummer";
+/* English: Next */
+"phone.next" = "Weiter";
+/* English: Phone number */
+"phone.number.placeholder" = "Telefonnummer";
+/* English: Choose a country */
+"phone.country.choose" = "Land wählen";
+/* English: Please confirm your country code and enter your phone number. */
+"phone.explanation" = "Bitte bestätige deine Landesvorwahl und gib deine Telefonnummer ein.";
+/* English: Please enter your country code and your full phone number. */
+"phone.invalid_input" = "Bitte gib deine Landesvorwahl und die vollständige Telefonnummer ein.";
+/* English: Is this the correct number? */
+"phone.confirm.title" = "Ist diese Nummer richtig?";
+/* English: Edit */
+"phone.confirm.edit" = "Ändern";
+/* English: Yes */
+"phone.confirm.yes" = "Ja";
+/* English: Test server */
+"phone.test.label" = "Testserver";
+/* English: You are on the Telegram test server. Use a test number 99966XYYYY, where X is the DC number (1 to 3). The login code is X repeated five times, for example 22222. */
+"phone.test.note" = "Du bist auf dem Telegram-Testserver. Verwende eine Testnummer 99966XYYYY, wobei X die DC-Nummer ist (1 bis 3). Der Login-Code ist X fünfmal wiederholt, zum Beispiel 22222.";
+/* English: Country */
+"country.title" = "Land";
+/* English: Search */
+"country.search" = "Suchen";
+/* English: Test numbers */
+"country.test" = "Testnummern";
+/* English: Next */
+"code.next" = "Weiter";
+/* English: Code */
+"code.placeholder" = "Code";
+/* English: Didn't get the code? */
+"code.resend" = "Keinen Code erhalten?";
+/* English: You can request the code again in %ld:%02ld */
+"code.resend.countdown" = "Du kannst den Code in %ld:%02ld erneut anfordern";
+/* English: We have sent the code to the Telegram app on your other device. Enter it below. */
+"code.type.app" = "Wir haben den Code an die Telegram-App auf deinem anderen Gerät gesendet. Gib ihn unten ein.";
+/* English: We have sent an SMS with the activation code to your phone. Enter it below. */
+"code.type.sms" = "Wir haben dir eine SMS mit dem Aktivierungscode geschickt. Gib ihn unten ein.";
+/* English: We will call you and dictate the code. Enter it below. */
+"code.type.call" = "Wir rufen dich an und diktieren dir den Code. Gib ihn unten ein.";
+/* English: We will call you from a number that starts with %@. Do not answer: enter the last digits of that number below. */
+"code.type.flash" = "Wir rufen dich von einer Nummer an, die mit %@ beginnt. Nimm nicht ab: Gib unten die letzten Ziffern dieser Nummer ein.";
+/* English: We have sent the code to your e-mail address %@. Enter it below. */
+"code.type.email" = "Wir haben den Code an deine E-Mail-Adresse %@ gesendet. Gib ihn unten ein.";
+/* English: The code is available at: %@ */
+"code.type.fragment" = "Der Code ist verfügbar unter: %@";
+/* English: Enter the secret word or phrase. It starts with: %@ */
+"code.type.word" = "Gib das geheime Wort oder die Wortfolge ein. Es beginnt mit: %@";
+/* English: Password */
+"password.title" = "Passwort";
+/* English: Next */
+"password.next" = "Weiter";
+/* English: Password */
+"password.placeholder" = "Passwort";
+/* English: Your account is protected with an additional password. Please enter it. */
+"password.explanation" = "Dein Account ist mit einem zusätzlichen Passwort geschützt. Bitte gib es ein.";
+/* English: Hint: %@ */
+"password.hint" = "Hinweis: %@";
+/* English: Forgot password? */
+"password.forgot" = "Passwort vergessen?";
+/* English: Recovering a forgotten password must be done from an official Telegram app on a device where you are still logged in. This unofficial client cannot reset it. */
+"password.forgot.text" = "Ein vergessenes Passwort muss in einer offiziellen Telegram-App auf einem Gerät zurückgesetzt werden, auf dem du noch angemeldet bist. Dieser inoffizielle Client kann es nicht zurücksetzen.";
+/* English: Your Name */
+"signup.title" = "Dein Name";
+/* English: Done */
+"signup.next" = "Fertig";
+/* English: First name */
+"signup.first" = "Vorname";
+/* English: Last name (optional) */
+"signup.last" = "Nachname (optional)";
+/* English: There is no account for this number yet. New accounts normally have to be created with the official app, so creating one here may be refused. */
+"signup.explanation" = "Für diese Nummer gibt es noch keinen Account. Neue Accounts müssen normalerweise mit der offiziellen App erstellt werden, daher kann das Erstellen hier abgelehnt werden.";
+/* English: Please enter your first name. */
+"signup.name_required" = "Bitte gib deinen Vornamen ein.";
+/* English: Contacts */
+"tab.contacts" = "Kontakte";
+/* English: Chats */
+"tab.chats" = "Chats";
+/* English: Settings */
+"tab.settings" = "Einstellungen";
+/* English: Settings */
+"settings.title" = "Einstellungen";
+/* English: No name */
+"settings.noname" = "Kein Name";
+/* English: Connection */
+"settings.status" = "Verbindung";
+/* English: Data center */
+"settings.dc" = "Rechenzentrum";
+/* English: DC %ld (test) */
+"settings.dc.test" = "DC %ld (Test)";
+/* English: Connected */
+"settings.conn.connected" = "Verbunden";
+/* English: Connecting... */
+"settings.conn.connecting" = "Verbinden...";
+/* English: Waiting for network... */
+"settings.conn.waiting" = "Warte auf Netzwerk...";
+/* English: Paused */
+"settings.conn.paused" = "Pausiert";
+/* English: Key rejected */
+"settings.conn.blocked" = "Schlüssel abgelehnt";
+/* English: Version */
+"settings.version" = "Version";
+/* English: Legacygram is an unofficial client. It is not affiliated with or endorsed by Telegram. */
+"settings.unofficial" = "Legacygram ist ein inoffizieller Client. Er ist weder mit Telegram verbunden noch von Telegram unterstützt.";
+/* English: Emoji graphics: Twemoji, CC-BY 4.0, © Twitter, Inc. and other contributors, © Jason Sofonia and Justine De Caires. */
+"settings.credits" = "Emoji-Grafiken: Twemoji, CC-BY 4.0, © Twitter, Inc. und weitere Mitwirkende, © Jason Sofonia und Justine De Caires.";
+/* English: Log Out */
+"settings.logout" = "Abmelden";
+/* English: Are you sure you want to log out? */
+"settings.logout.confirm" = "Möchtest du dich wirklich abmelden?";
+/* English: Connecting... */
+"launch.connecting" = "Verbinden...";
+/* English: No connection. Waiting for the network... */
+"launch.waiting" = "Keine Verbindung. Warte auf das Netzwerk...";
+/* English: Try Again */
+"launch.retry" = "Erneut versuchen";
+/* English: Logged Out */
+"loggedout.title" = "Abgemeldet";
+/* English: Your session was closed by the server, for example from another device. Please sign in again. */
+"loggedout.message" = "Deine Sitzung wurde vom Server beendet, zum Beispiel von einem anderen Gerät aus. Bitte melde dich erneut an.";
+/* English: Unknown Key */
+"keyrejected.title" = "Unbekannter Schlüssel";
+/* English: The server (or someone on the network) reported that it does not know the stored encryption key. This can be a temporary server problem or an attack on the connection. Your session has NOT been deleted. Try again, or delete the local session and sign in anew. */
+"keyrejected.message" = "Der Server (oder jemand im Netzwerk) hat gemeldet, dass er den gespeicherten Verschlüsselungsschlüssel nicht kennt. Das kann ein vorübergehendes Serverproblem oder ein Angriff auf die Verbindung sein. Deine Sitzung wurde NICHT gelöscht. Versuche es erneut oder lösche die lokale Sitzung und melde dich neu an.";
+/* English: Try again */
+"keyrejected.retry" = "Erneut versuchen";
+/* English: Delete local session */
+"keyrejected.delete" = "Lokale Sitzung löschen";
+/* English: This removes the stored keys and login from this device without telling the server. You will have to sign in again. The old session may stay listed in your other devices. */
+"keyrejected.confirm" = "Dadurch werden die gespeicherten Schlüssel und der Login von diesem Gerät entfernt, ohne den Server zu informieren. Du musst dich neu anmelden. Die alte Sitzung bleibt eventuell in deinen anderen Geräten aufgelistet.";
+/* English: Delete session */
+"keyrejected.confirm.delete" = "Sitzung löschen";
+/* English: This phone number is not valid. Please check it and try again. */
+"error.phone_invalid" = "Diese Telefonnummer ist ungültig. Bitte prüfe sie und versuche es erneut.";
+/* English: This phone number is banned. */
+"error.phone_banned" = "Diese Telefonnummer ist gesperrt.";
+/* English: The code is not correct. Please try again. */
+"error.code_invalid" = "Der Code ist nicht korrekt. Bitte versuche es erneut.";
+/* English: The code has expired. Please request a new one. */
+"error.code_expired" = "Der Code ist abgelaufen. Bitte fordere einen neuen an.";
+/* English: The password is not correct. Please try again. */
+"error.password_invalid" = "Das Passwort ist nicht korrekt. Bitte versuche es erneut.";
+/* English: Telegram did not accept the API keys. Enter a valid api_id and api_hash under Settings, API keys. */
+"error.api_id_invalid" = "Telegram hat die API-Schlüssel nicht akzeptiert. Gib unter Einstellungen, API-Schlüssel eine gültige api_id und einen gültigen api_hash ein.";
+/* English (one): Too many attempts. Please try again in %ld minute. */
+"error.flood.minutes.count.one" = "Zu viele Versuche. Bitte versuche es in %ld Minute erneut.";
+/* English (other): Too many attempts. Please try again in %ld minutes. */
+"error.flood.minutes.count.other" = "Zu viele Versuche. Bitte versuche es in %ld Minuten erneut.";
+
+/* English (one): Too many attempts. Please try again in %ld hour. */
+"error.flood.hours.count.one" = "Zu viele Versuche. Bitte versuche es in %ld Stunde erneut.";
+/* English (other): Too many attempts. Please try again in %ld hours. */
+"error.flood.hours.count.other" = "Zu viele Versuche. Bitte versuche es in %ld Stunden erneut.";
+
+/* English: The server returned an error: %@ */
+"error.server" = "Der Server hat einen Fehler gemeldet: %@";
+/* English: Could not reach the server. Please check your internet connection. */
+"error.network" = "Der Server ist nicht erreichbar. Bitte prüfe deine Internetverbindung.";
+/* English: A security check failed and the connection was closed. If this keeps happening, do not use this network. */
+"error.security" = "Eine Sicherheitsprüfung ist fehlgeschlagen und die Verbindung wurde getrennt. Wenn das öfter passiert, nutze dieses Netzwerk nicht.";
+/* English: No valid API keys are set. Enter them on the API keys screen. */
+"error.not_configured" = "Es sind keine gültigen API-Schlüssel gesetzt. Gib sie im Bildschirm „API-Schlüssel“ ein.";
+/* English: The app is not connected right now. Please try again. */
+"error.offline" = "Die App ist gerade nicht verbunden. Bitte versuche es erneut.";
+/* English: The connection was interrupted. Please try again. */
+"error.interrupted" = "Die Verbindung wurde unterbrochen. Bitte versuche es erneut.";
+/* English: The network client could not be started (schema file missing). */
+"error.internal" = "Der Netzwerk-Client konnte nicht gestartet werden (Schema-Datei fehlt).";
+/* English: Telegram asks for a sign-in step that this client cannot do yet (for example setting up a login e-mail, or a paid verification). Sign in once with the official Telegram app, then try again. */
+"error.unsupported" = "Telegram verlangt einen Anmeldeschritt, den dieser Client noch nicht unterstützt (zum Beispiel eine Login-E-Mail einrichten oder eine kostenpflichtige Verifizierung). Melde dich einmal mit der offiziellen Telegram-App an und versuche es dann erneut.";
+/* English: You have been logged out. */
+"error.logged_out" = "Du wurdest abgemeldet.";
+/* English: The server did not recognize the stored key. */
+"error.key_rejected" = "Der Server hat den gespeicherten Schlüssel nicht erkannt.";
+/* English: Unexpected error (%ld). */
+"error.unexpected" = "Unerwarteter Fehler (%ld).";
+
+/* Chats */
+/* English: Search */
+"chats.search" = "Suchen";
+/* English: You have no conversations yet. */
+"chats.empty" = "Du hast noch keine Unterhaltungen.";
+/* English: Archived Chats */
+"archive.title" = "Archivierte Chats";
+/* English: No archived chats.\nSwipe a chat to the left and tap Archive to move it here. */
+"archive.empty" = "Keine archivierten Chats.\nWische einen Chat nach links und tippe auf Archivieren, um ihn hierher zu verschieben.";
+/* English: Archive */
+"archive.archive" = "Archivieren";
+/* English: Unarchive */
+"archive.unarchive" = "Aus Archiv";
+/* English: You */
+"chat.you" = "Du";
+/* English: Someone */
+"chat.someone" = "Jemand";
+/* English: Saved Messages */
+"chat.saved" = "Gespeicherte Nachrichten";
+/* English: Deleted Account */
+"chat.deleted" = "Gelöschter Account";
+/* English: Unknown */
+"chat.unknown" = "Unbekannt";
+/* English: edited */
+"chat.edited" = "bearbeitet";
+/* English: Send */
+"chat.send" = "Senden";
+/* English: Message */
+"chat.input.a11y" = "Nachricht";
+/* English: No messages here yet. */
+"chat.empty" = "Hier sind noch keine Nachrichten.";
+/* English: bot */
+"chat.bot" = "Bot";
+/* English: channel */
+"chat.channel" = "Kanal";
+/* English (one): %ld subscriber */
+"chat.subscribers.count.one" = "%ld Abonnent";
+/* English (other): %ld subscribers */
+"chat.subscribers.count.other" = "%ld Abonnenten";
+
+/* English (one): %ld member */
+"chat.members.count.one" = "%ld Mitglied";
+/* English (other): %ld members */
+"chat.members.count.other" = "%ld Mitglieder";
+
+/* English: You can no longer send messages to this chat. */
+"chat.readonly" = "Du kannst in diesem Chat keine Nachrichten mehr senden.";
+/* English: Only the admins of this channel can post. */
+"chat.readonly.channel" = "Nur Admins dieses Kanals können posten.";
+/* English: This message was not sent. */
+"chat.failed.title" = "Diese Nachricht wurde nicht gesendet.";
+/* English: Try Again */
+"chat.retry" = "Erneut versuchen";
+/* English: Delete */
+"chat.delete" = "Löschen";
+/* English: Open in Safari */
+"chat.link.open" = "In Safari öffnen";
+/* English (one): %ld unread */
+"a11y.unread.count.one" = "%ld ungelesen";
+/* English (other): %ld unread */
+"a11y.unread.count.other" = "%ld ungelesen";
+
+/* English: marked as unread */
+"a11y.marked_unread" = "als ungelesen markiert";
+/* English: muted */
+"a11y.muted" = "stummgeschaltet";
+/* English: pinned */
+"a11y.pinned" = "angeheftet";
+/* English: not sent */
+"a11y.failed" = "nicht gesendet";
+/* English: sending */
+"a11y.sending" = "wird gesendet";
+/* English: sent */
+"a11y.sent" = "gesendet";
+/* English: read */
+"a11y.read" = "gelesen";
+/* English: [Photo] */
+"msg.photo" = "[Foto]";
+/* English: [Video] */
+"msg.video" = "[Video]";
+/* English: Voice message */
+"msg.voice" = "Sprachnachricht";
+/* English: [Audio] */
+"msg.audio" = "[Audio]";
+/* English: Sticker */
+"msg.sticker" = "Sticker";
+/* English: Sticker set: %@ */
+"sticker.set" = "Sticker-Set: %@";
+/* English: Set not shown */
+"sticker.unknown_set" = "Set nicht angezeigt";
+/* English: [GIF] */
+"msg.gif" = "[GIF]";
+/* English: [Video message] */
+"msg.round" = "[Videonachricht]";
+/* English: [File] */
+"msg.file" = "[Datei]";
+/* English: [Contact] */
+"msg.contact" = "[Kontakt]";
+/* English: [Location] */
+"msg.location" = "[Standort]";
+/* English: [Poll] */
+"msg.poll" = "[Umfrage]";
+/* English: [Unsupported message] */
+"msg.unsupported" = "[Nicht unterstützte Nachricht]";
+/* English: %@ created the group “%@” */
+"svc.created" = "%@ hat die Gruppe „%@“ erstellt";
+/* English: You created the group “%@” */
+"svc.created.you" = "Du hast die Gruppe „%@“ erstellt";
+/* English: %@ changed the group name to “%@” */
+"svc.title" = "%@ hat den Gruppennamen in „%@“ geändert";
+/* English: You changed the group name to “%@” */
+"svc.title.you" = "Du hast den Gruppennamen in „%@“ geändert";
+/* English: %@ changed the group photo */
+"svc.photo" = "%@ hat das Gruppenfoto geändert";
+/* English: You changed the group photo */
+"svc.photo.you" = "Du hast das Gruppenfoto geändert";
+/* English: %@ removed the group photo */
+"svc.photo_removed" = "%@ hat das Gruppenfoto entfernt";
+/* English: You removed the group photo */
+"svc.photo_removed.you" = "Du hast das Gruppenfoto entfernt";
+/* English: %@ added %@ */
+"svc.added" = "%@ hat %@ hinzugefügt";
+/* English: You added %@ */
+"svc.added.you" = "Du hast %@ hinzugefügt";
+/* English: %@ removed %@ */
+"svc.removed" = "%@ hat %@ entfernt";
+/* English: You removed %@ */
+"svc.removed.you" = "Du hast %@ entfernt";
+/* English: %@ left the group */
+"svc.left" = "%@ hat die Gruppe verlassen";
+/* English: You left the group */
+"svc.left.you" = "Du hast die Gruppe verlassen";
+/* English: %@ joined the group */
+"svc.joined" = "%@ ist der Gruppe beigetreten";
+/* English: You joined the group */
+"svc.joined.you" = "Du bist der Gruppe beigetreten";
+/* English: %@ pinned a message */
+"svc.pinned" = "%@ hat eine Nachricht angeheftet";
+/* English: You pinned a message */
+"svc.pinned.you" = "Du hast eine Nachricht angeheftet";
+/* English: Channel “%@” created */
+"svc.channel_created" = "Kanal „%@“ erstellt";
+/* English: This group was upgraded to a supergroup */
+"svc.upgraded" = "Diese Gruppe wurde zu einer Supergruppe aufgerüstet";
+/* English: Call */
+"svc.call" = "Anruf";
+/* English: %@ joined Telegram */
+"svc.contact_joined" = "%@ ist jetzt bei Telegram";
+/* English: Service message */
+"svc.other" = "Dienstnachricht";
+
+/* contacts, presence, offline states */
+/* English: online */
+"status.online" = "online";
+/* English: last seen just now */
+"status.now" = "zuletzt online gerade eben";
+/* English (one): last seen %ld minute ago */
+"status.min.count.one" = "zuletzt online vor %ld Minute";
+/* English (other): last seen %ld minutes ago */
+"status.min.count.other" = "zuletzt online vor %ld Minuten";
+
+/* English: last seen today at %@ */
+"status.today" = "zuletzt online heute um %@";
+/* English: last seen yesterday at %@ */
+"status.yesterday" = "zuletzt online gestern um %@";
+/* English: last seen %@ */
+"status.date" = "zuletzt online %@";
+/* English: last seen recently */
+"status.recently" = "zuletzt online kürzlich";
+/* English: last seen within a week */
+"status.week" = "zuletzt online innerhalb einer Woche";
+/* English: last seen within a month */
+"status.month" = "zuletzt online innerhalb eines Monats";
+/* English: last seen a long time ago */
+"status.unknown" = "zuletzt online vor langer Zeit";
+/* English: No connection.\nYour chats will appear as soon as the network is available. */
+"chats.offline" = "Keine Verbindung.\nDeine Chats erscheinen, sobald das Netzwerk verfügbar ist.";
+/* English: No connection.\nMessages of this chat will appear as soon as the network is available. */
+"chat.offline" = "Keine Verbindung.\nDie Nachrichten dieses Chats erscheinen, sobald das Netzwerk verfügbar ist.";
+/* English: New message */
+"a11y.compose" = "Neue Nachricht";
+/* English: Add contact */
+"a11y.contact.add" = "Kontakt hinzufügen";
+/* English: Search */
+"contacts.search" = "Suchen";
+/* English: Search on Telegram: @%@ */
+"contacts.search.telegram" = "Auf Telegram suchen: @%@";
+/* English: You have no contacts yet.\nTap + to add one by phone number, or search a username. */
+"contacts.empty" = "Du hast noch keine Kontakte.\nTippe auf +, um einen per Telefonnummer hinzuzufügen, oder suche nach einem Benutzernamen.";
+/* English: No connection.\nYour contacts will appear as soon as the network is available. */
+"contacts.offline" = "Keine Verbindung.\nDeine Kontakte erscheinen, sobald das Netzwerk verfügbar ist.";
+/* English: No Telegram user or chat found with the username @%@. */
+"contacts.notfound" = "Kein Telegram-Benutzer und kein Chat mit dem Benutzernamen @%@ gefunden.";
+/* English: Delete contact */
+"contacts.delete" = "Kontakt löschen";
+/* English: Delete %@ from your contacts? */
+"contacts.delete.confirm" = "%@ aus deinen Kontakten löschen?";
+/* English: New Message */
+"contacts.pick.title" = "Neue Nachricht";
+/* English: New Contact */
+"newcontact.title" = "Neuer Kontakt";
+/* English: Save */
+"newcontact.save" = "Sichern";
+/* English: First name */
+"newcontact.first" = "Vorname";
+/* English: Last name (optional) */
+"newcontact.last" = "Nachname (optional)";
+/* English: The contact is saved in your Telegram account. Legacygram reads the address book of this phone only if you turn on address book sync in Settings. */
+"newcontact.explanation" = "Der Kontakt wird in deinem Telegram-Account gespeichert. Legacygram liest das Adressbuch dieses Telefons nur, wenn du in den Einstellungen die Adressbuch-Synchronisierung aktivierst.";
+/* English: Enter the phone number and at least a first name. */
+"newcontact.invalid" = "Gib die Telefonnummer und mindestens einen Vornamen ein.";
+/* English: This number is not registered on Telegram. */
+"newcontact.notfound" = "Diese Nummer ist nicht bei Telegram registriert.";
+
+/* Photos */
+/* English: Save to Photos */
+"viewer.save" = "In Fotos sichern";
+/* English: Copy */
+"viewer.copy" = "Kopieren";
+/* English: Saved */
+"viewer.saved" = "Gesichert";
+/* English: No access to Photos */
+"viewer.denied.title" = "Kein Zugriff auf Fotos";
+/* English: Allow Legacygram to use your photos in Settings > Privacy > Photos, then try again. */
+"viewer.denied.body" = "Erlaube Legacygram in Einstellungen > Datenschutz > Fotos den Zugriff auf deine Fotos und versuche es erneut.";
+/* English: Could not save */
+"viewer.save_failed.title" = "Sichern fehlgeschlagen";
+/* English: The photo could not be saved to your library. */
+"viewer.save_failed.body" = "Das Foto konnte nicht in deiner Mediathek gesichert werden.";
+/* English: The photo could not be loaded.\nTap to try again. */
+"viewer.load_failed" = "Das Foto konnte nicht geladen werden.\nTippe, um es erneut zu versuchen.";
+/* English: No connection.\nTap to try again when the network is back. */
+"viewer.offline" = "Keine Verbindung.\nTippe, um es erneut zu versuchen, sobald das Netzwerk wieder da ist.";
+/* English: Photo */
+"a11y.photo" = "Foto";
+/* English: Actions */
+"a11y.viewer_actions" = "Aktionen";
+
+/* Address book sync */
+/* English: Address book */
+"settings.book" = "Adressbuch";
+/* English: Address book */
+"book.title" = "Adressbuch";
+/* English: Off */
+"book.row.off" = "Aus";
+/* English: On */
+"book.row.on" = "An";
+/* English: In progress */
+"book.row.working" = "Läuft";
+/* English: Sync address book */
+"book.switch" = "Adressbuch synchronisieren";
+/* English: Find your friends on Telegram */
+"book.consent.title" = "Finde deine Freunde auf Telegram";
+/* English: If you tap Sync:\n\n- The names and phone numbers of the people in this phone's address book are sent to Telegram's servers, and nowhere else.\n- Numbers of people who do not use Telegram are sent too, and Telegram keeps them.\n- If someone is already in your Telegram contacts, the name saved for them is replaced by the name in your address book.\n- Nothing else is read: no photos, e-mails or notes.\n\nYou can turn this off and delete what was uploaded at any time from the Address book screen in Settings. iOS may now ask you to allow access to your contacts. */
+"book.consent.body" = "Wenn du auf Synchronisieren tippst:\n\n- Die Namen und Telefonnummern der Personen im Adressbuch dieses Telefons werden an die Server von Telegram gesendet und nirgendwohin sonst.\n- Auch Nummern von Personen, die Telegram nicht nutzen, werden gesendet und von Telegram gespeichert.\n- Ist jemand bereits in deinen Telegram-Kontakten, wird der dafür gespeicherte Name durch den Namen aus deinem Adressbuch ersetzt.\n- Sonst wird nichts gelesen: keine Fotos, E-Mails oder Notizen.\n\nDu kannst das jederzeit im Bildschirm Adressbuch in den Einstellungen ausschalten und das Hochgeladene löschen. iOS fragt dich möglicherweise gleich nach dem Zugriff auf deine Kontakte.";
+/* English: Sync */
+"book.consent.sync" = "Synchronisieren";
+/* English: Legacygram is not allowed to read your contacts. You can change this in Settings > Privacy > Contacts. */
+"book.access.denied" = "Legacygram darf deine Kontakte nicht lesen. Du kannst das in Einstellungen > Datenschutz > Kontakte ändern.";
+/* English: Access to contacts is restricted on this device (for example by parental controls), so Legacygram cannot read them. This can be changed in Settings > General > Restrictions. */
+"book.access.restricted" = "Der Zugriff auf Kontakte ist auf diesem Gerät eingeschränkt (zum Beispiel durch die Kindersicherung), daher kann Legacygram sie nicht lesen. Das lässt sich in Einstellungen > Allgemein > Einschränkungen ändern.";
+/* English: The encrypted storage is not ready yet. Nothing was uploaded. Try again in a minute. */
+"book.err.nokey" = "Der verschlüsselte Speicher ist noch nicht bereit. Es wurde nichts hochgeladen. Versuche es in einer Minute erneut.";
+/* English: Not ready yet. Check your connection and try again in a moment. */
+"book.err.notready" = "Noch nicht bereit. Prüfe deine Verbindung und versuche es gleich erneut.";
+/* English: The address book could not be read. Nothing was uploaded. */
+"book.err.read" = "Das Adressbuch konnte nicht gelesen werden. Es wurde nichts hochgeladen.";
+/* English: This phone has no record of uploaded contacts, so there is nothing to delete from here. */
+"book.err.nothing" = "Dieses Telefon hat keine Aufzeichnung hochgeladener Kontakte, daher gibt es von hier aus nichts zu löschen.";
+/* English: Off. Legacygram does not read your address book and sends nothing. */
+"book.footer.off" = "Aus. Legacygram liest dein Adressbuch nicht und sendet nichts.";
+/* English: Sync is off. Contacts uploaded earlier are still on Telegram until you delete them below. */
+"book.footer.off_uploaded" = "Die Synchronisierung ist aus. Früher hochgeladene Kontakte bleiben bei Telegram, bis du sie unten löschst.";
+/* English: Names and phone numbers from this phone's address book are sent to Telegram. A new sync runs at most once a day, only while the app is open. */
+"book.footer.on" = "Namen und Telefonnummern aus dem Adressbuch dieses Telefons werden an Telegram gesendet. Eine neue Synchronisierung läuft höchstens einmal am Tag und nur bei geöffneter App.";
+/* English: This phone has no record of uploaded numbers. If the saved data was lost, Telegram may still keep numbers from an earlier sync. */
+"book.footer.lost" = "Dieses Telefon hat keine Aufzeichnung hochgeladener Nummern. Falls die gespeicherten Daten verloren gingen, hat Telegram vielleicht noch Nummern einer früheren Synchronisierung.";
+/* English: People who were already in your Telegram contacts before the sync stay there. */
+"book.footer.delete" = "Personen, die schon vor der Synchronisierung in deinen Telegram-Kontakten waren, bleiben dort.";
+/* English: Reading the address book... */
+"book.progress.reading" = "Adressbuch wird gelesen...";
+/* English: Waiting for the connection. It continues by itself. */
+"book.progress.net" = "Warte auf die Verbindung. Es geht von selbst weiter.";
+/* English: Telegram asked to wait a little. It continues by itself. */
+"book.progress.wait" = "Telegram hat um etwas Geduld gebeten. Es geht von selbst weiter.";
+/* English: Uploading... %ld of %ld */
+"book.progress.sync" = "Hochladen... %ld von %ld";
+/* English: Removing contacts... %ld of %ld */
+"book.progress.deleting" = "Kontakte werden entfernt... %ld von %ld";
+/* English: The last attempt stopped (%@). You can try again below. */
+"book.progress.failed" = "Der letzte Versuch wurde abgebrochen (%@). Du kannst es unten erneut versuchen.";
+/* English: The last attempt stopped. You can try again below. */
+"book.progress.failed2" = "Der letzte Versuch wurde abgebrochen. Du kannst es unten erneut versuchen.";
+/* English: Last sync */
+"book.last" = "Letzte Synchronisierung";
+/* English: Never */
+"book.never" = "Nie";
+/* English: Numbers uploaded */
+"book.uploaded" = "Hochgeladene Nummern";
+/* English: Found on Telegram */
+"book.found" = "Auf Telegram gefunden";
+/* English: Sync now */
+"book.syncnow" = "Jetzt synchronisieren";
+/* English: Delete uploaded contacts */
+"book.delete" = "Hochgeladene Kontakte löschen";
+/* English: Continue deleting */
+"book.delete.continue" = "Löschen fortsetzen";
+/* English: Stop syncing your address book. Do you also want to delete what was uploaded? */
+"book.off.title" = "Synchronisierung des Adressbuchs beenden. Möchtest du auch das Hochgeladene löschen?";
+/* English: Stop and delete uploaded contacts */
+"book.off.delete" = "Beenden und Kontakte löschen";
+/* English: Stop, keep uploaded contacts */
+"book.off.keep" = "Beenden, Kontakte behalten";
+/* English: Delete uploaded contacts. People who were already your contacts before stay. With the first choice, numbers of people not on Telegram remain saved in your account. Sync will be turned off. */
+"book.delete.title" = "Hochgeladene Kontakte löschen. Personen, die schon vorher deine Kontakte waren, bleiben. Bei der ersten Option bleiben Nummern von Personen ohne Telegram in deinem Account gespeichert. Die Synchronisierung wird ausgeschaltet.";
+/* English: Remove only the contacts added by Legacygram */
+"book.delete.matched" = "Nur von Legacygram hinzugefügte Kontakte entfernen";
+/* English: Also erase saved numbers of non-users */
+"book.delete.all" = "Auch gespeicherte Nummern von Nicht-Nutzern löschen";
+/* English: Erase saved numbers? */
+"book.erase.title" = "Gespeicherte Nummern löschen?";
+/* English: This also erases the phone numbers saved on your Telegram account for people who are not on Telegram, including numbers uploaded by your other devices and apps. People who were already your contacts before stay. */
+"book.erase.body" = "Damit werden auch die in deinem Telegram-Account gespeicherten Telefonnummern von Personen gelöscht, die nicht bei Telegram sind, einschließlich Nummern, die von deinen anderen Geräten und Apps hochgeladen wurden. Personen, die schon vorher deine Kontakte waren, bleiben.";
+/* English: Erase */
+"book.erase.confirm" = "Löschen";
+/* English: Find friends from your address book */
+"book.contacts.hint" = "Finde Freunde aus deinem Adressbuch";
+
+/* Server choice, production errors */
+/* English: Server */
+"server.title" = "Server";
+/* English: Telegram */
+"server.name.public" = "Telegram";
+/* English: Test server */
+"server.name.test" = "Testserver";
+/* English: Server: %@ */
+"server.link" = "Server: %@";
+/* English: Telegram is the public server, where your real account lives. The test server is for developers: it has separate accounts and chats. */
+"server.explain" = "Telegram ist der öffentliche Server, auf dem dein echter Account liegt. Der Testserver ist für Entwickler: Er hat eigene Accounts und Chats.";
+/* English: Switch to %@? */
+"server.switch.title" = "Zu %@ wechseln?";
+/* English: You will not be logged out. Each server keeps its own login and data, so you may have to sign in there. */
+"server.switch.message" = "Du wirst nicht abgemeldet. Jeder Server hat seinen eigenen Login und eigene Daten, daher musst du dich dort eventuell anmelden.";
+/* English: Switch */
+"server.switch.confirm" = "Wechseln";
+/* English: Server */
+"settings.server" = "Server";
+/* English: Too many login attempts with this number. Please try again later. */
+"error.phone_flood" = "Zu viele Anmeldeversuche mit dieser Nummer. Bitte versuche es später erneut.";
+/* English: Too many wrong passwords. Please wait a while before trying again. */
+"error.password_flood" = "Zu viele falsche Passwörter. Bitte warte eine Weile, bevor du es erneut versuchst.";
+/* English: Telegram blocked this api_id because too many people used it. Create your own pair at my.telegram.org and enter it under API keys. */
+"error.api_id_flood" = "Telegram hat diese api_id gesperrt, weil zu viele Leute sie benutzt haben. Erstelle dein eigenes Paar auf my.telegram.org und gib es unter API-Schlüssel ein.";
+/* English: Telegram no longer accepts this version of the app for signing in. Please check for a newer Legacygram. */
+"error.update_app" = "Telegram akzeptiert diese Version der App nicht mehr für die Anmeldung. Bitte suche nach einer neueren Legacygram-Version.";
+
+/* Notifications */
+/* English: Notifications */
+"notifications.title" = "Mitteilungen";
+/* English: On */
+"notifications.on" = "An";
+/* English: Off */
+"notifications.off" = "Aus";
+/* English: Notifications */
+"notifications.enable" = "Mitteilungen";
+/* English: Show a banner or a notification, play a sound and put the number of unread chats on the icon when a message arrives. Muted chats stay silent. */
+"notifications.footer.main" = "Zeigt bei neuen Nachrichten ein Banner oder eine Mitteilung, spielt einen Ton ab und zeigt die Anzahl ungelesener Chats am Symbol. Stummgeschaltete Chats bleiben still.";
+/* English: Stay connected in background */
+"notifications.background" = "Im Hintergrund verbunden bleiben";
+/* English: Keeps the connection open so that messages reach you while the app is closed. It uses more battery. IMPORTANT: if you quit the app from the app switcher (swipe it away), notifications STOP until you open it again; press the Home button instead. They also stop after a restart until you unlock the device and open the app. */
+"notifications.footer.background" = "Hält die Verbindung offen, damit Nachrichten dich auch bei geschlossener App erreichen. Das verbraucht mehr Akku. WICHTIG: Wenn du die App im App-Umschalter beendest (wegwischen), STOPPEN die Mitteilungen, bis du sie wieder öffnest; drücke stattdessen die Home-Taste. Sie stoppen auch nach einem Neustart, bis du das Gerät entsperrst und die App öffnest.";
+/* English: Message preview */
+"notifications.preview" = "Nachrichtenvorschau";
+/* English: Sound */
+"notifications.sound" = "Ton";
+/* English: When the preview is off, notifications only say \"New message\", without the name or the text. */
+"notifications.footer.preview" = "Ist die Vorschau aus, steht in Mitteilungen nur „Neue Nachricht“, ohne Name und Text.";
+/* English: New message */
+"notify.generic" = "Neue Nachricht";
+/* English (one): %ld new message */
+"notify.summary.count.one" = "%ld neue Nachricht";
+/* English (other): %ld new messages */
+"notify.summary.count.other" = "%ld neue Nachrichten";
+
+/* English: %@: %@ */
+"notify.chat" = "%@: %@";
+/* English: %@ @ %@: %@ */
+"notify.group" = "%@ @ %@: %@";
+
+/* Message actions, forward picker and profiles */
+/* English: Forward */
+"chat.menu.forward" = "Weiterleiten";
+/* English: Edit */
+"chat.menu.edit" = "Bearbeiten";
+/* English: Delete */
+"chat.menu.delete" = "Löschen";
+/* English: More... */
+"chat.menu.more" = "Mehr...";
+/* English: Edit message */
+"chat.edit.title" = "Nachricht bearbeiten";
+/* English: Save */
+"chat.edit.save" = "Sichern";
+/* English: This message can no longer be edited. */
+"chat.edit.gone" = "Diese Nachricht kann nicht mehr bearbeitet werden.";
+/* English: Formatting will be removed */
+"chat.edit.format.title" = "Formatierung wird entfernt";
+/* English: This message has formatting (bold, links, ...). Legacygram edits plain text, so editing removes the formatting. */
+"chat.edit.format.body" = "Diese Nachricht ist formatiert (fett, Links, ...). Legacygram bearbeitet reinen Text, daher wird die Formatierung beim Bearbeiten entfernt.";
+/* English (one): Delete %ld message? */
+"chat.delete.count.one" = "%ld Nachricht löschen?";
+/* English (other): Delete %ld messages? */
+"chat.delete.count.other" = "%ld Nachrichten löschen?";
+
+/* English: Delete for everyone */
+"chat.delete.everyone" = "Für alle löschen";
+/* English: Delete for me */
+"chat.delete.me" = "Für mich löschen";
+/* English (one): Forward %ld message to %@? */
+"chat.forward.count.one" = "%ld Nachricht an %@ weiterleiten?";
+/* English (other): Forward %ld messages to %@? */
+"chat.forward.count.other" = "%ld Nachrichten an %@ weiterleiten?";
+
+/* English (one): %ld message selected */
+"chat.selected.count.one" = "%ld Nachricht ausgewählt";
+/* English (other): %ld messages selected */
+"chat.selected.count.other" = "%ld Nachrichten ausgewählt";
+
+/* English: You can select up to 100 messages. */
+"chat.select.limit" = "Du kannst bis zu 100 Nachrichten auswählen.";
+/* English: Forwarded from */
+"chat.fwd.from" = "Weitergeleitet von";
+/* English: Cancel editing */
+"a11y.edit.cancel" = "Bearbeiten abbrechen";
+"chat.menu.reply" = "Antworten";
+"chat.reply.deleted" = "Gelöschte Nachricht";
+"chat.reply.loading" = "Wird geladen...";
+"chat.reply.far" = "Die ursprüngliche Nachricht liegt zu weit zurück.";
+"a11y.reply.to" = "Antwort auf %@: %@";
+"a11y.reply.cancel" = "Antwort abbrechen";
+/* English: Opens the profile */
+"a11y.profile.open" = "Öffnet das Profil";
+/* English: Profile picture */
+"a11y.profile.photo" = "Profilbild";
+/* English: This message is too old to be edited. */
+"error.edit_expired" = "Diese Nachricht ist zu alt, um bearbeitet zu werden.";
+/* English: This message no longer exists. */
+"error.message_gone" = "Diese Nachricht existiert nicht mehr.";
+/* English: You cannot delete this message. */
+"error.delete_forbidden" = "Du kannst diese Nachricht nicht löschen.";
+/* English: Forwarding is not allowed from this chat. */
+"error.forward_restricted" = "Weiterleiten ist aus diesem Chat nicht erlaubt.";
+/* English: You cannot write in this chat. */
+"error.write_forbidden" = "Du kannst in diesem Chat nicht schreiben.";
+/* English: This person has blocked you. */
+"error.user_blocked" = "Diese Person hat dich blockiert.";
+/* English: This person's privacy settings do not allow that. */
+"error.privacy" = "Die Privatsphäre-Einstellungen dieser Person erlauben das nicht.";
+/* English: This chat is not available. */
+"error.peer_unavailable" = "Dieser Chat ist nicht verfügbar.";
+/* English: This is not allowed for this message. */
+"error.not_allowed" = "Das ist für diese Nachricht nicht erlaubt.";
+/* English: %ld of %ld */
+"viewer.counter" = "%ld von %ld";
+/* English: Forward to... */
+"forward.title" = "Weiterleiten an...";
+/* English: Recent chats */
+"forward.recent" = "Letzte Chats";
+/* English: Contacts */
+"forward.contacts" = "Kontakte";
+/* English: Info */
+"profile.title" = "Info";
+/* English: you */
+"profile.you" = "du";
+/* English: phone */
+"profile.phone" = "Telefon";
+/* English: username */
+"profile.username" = "Benutzername";
+/* English: bio */
+"profile.bio" = "Bio";
+/* English: description */
+"profile.description" = "Beschreibung";
+/* English: invite link */
+"profile.invite" = "Einladungslink";
+/* English: members */
+"profile.members" = "Mitglieder";
+/* English: online */
+"profile.online" = "online";
+/* English: groups in common */
+"profile.common" = "gemeinsame Gruppen";
+/* English: Send Message */
+"profile.send" = "Nachricht senden";
+/* English: Notifications */
+"profile.notifications" = "Mitteilungen";
+/* English: Muted */
+"profile.muted" = "Stumm";
+/* English: On */
+"profile.unmuted" = "An";
+/* English: Delete Contact */
+"profile.delete" = "Kontakt löschen";
+/* English: Add Contact */
+"profile.add" = "Kontakt hinzufügen";
+/* English: Delete this contact? */
+"profile.delete.confirm" = "Diesen Kontakt löschen?";
+/* English: Copied */
+"profile.copied" = "Kopiert";
+/* English: Call */
+"profile.call" = "Anrufen";
+/* English: Copy */
+"profile.copy" = "Kopieren";
+/* English: Turn On Notifications */
+"profile.unmute" = "Mitteilungen einschalten";
+/* English: Mute for 1 hour */
+"profile.mute.1h" = "1 Stunde stummschalten";
+/* English: Mute for 8 hours */
+"profile.mute.8h" = "8 Stunden stummschalten";
+/* English: Mute for 2 days */
+"profile.mute.2d" = "2 Tage stummschalten";
+/* English: Mute forever */
+"profile.mute.forever" = "Für immer stummschalten";
+/* English: Connect to the internet to see the rest of this profile. */
+"profile.offline" = "Verbinde dich mit dem Internet, um den Rest dieses Profils zu sehen.";
+/* English: API keys */
+"keys.title" = "API-Schlüssel";
+/* English: Save */
+"keys.save" = "Sichern";
+/* English: Telegram requires every app to identify itself with an api_id and an api_hash. Create your own pair for free at my.telegram.org: sign in, open \"API development tools\" and create an application. This is easier on a computer. The pair identifies this app, not your account. Keep it private: do not share it or post it online. */
+"keys.intro" = "Telegram verlangt, dass sich jede App mit einer api_id und einem api_hash ausweist. Erstelle kostenlos dein eigenes Paar auf my.telegram.org: Melde dich an, öffne „API development tools“ und erstelle eine Anwendung. Am Computer ist das einfacher. Das Paar identifiziert diese App, nicht deinen Account. Halte es geheim: Gib es nicht weiter und poste es nicht online.";
+/* English: Telegram did not accept the API keys. Check them, or create a new pair at my.telegram.org, then save again. You are still logged in. */
+"keys.rejected" = "Telegram hat die API-Schlüssel nicht akzeptiert. Prüfe sie oder erstelle ein neues Paar auf my.telegram.org und sichere erneut. Du bist weiterhin angemeldet.";
+/* English: Telegram blocked this api_id because too many people used it. Create your own pair at my.telegram.org and enter it here. You are still logged in. */
+"keys.rejected.flood" = "Telegram hat diese api_id gesperrt, weil zu viele Leute sie benutzt haben. Erstelle dein eigenes Paar auf my.telegram.org und gib es hier ein. Du bist weiterhin angemeldet.";
+/* English: api_id (numbers) */
+"keys.id.placeholder" = "api_id (Zahlen)";
+/* English: api_hash (32 characters) */
+"keys.hash.placeholder" = "api_hash (32 Zeichen)";
+/* English: Saved: api_id %d, api_hash ending in %@. The hash is never shown in full again. */
+"keys.current" = "Gesichert: api_id %d, api_hash endet auf %@. Der Hash wird nie wieder vollständig angezeigt.";
+/* English: This app has its own built-in keys. Saving a pair here replaces them. */
+"keys.current.builtin" = "Diese App hat eigene integrierte Schlüssel. Ein hier gesichertes Paar ersetzt sie.";
+/* English: Copy my.telegram.org */
+"keys.copy" = "my.telegram.org kopieren";
+/* English: Address copied */
+"keys.copied" = "Adresse kopiert";
+/* English: Use the built-in keys */
+"keys.usebuiltin" = "Integrierte Schlüssel verwenden";
+/* English: Use the built-in keys? */
+"keys.usebuiltin.title" = "Integrierte Schlüssel verwenden?";
+/* English: The api_id and api_hash saved on this device will be removed. You stay logged in. */
+"keys.usebuiltin.message" = "Die auf diesem Gerät gesicherten api_id und api_hash werden entfernt. Du bleibst angemeldet.";
+/* English: Use built-in */
+"keys.usebuiltin.confirm" = "Integrierte nutzen";
+/* English: Enter the api_id. */
+"keys.err.id_empty" = "Gib die api_id ein.";
+/* English: The api_id is a number made of digits only, for example 123456. */
+"keys.err.id_digits" = "Die api_id ist eine Zahl, die nur aus Ziffern besteht, zum Beispiel 123456.";
+/* English: Enter the api_hash. For your safety, a saved hash is never shown in full again, so enter it again even if you only change the api_id. */
+"keys.err.hash_empty" = "Gib den api_hash ein. Zu deiner Sicherheit wird ein gesicherter Hash nie wieder vollständig angezeigt; gib ihn daher erneut ein, auch wenn du nur die api_id änderst.";
+/* English: The api_hash has %ld characters, but it must have exactly %ld. */
+"keys.err.hash_length" = "Der api_hash hat %ld Zeichen, muss aber genau %ld haben.";
+/* English: The api_hash may contain only the digits 0 to 9 and the letters a to f. Check that you copied it whole. */
+"keys.err.hash_hex" = "Der api_hash darf nur die Ziffern 0 bis 9 und die Buchstaben a bis f enthalten. Prüfe, ob du ihn vollständig kopiert hast.";
+/* English: The API keys could not be saved on this device. Nothing was changed. */
+"error.keys_not_saved" = "Die API-Schlüssel konnten nicht auf diesem Gerät gesichert werden. Es wurde nichts geändert.";
+/* English: API keys */
+"settings.keys" = "API-Schlüssel";
+/* English: Your own */
+"settings.keys.own" = "Eigene";
+/* English: Built in */
+"settings.keys.builtin" = "Integriert";
+/* English: API keys */
+"welcome.keys" = "API-Schlüssel";
+/* English: Waiting for the device to unlock... */
+"launch.keys_waiting" = "Warte auf das Entsperren des Geräts...";
+/* English: Telegram did not accept the API keys. */
+"launch.keys_rejected" = "Telegram hat die API-Schlüssel nicht akzeptiert.";
+/* English: Enter API Keys */
+"launch.keys_button" = "API-Schlüssel eingeben";
+
+/* Diagnostica */
+/* English: never */
+"diag.never" = "nie";
+/* English: %@, %ld min %ld s ago */
+"diag.timeago" = "%@, vor %ld min %ld s";
+/* English: active */
+"diag.ws.0" = "aktiv";
+/* English: no socket yet */
+"diag.ws.1" = "noch kein Socket";
+/* English: notifications or stay-connected switched off */
+"diag.ws.2" = "Mitteilungen oder Verbunden-bleiben ausgeschaltet";
+/* English: not logged in yet when the socket came up */
+"diag.ws.3" = "beim Start des Sockets noch nicht angemeldet";
+/* English: iOS refused to create the streams */
+"diag.ws.4" = "iOS hat die Streams nicht erstellt";
+/* English: iOS refused the VoIP mark */
+"diag.ws.5" = "iOS hat die VoIP-Markierung abgelehnt";
+/* English: the streams did not open */
+"diag.ws.6" = "die Streams wurden nicht geöffnet";
+/* English: unknown */
+"diag.ws.7" = "unbekannt";
+/* English: no entry yet */
+"diag.res.0" = "noch kein Eintrag";
+/* English: ok, connected, watcher armed later */
+"diag.res.1" = "ok, verbunden, Watcher später aktiviert";
+/* English: connected but no watcher (active phase and timer only) */
+"diag.res.2" = "verbunden, aber ohne Watcher (nur aktive Phase und Timer)";
+/* English: no connection at entry (retrying) */
+"diag.res.3" = "beim Eintritt keine Verbindung (neuer Versuch)";
+/* English: the ping failed */
+"diag.res.4" = "der Ping ist fehlgeschlagen";
+/* English: switched off in settings */
+"diag.res.5" = "in den Einstellungen ausgeschaltet";
+/* English: not logged in */
+"diag.res.6" = "nicht angemeldet";
+/* English: none */
+"diag.end.0" = "keine";
+/* English: time ran out (normal) */
+"diag.end.1" = "Zeit abgelaufen (normal)";
+/* English: iOS took the task away */
+"diag.end.2" = "iOS hat die Aufgabe entzogen";
+/* English: back in the app */
+"diag.end.3" = "zurück in der App";
+/* English: link lost */
+"diag.end.4" = "Verbindung verloren";
+/* English: settings or login changed */
+"diag.end.5" = "Einstellungen oder Login geändert";
+/* English: Legacygram background report */
+"diag.title" = "Legacygram-Hintergrundbericht";
+/* English: Notifications / stay connected */
+"diag.settings" = "Mitteilungen / verbunden bleiben";
+/* English: on */
+"diag.on" = "an";
+/* English: off */
+"diag.off" = "aus";
+/* English: active */
+"diag.watcher.active" = "aktiv";
+/* English: NOT active: %@ */
+"diag.watcher.inactive" = "NICHT aktiv: %@";
+/* English: VoIP watcher */
+"diag.watcher" = "VoIP-Watcher";
+/* English: Streams on */
+"diag.runloop" = "Streams auf";
+/* English: main run loop */
+"diag.runloop.main" = "Haupt-Runloop";
+/* English: private thread */
+"diag.runloop.thread" = "eigener Thread";
+/* English: Background entries */
+"diag.bgenter" = "Hintergrund-Eintritte";
+/* English: Last entry result */
+"diag.bgresult" = "Ergebnis des letzten Eintritts";
+/* English: Background time at last entry */
+"diag.remaining" = "Hintergrundzeit beim letzten Eintritt";
+/* English: Last active phase lasted */
+"diag.active" = "Letzte aktive Phase dauerte";
+/* English: Active phases */
+"diag.activephases" = "Aktive Phasen";
+/* English: Wake-ups by socket */
+"diag.wakedata" = "Aufwachen durch Socket";
+/* English: Wake-ups by timer */
+"diag.waketimer" = "Aufwachen durch Timer";
+/* English: Wake-ups by network */
+"diag.wakenet" = "Aufwachen durch Netzwerk";
+/* English: Wake-ups in the last 300 s (limit) */
+"diag.wakes300" = "Aufwachen in den letzten 300 s (Limit)";
+/* English: Most wake-ups seen in 300 s */
+"diag.wbpeak" = "Meiste Aufwachvorgänge in 300 s";
+/* English: Kept awake by the wake budget */
+"diag.wbhold" = "Durch das Aufwach-Budget wach gehalten";
+/* English: Left disarmed by the wake budget */
+"diag.wbdisarmed" = "Durch das Aufwach-Budget deaktiviert gelassen";
+/* English: Reconnects in background */
+"diag.reconnect" = "Neuverbindungen im Hintergrund";
+/* English: Watcher armed */
+"diag.arm" = "Watcher aktiviert";
+/* English: Events received */
+"diag.ev.received" = "Empfangene Ereignisse";
+/* English:   of which silent */
+"diag.ev.silent" = "  davon lautlos";
+/* English: Discarded: muted */
+"diag.ev.muted" = "Verworfen: stummgeschaltet";
+/* English: Discarded: already read */
+"diag.ev.read" = "Verworfen: bereits gelesen";
+/* English: Discarded: own, saved or service */
+"diag.ev.own" = "Verworfen: eigene, gesicherte oder Dienstnachrichten";
+/* English: Discarded: before the first full chat list */
+"diag.ev.early" = "Verworfen: vor der ersten vollständigen Chatliste";
+/* English: Discarded: other */
+"diag.ev.other" = "Verworfen: sonstige";
+/* English: Discarded: duplicate */
+"diag.ev.dup" = "Verworfen: Duplikat";
+/* English: Discarded: notifications off */
+"diag.ev.disabled" = "Verworfen: Mitteilungen aus";
+/* English: Discarded: chat open on screen */
+"diag.ev.chatopen" = "Verworfen: Chat auf dem Bildschirm offen";
+/* English: Discarded: login or server changed */
+"diag.ev.login" = "Verworfen: Login oder Server geändert";
+/* English: Notifications presented */
+"diag.presented" = "Angezeigte Mitteilungen";
+/* English: Banners shown */
+"diag.banners" = "Angezeigte Banner";
+/* English: Test notifications scheduled */
+"diag.test" = "Geplante Testmitteilungen";
+/* English: iOS notification types (bitmask) */
+"diag.types" = "iOS-Mitteilungstypen (Bitmaske)";
+/* English: 1 badge, 2 sound, 4 alert; 0 may also mean unknown */
+"diag.types.help" = "1 Badge, 2 Ton, 4 Hinweis; 0 kann auch unbekannt heißen";
+/* English: Push registration answered */
+"diag.pushok" = "Push-Registrierung beantwortet";
+/* English: Push registration refused */
+"diag.pushfail" = "Push-Registrierung abgelehnt";
+/* English: Last refusal code */
+"diag.pushcode" = "Letzter Ablehnungscode";
+/* English: App state now */
+"diag.state" = "App-Status jetzt";
+/* English: background, %.0f s left */
+"diag.state.bg" = "Hintergrund, noch %.0f s";
+/* English: foreground */
+"diag.state.fg" = "Vordergrund";
+/* English: Diagnostics */
+"notifications.diagnostics" = "Diagnose";
+/* English: Test notification */
+"notifications.test" = "Testmitteilung";
+/* English: Copy report */
+"diag.copy" = "Bericht kopieren";
+/* English: Reset */
+"diag.reset" = "Zurücksetzen";
+/* English: Test: iOS shows notifications of this app. */
+"diag.test.body" = "Test: iOS zeigt Mitteilungen dieser App an.";
+/* English: Test notification: press it, then press the Home button within 10 seconds. If nothing appears, iOS itself is not showing this app's notifications. */
+"notifications.footer.tools" = "Testmitteilung: Tippe darauf und drücke innerhalb von 10 Sekunden die Home-Taste. Erscheint nichts, zeigt iOS selbst die Mitteilungen dieser App nicht an.";
+/* English: Slide to cancel */
+"chat.voice.slide" = "Zum Abbrechen wischen";
+/* English: Hold the microphone button to record, release to send. */
+"chat.voice.hint" = "Halte die Mikrofontaste zum Aufnehmen, lass los zum Senden.";
+/* English: Legacygram has no access to the microphone. You can allow it in Settings > Privacy > Microphone. */
+"chat.voice.denied" = "Legacygram hat keinen Zugriff auf das Mikrofon. Du kannst ihn in Einstellungen > Datenschutz > Mikrofon erlauben.";
+/* English: This device has no microphone. */
+"chat.voice.nomic" = "Dieses Gerät hat kein Mikrofon.";
+/* English: The recording could not be started. The microphone may be in use by a call or another app. */
+"chat.voice.fail" = "Die Aufnahme konnte nicht gestartet werden. Das Mikrofon wird eventuell von einem Anruf oder einer anderen App benutzt.";
+/* English: Recording cancelled. */
+"chat.voice.cancelled" = "Aufnahme abgebrochen.";
+/* English: This voice message cannot be played. */
+"chat.voice.playfail" = "Diese Sprachnachricht kann nicht abgespielt werden.";
+/* English: Record a voice message */
+"a11y.voice.record" = "Sprachnachricht aufnehmen";
+/* English: Play */
+"a11y.voice.play" = "Abspielen";
+/* English: Pause */
+"a11y.voice.pause" = "Pause";
+/* English: not listened yet */
+"a11y.voice.unlistened" = "noch nicht angehört";
+/* English: The voice message cannot be loaded without a connection. */
+"chat.voice.offline" = "Die Sprachnachricht kann ohne Verbindung nicht geladen werden.";
+/* English: Take Photo */
+"chat.photo.take" = "Foto aufnehmen";
+/* English: Choose from Library */
+"chat.photo.library" = "Aus Mediathek wählen";
+/* English: Legacygram has no access to the camera. You can allow it in Settings > Privacy > Camera. */
+"chat.photo.denied.camera" = "Legacygram hat keinen Zugriff auf die Kamera. Du kannst ihn in Einstellungen > Datenschutz > Kamera erlauben.";
+/* English: Legacygram has no access to your photos. You can allow it in Settings > Privacy > Photos. */
+"chat.photo.denied.library" = "Legacygram hat keinen Zugriff auf deine Fotos. Du kannst ihn in Einstellungen > Datenschutz > Fotos erlauben.";
+/* English: This picture is too narrow or too wide for Telegram (the long side can be at most 20 times the short one). Choose another one. */
+"chat.photo.proportions" = "Dieses Bild ist für Telegram zu schmal oder zu breit (die lange Seite darf höchstens das 20-Fache der kurzen sein). Wähle ein anderes.";
+/* English: This picture could not be prepared. Choose another one. */
+"chat.photo.unreadable" = "Dieses Bild konnte nicht vorbereitet werden. Wähle ein anderes.";
+/* English: Send Photo */
+"photo.preview.title" = "Foto senden";
+/* English: Photo to send */
+"photo.preview.a11y" = "Zu sendendes Foto";
+/* English: Add a caption */
+"photo.preview.caption" = "Bildunterschrift hinzufügen";
+/* English: Attach a photo */
+"a11y.photo.attach" = "Foto anhängen";
+/* English: You cannot send pictures in this chat. */
+"error.media_forbidden" = "Du kannst in diesem Chat keine Bilder senden.";
+/* English: Telegram does not accept the proportions of this picture. */
+"error.photo_dimensions" = "Telegram akzeptiert die Proportionen dieses Bildes nicht.";
+/* English: Telegram could not process this picture. */
+"error.photo_rejected" = "Telegram konnte dieses Bild nicht verarbeiten.";
+/* English: The caption is too long (at most 1024 characters). */
+"error.caption_long" = "Die Bildunterschrift ist zu lang (höchstens 1024 Zeichen).";
+/* English: Done */
+"video.done" = "Fertig";
+/* English: This video cannot be played on this device. */
+"video.err.device" = "Dieses Video kann auf diesem Gerät nicht abgespielt werden.";
+/* English: The video could not be downloaded. Check your connection. */
+"video.err.net" = "Das Video konnte nicht geladen werden. Prüfe deine Verbindung.";
+/* English: The video could not be loaded. */
+"video.err.fail" = "Das Video konnte nicht geladen werden.";
+/* English: Play video */
+"a11y.video.play" = "Video abspielen";
+/* English: Pause video */
+"a11y.video.pause" = "Video pausieren";
+/* English: Cancel download */
+"a11y.video.cancel" = "Download abbrechen";
+/* English: cannot be played on this device */
+"a11y.video.unplayable" = "kann auf diesem Gerät nicht abgespielt werden";
+
+/* Language override (Settings > Language) */
+/* English: Language */
+"settings.language" = "Sprache";
+/* English: System */
+"language.system" = "System";
+/* English: Language */
+"language.title" = "Sprache";
+/* English: The language of the app. \"System\" follows the language of the device. Dates, numbers and country names always follow the regional settings of the device. */
+"language.explain" = "Die Sprache der App. „System“ folgt der Sprache des Geräts. Datum, Zahlen und Ländernamen folgen immer den Ländereinstellungen des Geräts.";
+/* English: Restart required */
+"language.restart.title" = "Neustart erforderlich";
+/* English: Close Legacygram and open it again to use the new language. */
+"language.restart.message" = "Beende Legacygram und öffne es erneut, um die neue Sprache zu verwenden.";
+/* English: Licences */
+"licenses.title" = "Lizenzen";
+/* English: Legacygram is free software: you can redistribute it and modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License or (at your option) any later version, with an additional permission to link with OpenSSL. It comes with no warranty. The source code is available from the project page.\n\nOpenSSL 1.1.1: OpenSSL and SSLeay licences.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause with patent grant, © Google Inc.\n\nEmoji graphics: Twemoji, CC-BY 4.0, © Twitter, Inc. and other contributors, © Jason Sofonia and Justine De Caires. Resized and repacked.\n\nEmoji data: © Unicode, Inc., Unicode License v3.\n\nCall key emoji list: from the Telegram clients (GPL).\n\nzlib: © Jean-loup Gailly and Mark Adler. */
+"licenses.body" = "Legacygram ist freie Software: Du kannst sie unter den Bedingungen der GNU General Public License, wie von der Free Software Foundation veröffentlicht, weitergeben und verändern, entweder gemäß Version 3 der Lizenz oder (nach deiner Wahl) jeder späteren Version, mit einer zusätzlichen Erlaubnis zum Linken mit OpenSSL. Es wird ohne jede Gewährleistung geliefert. Der Quellcode ist auf der Projektseite verfügbar.\n\nOpenSSL 1.1.1: OpenSSL- und SSLeay-Lizenzen.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause mit Patentgewährung, © Google Inc.\n\nEmoji-Grafiken: Twemoji, CC-BY 4.0, © Twitter, Inc. und weitere Mitwirkende, © Jason Sofonia und Justine De Caires. Skaliert und neu gepackt.\n\nEmoji-Daten: © Unicode, Inc., Unicode License v3.\n\nEmoji-Liste für Anrufschlüssel: aus den Telegram-Clients (GPL).\n\nzlib: © Jean-loup Gailly und Mark Adler.";

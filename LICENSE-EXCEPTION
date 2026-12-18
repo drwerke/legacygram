@@ -1,0 +1,18 @@
+Additional permission under GNU GPL version 3 section 7
+
+Legacygram is licensed under the GNU General Public License, version 3 or (at your option) any later version (see LICENSE).
+
+If you modify this Program, or any covered work, by linking or combining it with the OpenSSL library (or a modified version of
+that library) of the 1.1.1 series, containing parts covered by the terms of the OpenSSL License and the SSLeay License, the
+licensors of this Program grant you additional permission to convey the resulting work. Corresponding Source for a non-source
+form of such a combination shall include the source code for the parts of OpenSSL used as well as that of the covered work.
+
+In other words: as a special exception, the copyright holders of Legacygram (the Legacygram contributors, listed in the copyright
+notices of the source files) give permission to link this program with the OpenSSL library and to distribute the linked
+executables. You must obey the GNU General Public License in all respects for all of the code used other than OpenSSL. If you
+modify this file, you may extend this exception to your version of the file, but you are not obliged to do so. If you do not wish
+to do so, delete this exception statement from your version. If you delete this exception statement from all source files in the
+program, then also delete it in the functions and in the documentation.
+
+This permission is granted by the Legacygram copyright holders only for their own code. It does not change the licence of
+third-party code (see THIRD_PARTY.md).

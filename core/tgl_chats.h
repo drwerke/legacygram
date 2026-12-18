@@ -1,0 +1,482 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 Legacygram contributors */
+/* In-memory chat store on top of tgl_client: dialog list, history of the open chat, sending text, live updates.
+ *
+ * The store itself never touches the disk: tgl_chats_export / tgl_chats_import hand a plaintext snapshot to the caller, who
+ * must encrypt it (tgl_cache.h) before writing it (project rule: encrypted local database or nothing). Every function must be called from the client thread.
+ * Functions marked [net] block like tgl_client_call and return its error codes; the others never touch the network.
+ * Server data is untrusted: unknown constructors, missing users/chats and odd values must degrade, never crash. */
+#ifndef TGL_CHATS_H
+#define TGL_CHATS_H
+#include "tgl_client.h"
+#include "tgl_media.h"
+
+typedef struct tgl_chats tgl_chats;
+
+/* Caps; the oldest data is dropped first (devices have 256 MB of RAM). */
+#define TGL_CHATS_MAX_DIALOGS   500
+#define TGL_CHATS_MAX_ARCHIVED  200      /* archived chats kept on top of the 500 (folder 1 is rarely scrolled) */
+#define TGL_CHATS_MAX_MESSAGES  600      /* loaded messages of the open chat */
+#define TGL_CHATS_MAX_CAPTION   1024     /* characters (UTF-16 code units) of a media caption: Telegram's limit */
+#define TGL_CHATS_MAX_TEXT      4096     /* characters (UTF-16 code units) accepted by tgl_chats_send_begin */
+
+typedef enum { TGL_PEER_NONE = 0, TGL_PEER_USER, TGL_PEER_GROUP /* basic group */, TGL_PEER_CHANNEL /* channel or supergroup */ } tgl_peer_type;
+typedef struct { tgl_peer_type type; int64_t id; } tgl_peer;     /* access hashes stay inside the store */
+
+typedef enum {
+    TGL_MSG_TEXT = 0,          /* includes messageMediaWebPage */
+    TGL_MSG_PHOTO, TGL_MSG_VIDEO, TGL_MSG_VOICE, TGL_MSG_AUDIO, TGL_MSG_STICKER, TGL_MSG_GIF, TGL_MSG_ROUND_VIDEO,
+    TGL_MSG_FILE,              /* media_name = file name */
+    TGL_MSG_CONTACT,           /* media_name = contact name */
+    TGL_MSG_LOCATION, TGL_MSG_POLL /* media_name = question */,
+    TGL_MSG_OTHER,             /* any other or unknown media */
+    TGL_MSG_SERVICE            /* see service */
+} tgl_msg_kind;
+
+typedef enum {
+    TGL_SVC_OTHER = 0, TGL_SVC_GROUP_CREATED /* arg = title */, TGL_SVC_TITLE_CHANGED /* arg = title */, TGL_SVC_PHOTO_CHANGED,
+    TGL_SVC_PHOTO_REMOVED, TGL_SVC_USER_ADDED /* arg = name(s) */, TGL_SVC_USER_REMOVED /* arg = name */,
+    TGL_SVC_USER_LEFT, TGL_SVC_USER_JOINED, TGL_SVC_CHANNEL_CREATED /* arg = title */, TGL_SVC_UPGRADED, TGL_SVC_PINNED,
+    TGL_SVC_CALL, TGL_SVC_CONTACT_JOINED, TGL_SVC_CUSTOM /* arg = text from the server */
+} tgl_service_kind;
+
+typedef enum { TGL_SEND_NONE = 0 /* a server message */, TGL_SEND_PENDING, TGL_SEND_FAILED } tgl_send_state;
+
+/* Error code of the message actions below (continues the TGL_ERR_* list): the store already knows the action is not allowed
+ * (rights, restricted chat, message gone), so nothing was sent. Server refusals come as TGL_ERR_RPC (tgl_client_last_rpc_error). */
+#define TGL_CHATS_ERR_RIGHTS  (-50)
+#define TGL_CHATS_ERR_DIMENSIONS (-51)   /* photo: width + height above 10000 or ratio above 20 (the server would say PHOTO_INVALID_DIMENSIONS) */
+#define TGL_CHATS_ERR_CAPTION (-52)      /* photo caption longer than TGL_CHATS_MAX_CAPTION */
+
+/* What the user may do with one message, computed by the store from the chat, the message and the server limits
+ * (tgl_client_get_limits). The UI only offers what is set here; the actions check it again and the server has the last word. */
+typedef struct {
+    int can_copy;                  /* has text and neither the chat nor the message forbids copying (noforwards) */
+    int can_edit;                  /* own text or caption, not forwarded, within edit_time_limit (Saved Messages: always) */
+    int can_delete_me;             /* "delete for me" exists (never in channels and supergroups) */
+    int can_delete_all;            /* "delete for everyone" exists */
+    int delete_for_all_only;       /* channels and supergroups: deleting always removes the message for everyone: ONE choice */
+    int can_forward;               /* neither the chat nor the message forbids forwarding */
+    int can_reply;                 /* a server message of a chat we may write to (not a service message, not a pending one) */
+} tgl_msg_rights;
+
+/* Strings are UTF-8, never NULL, valid only until the next tgl_chats_* / tgl_client_* call: copy them at once. */
+typedef struct {
+    int id;                        /* server id; 0 while send_state != NONE */
+    int64_t local_id;              /* != 0 for messages created by send_begin, kept after the server confirmed */
+    int date;                      /* unix time */
+    int out;                       /* sent by this account */
+    int read;                      /* out: the other side read it */
+    int edited;                    /* "edited" is shown: the message was edited and the server did not ask to hide it (edit_hide) */
+    int edit_date;                 /* unix time of the last edit, 0 = never edited (also set when edit_hide hides the label) */
+    int reply_to_id;               /* id of the message of the same chat this one replies to, 0 = not a reply (also for pending messages) */
+    int forwarded;                 /* 1: forwarded message */
+    const char *fwd_name;          /* origin: user, channel or chat title, or the hidden name; "" when unknown */
+    int has_entities;              /* formatting (bold, links, ...) that editing the text would drop: the store keeps no entities */
+    tgl_msg_rights rights;         /* open chat messages only (zeros for a dialog's last message); pending: only can_copy */
+    tgl_send_state send_state;
+    tgl_msg_kind kind; tgl_service_kind service;
+    int64_t from_id;               /* sender's user/channel id, 0 if unknown */
+    const char *from_name;         /* "" if unknown */
+    const char *text;              /* message text or caption; complete, not truncated */
+    const char *media_name;
+    const char *service_arg;
+    /* Photos (kind PHOTO). has_photo = 0 for a photo that cannot be downloaded (empty, self-destructing, unknown format): show
+     * the media label. The text above is the caption. To download: tgl_chats_message_photo; for the blurred placeholder
+     * shown meanwhile: tgl_photo_thumb_jpeg. */
+    int has_photo;
+    int64_t photo_id;
+    int photo_w, photo_h;          /* pixels of the largest size, for the bubble's aspect ratio; 0 = unknown */
+    int photo_pending;             /* 1: a photo still being sent (kind PHOTO, has_photo = 0): the JPEG is held by the store, see
+                                    * tgl_chats_send_photo_data; photo_w / photo_h are those of that JPEG */
+    const uint8_t *photo_thumb;    /* inline stripped thumbnail (not a JPEG yet) or NULL; valid until the next call */
+    size_t photo_thumb_len;
+    /* Voice messages (kind VOICE; the label "Voice message" is the UI's). has_voice = 0: not downloadable (self-destructing or
+     * malformed): show the label only. voice_wave: the waveform exactly as the server sent it, packed 5 bits per bar (decode with
+     * tgl_voice_waveform_unpack; length of the array is voice_wave_len, 0 = none); valid until the next call.
+     * voice_unread: incoming voice not yet listened to (show the dot), or for our own message: the other side did not listen yet.
+     * A message still being sent has has_voice = 1 too (duration and waveform of what was recorded). Download: tgl_chats_message_voice. */
+    int has_voice;
+    int voice_duration;            /* seconds as announced (0 = unknown) */
+    int voice_size;                /* bytes as announced (0 = unknown) */
+    const uint8_t *voice_wave; size_t voice_wave_len;
+    int voice_unread;
+    /* Videos and round videos (kind VIDEO / ROUND_VIDEO; labels are the UI's). has_video = 0: not downloadable (self-destructing or
+     * malformed): label only. video_w / video_h: pixels announced (0 = unknown). video_mime: 0 unknown, 1 video/mp4, 2 video/quicktime,
+     * 3 some other video type (the device very likely cannot play it), 4 not a video type. video_thumb: inline stripped thumbnail
+     * (tgl_video_thumb_jpeg expands it) valid until the next call. video_thumb_dl: a real thumbnail can be downloaded
+     * (tgl_chats_message_video_thumb), video_thumb_w / _h its size. Download: tgl_chats_message_video. */
+    int has_video;
+    int video_duration;            /* seconds as announced (0 = unknown) */
+    int video_size;                /* bytes as announced (0 = unknown) */
+    int video_w, video_h;
+    int video_mime, video_streaming;
+    const uint8_t *video_thumb; size_t video_thumb_len;
+    int video_thumb_dl, video_thumb_w, video_thumb_h;
+    /* Stickers (kind STICKER; the alt emoji is media_name, "" when the server sent none). has_sticker = 0: nothing to show but the
+     * label. sticker_kind: 0 unknown mime (thumbnail only), 1 static WebP, 2 Lottie (.tgs), 3 video (WebM): kinds 2 and 3 are never
+     * downloaded or played, only their thumbnail is shown. sticker_download: kind 1 within TGL_MEDIA_MAX_STICKER, fetch it with
+     * tgl_chats_message_sticker. sticker_set: the short name of the set when the server gave one, else "" (sets are never browsed).
+     * Thumbnails like a video's: inline stripped JPEG (tgl_sticker_thumb_jpeg) and one real size (tgl_chats_message_sticker_thumb;
+     * WebP or JPEG). sticker_w / _h: announced pixels (0 = unknown). */
+    int has_sticker, sticker_kind, sticker_mask, sticker_download;
+    int sticker_w, sticker_h, sticker_size;
+    int64_t sticker_id;            /* the document id: the same sticker sent twice has the same id (a cache key; not a secret, not persisted by the UI) */
+    const char *sticker_set;
+    const uint8_t *sticker_thumb; size_t sticker_thumb_len;
+    int sticker_thumb_dl, sticker_thumb_w, sticker_thumb_h;
+} tgl_message_view;
+
+/* Presence of a user. was_online (unix time) is meaningful for OFFLINE only; ONLINE expires by itself when viewed. */
+typedef enum { TGL_STATUS_UNKNOWN = 0, TGL_STATUS_ONLINE, TGL_STATUS_OFFLINE, TGL_STATUS_RECENTLY, TGL_STATUS_WEEK,
+               TGL_STATUS_MONTH } tgl_user_status;
+
+typedef struct {
+    tgl_peer peer;
+    const char *title;             /* "" for a deleted account: the UI supplies the text */
+    int is_self;                   /* Saved Messages */
+    int is_deleted, is_bot, is_broadcast /* channel, not supergroup */, verified;
+    int members;                   /* groups/channels, 0 = unknown */
+    int can_write;                 /* 0: kicked, left, deactivated, broadcast channel without post rights, banned, ... */
+    int pinned, muted;
+    int archived;                  /* the chat is in the archive (folder 1) */
+    int unread;                    /* unread_mark with 0 messages is reported as unread = 0, unread_mark = 1 */
+    int unread_mark;
+    int has_last; tgl_message_view last;
+    tgl_user_status status; int was_online;     /* users only */
+    int64_t photo_id;              /* profile picture, 0 = none: request it with tgl_chats_avatar_ref; a new id = a new picture */
+} tgl_dialog_view;
+
+tgl_chats *tgl_chats_new(tgl_client *c);          /* does not own c; free the store before the client */
+void tgl_chats_free(tgl_chats *s);
+/* Forgets everything (logout, reset): wipes message texts. */
+void tgl_chats_clear(tgl_chats *s);
+
+/* ---- updates ---- */
+/* Call from tgl_client_config.on_update. Applies new/edited/deleted/read updates. No network: anything that cannot be
+ * applied exactly (updatesTooLong, pts/seq gap, unknown peer) only marks the affected part stale. */
+void tgl_chats_on_update(tgl_chats *s, const tgl_value *updates);
+/* Call after every (re)connect: updates may have been missed, so everything loaded becomes stale. */
+void tgl_chats_mark_stale(tgl_chats *s);
+/* Change counters, cheap to compare after each poll/command. dialogs: list or any row; messages: the open chat. */
+unsigned tgl_chats_dialogs_rev(const tgl_chats *s);
+unsigned tgl_chats_messages_rev(const tgl_chats *s);
+/* 1 if tgl_chats_sync has work to do. */
+int tgl_chats_needs_sync(const tgl_chats *s);   /* also true until the default notification settings were read */
+/* [net] Reloads what is stale (updates.getState, first page of dialogs, newest page of the open chat) and merges it.
+ * Existing data stays visible on failure. FLOOD_WAIT_X: no new request before X seconds (needs_sync returns 0 meanwhile). */
+int tgl_chats_sync(tgl_chats *s);
+
+/* ---- dialogs ---- */
+/* Order: pinned first (server order), then by date of the last message, newest first. Archived chats are not listed. */
+size_t tgl_chats_dialog_count(const tgl_chats *s);
+int tgl_chats_dialog_at(const tgl_chats *s, size_t i, tgl_dialog_view *out);       /* 1 ok, 0 out of range */
+int tgl_chats_dialog_find(const tgl_chats *s, tgl_peer p, tgl_dialog_view *out);
+int tgl_chats_dialogs_loaded(const tgl_chats *s);       /* first page received at least once */
+int tgl_chats_dialogs_complete(const tgl_chats *s);     /* nothing older on the server (or cap reached) */
+int tgl_chats_load_more_dialogs(tgl_chats *s);          /* [net] next page of 40 (the first one when nothing is loaded) */
+
+/* ---- archive (folder 1) ----
+ * Archived chats are loaded with messages.getDialogs folder_id = 1 (pinned archived chats come with the first page), right after
+ * the main list when its dialogFolder row says an archive exists, and kept in step by updateFolderPeers. They are never mixed into
+ * the main list. tgl_chats_dialog_find / peer_info find archived chats too (dialog_view.archived). Notifications: the normal rules
+ * apply unchanged (a muted chat is silent whether archived or not; an unmuted archived chat notifies, as in the official clients;
+ * the server decides about auto-unarchiving with updateFolderPeers). A live message from a chat whose folder is still unknown
+ * waits for the dialog answer while an archive we have not fully read exists. */
+typedef struct {
+    int present;                   /* an archive exists (the row is shown when pulling the list down; hidden otherwise) */
+    int loaded, complete;          /* first page read at least once / nothing older on the server */
+    int unread_messages;           /* total, muted chats included (grey badge); 0 = none */
+    int unread_chats;              /* chats with unread messages or a manual mark */
+} tgl_archive_info;
+size_t tgl_chats_archive_count(const tgl_chats *s);
+int tgl_chats_archive_at(const tgl_chats *s, size_t i, tgl_dialog_view *out);       /* same order rules as the main list */
+int tgl_chats_archive_loaded(const tgl_chats *s);
+int tgl_chats_archive_complete(const tgl_chats *s);
+void tgl_chats_archive_info(const tgl_chats *s, tgl_archive_info *out);
+int tgl_chats_archive_load_more(tgl_chats *s);          /* [net] next page (the first one when nothing is loaded); needs the main list loaded */
+/* [net] folders.editPeerFolders: archived = 1 moves the chat to the archive, 0 back to the list. Unknown peer: TGL_ERR_ARG. */
+int tgl_chats_set_archived(tgl_chats *s, tgl_peer p, int archived);
+
+/* ---- open chat ---- */
+/* Selects the chat whose history is shown. The newest messages of recently opened chats are remembered (see "snapshot"):
+ * if there are any, the chat starts loaded with them and stale, so tgl_chats_sync refreshes it. Pending/failed messages of
+ * every chat survive. In Saved Messages every message is out = 1 and read = 1, except forwarded ones (out = 0).
+ * Unknown peer: TGL_ERR_ARG. type NONE closes the chat. */
+int tgl_chats_open(tgl_chats *s, tgl_peer p);
+tgl_peer tgl_chats_opened(const tgl_chats *s);
+/* Oldest first; pending and failed messages at the end. */
+size_t tgl_chats_message_count(const tgl_chats *s);
+int tgl_chats_message_at(const tgl_chats *s, size_t i, tgl_message_view *out);
+int tgl_chats_history_loaded(const tgl_chats *s);
+int tgl_chats_history_complete(const tgl_chats *s);     /* beginning of the chat reached (or cap reached) */
+int tgl_chats_load_older(tgl_chats *s);                 /* [net] next 40 older messages (the newest 40 when nothing is loaded) */
+/* [net] Marks the open chat read up to its newest server message; no request if nothing is unread. */
+int tgl_chats_mark_read(tgl_chats *s);
+
+
+/* ---- notification events ----
+ * A small bounded queue of "an incoming message that deserves a notification", filled from live updates and from the dialog
+ * reload that follows a (re)connect (the catch-up). The UI drains it after every poll/command with tgl_chats_notify_take.
+ * Rules (all enforced here, so every front end behaves the same):
+ *   - only after the first complete dialog load of this run (never the initial load, never history, never a snapshot);
+ *   - never our own messages, nothing in Saved Messages, never service messages;
+ *   - never a message that is already read (also when another device read it while the event waited: it is purged);
+ *   - never twice for the same peer + message id (a ring of the last 64 ids survives take);
+ *   - never in a muted chat. The chat's own mute_until wins; without one the default of its class (users, groups and
+ *     supergroups, broadcast channels: account.getNotifySettings / updateNotifySettings) applies. Mentions do NOT break a
+ *     mute: the schema has no per-chat "still notify on mentions" field, and the official apps silence muted chats too;
+ *   - message.silent (sent without sound) still produces an event, flagged silent: show it, do not make a sound;
+ *   - more than TGL_NOTIFY_SUMMARY_AFTER events taken at once collapse into one summary; the queue holds TGL_NOTIFY_QUEUE
+ *     events and an overflow drops the OLDEST (they still count in a summary).
+ * Texts are wiped from the queue as soon as they are taken, and on tgl_chats_clear. */
+#define TGL_NOTIFY_QUEUE         16
+#define TGL_NOTIFY_SUMMARY_AFTER 5
+typedef struct {
+    tgl_peer peer;                 /* TGL_PEER_NONE for a summary that spans several chats */
+    int msg_id, date;
+    int count;                     /* messages this event stands for (>= 1; more for a catch-up or a summary) */
+    int summary;                   /* 1: collapsed catch-up, sender and text are empty */
+    int silent;                    /* arrived without sound: no sound, no vibration */
+    int is_group;                  /* basic group or supergroup: show "sender: text" */
+    tgl_msg_kind kind;             /* TGL_MSG_TEXT or a media kind: the UI makes the label ("Photo", ...) when text is empty */
+    char sender[96], title[96];    /* UTF-8, cut on a character boundary; title = chat title */
+    char text[168];                /* message text or caption (cut), else the media name; may be empty */
+} tgl_notify_event;
+
+/* Moves the queued events to out (room for at least TGL_NOTIFY_SUMMARY_AFTER) and wipes them here. Returns how many (0..max).
+ * More than TGL_NOTIFY_SUMMARY_AFTER queued, or any overflow: ONE summary event. max too small: 0, nothing consumed. */
+size_t tgl_chats_notify_take(tgl_chats *s, tgl_notify_event *out, size_t max);
+size_t tgl_chats_notify_pending(const tgl_chats *s);
+/* Wipes the queue (the user turned notifications off, background work ended). The ring of seen ids stays. */
+void tgl_chats_notify_discard(tgl_chats *s);
+/* Diagnostics: how many messages each rule above decided since the last call (the counters are reset by it). Numbers only. */
+enum { TGL_NSTAT_QUEUED = 0, TGL_NSTAT_QUEUED_SILENT, TGL_NSTAT_EARLY, TGL_NSTAT_OWN, TGL_NSTAT_SERVICE, TGL_NSTAT_HIDDEN,
+       TGL_NSTAT_READ, TGL_NSTAT_MUTED, TGL_NSTAT_DUPLICATE, TGL_NSTAT_COUNT };
+void tgl_chats_notify_stats_take(tgl_chats *s, unsigned out[TGL_NSTAT_COUNT]);
+/* Unread messages of every chat that is not muted (Saved Messages excluded; a chat marked unread counts 1), for the icon badge. */
+int tgl_chats_unread_total(const tgl_chats *s);
+
+/* ---- sending ---- */
+/* Adds a PENDING message to the OPEN chat and returns its local_id (> 0), or a negative TGL_ERR_* (ARG: no open chat, not
+ * writable, empty after trimming, invalid UTF-8 or too long). Leading/trailing white space is removed. */
+int64_t tgl_chats_send_begin(tgl_chats *s, const char *utf8);
+/* [net] Sends a PENDING or FAILED message. Always the same random_id for one local_id, so repeating after a timeout cannot
+ * duplicate it (RANDOM_ID_DUPLICATE means it was delivered: the chat becomes stale). On any error the state becomes
+ * FAILED. A message that was discarded or is already sent: TGL_ERR_ARG. Works also when its chat is no longer open. */
+int tgl_chats_send_perform(tgl_chats *s, int64_t local_id);
+int tgl_chats_send_discard(tgl_chats *s, int64_t local_id);     /* removes a PENDING or FAILED message */
+
+
+/* ---- replies ----
+ * tgl_chats_send_set_reply: the pending message local_id (text, photo or voice, just created by a send_begin) will answer message
+ * reply_to_id of the same chat: messages.sendMessage / sendMedia carry inputReplyToMessage on every try, and the reply survives a
+ * snapshot (version 10). TGL_ERR_ARG: unknown or finished message, reply_to_id <= 0. */
+int tgl_chats_send_set_reply(tgl_chats *s, int64_t local_id, int reply_to_id);
+
+/* Preview of message `id` of chat `key` (the target of a reply header): sender, text and kind. state: READY = the fields are valid;
+ * UNKNOWN = not cached yet (tgl_chats_reply_fetch asks for it); GONE = deleted or not returned by the server ("Deleted message").
+ * Strings valid until the next tgl_chats_* call. text is the whole text (READY from the open history) or its first 240 bytes (fetched):
+ * the UI cuts it to one line. No network. */
+enum { TGL_REPLY_UNKNOWN = 0, TGL_REPLY_READY = 1, TGL_REPLY_GONE = 2 };
+typedef struct {
+    int state;
+    int64_t from_id;
+    const char *from_name, *text, *media_name;
+    tgl_msg_kind kind; tgl_service_kind service;
+} tgl_reply_preview;
+int tgl_chats_reply_preview(const tgl_chats *s, tgl_peer key, int id, tgl_reply_preview *out);
+/* [net] Fetches (messages.getMessages / channels.getMessages, at most 40 ids in ONE call) the replied-to messages of the open chat
+ * that no cache holds. Rate limited (at least 1.5 s between calls, 15 s after a failure): returns 0 when there is nothing to do or
+ * it is too early, the number of ids asked, or a negative error. Messages the server does not return become GONE. */
+int tgl_chats_reply_fetch(tgl_chats *s);
+
+/* ---- message actions (edit, delete, forward) ----
+ * Always [net], never queued: offline they fail at once (TGL_ERR_NET / TIMEOUT) and change nothing. A message disappears from
+ * the store only after the server confirmed, or after an update told us. The messages are named by chat + server id (never by
+ * position), so a list that changed meanwhile cannot make the action hit another message. Updates caused by the action are
+ * applied exactly like live ones (pts boxes, dialog row, unread counter, cache).
+ * RPC errors the UI should explain: MESSAGE_EDIT_TIME_EXPIRED, MESSAGE_ID_INVALID, MESSAGE_DELETE_FORBIDDEN,
+ * CHAT_ADMIN_REQUIRED, CHAT_FORWARDS_RESTRICTED, CHAT_WRITE_FORBIDDEN, CHAT_SEND_PLAIN_FORBIDDEN, USER_IS_BLOCKED,
+ * USER_BANNED_IN_CHANNEL, PEER_ID_INVALID, FLOOD_WAIT_X (TGL_ERR_RPC). */
+/* Rights of message msg_id of chat p, from the open chat or a remembered chat. 0: the message is not in the store. */
+int tgl_chats_message_rights(const tgl_chats *s, tgl_peer p, int msg_id, tgl_msg_rights *out);
+/* messages.editMessage with plain text (a caption for media). The store keeps no entities, so this DROPS the formatting of
+ * the message (view.has_entities tells the UI to warn first); links, mentions and hashtags are detected again by the server.
+ * The text is trimmed; text identical to the current one is a success without a request (formatting stays); an empty text is
+ * only valid for a caption. MESSAGE_NOT_MODIFIED is a success. TGL_CHATS_ERR_RIGHTS: not editable. TGL_ERR_ARG: bad text. */
+int tgl_chats_edit_message(tgl_chats *s, tgl_peer p, int msg_id, const char *utf8);
+/* messages.deleteMessages (revoke != 0: for everyone) or channels.deleteMessages (always for everyone). 1..100 ids of chat p.
+ * Messages of the store that the rights do not allow: TGL_CHATS_ERR_RIGHTS before any request. */
+int tgl_chats_delete_messages(tgl_chats *s, tgl_peer p, const int *ids, size_t n, int revoke);
+/* messages.forwardMessages of 1..100 messages of `from` into `to` (must be writable) with fresh random ids, oldest first. A
+ * request is NEVER repeated by the core: if the answer is lost (timeout, connection drop) the result is unknown, the target chat
+ * is marked stale (the next sync shows what arrived) and the error is returned; the caller must not retry by itself.
+ * TGL_CHATS_ERR_RIGHTS: restricted chat or message, or target not writable. */
+int tgl_chats_forward_messages(tgl_chats *s, tgl_peer from, const int *ids, size_t n, tgl_peer to);
+/* Messages removed from the store by a delete (ours or an update), for the notification layer to cancel what it already
+ * scheduled. channel_id = 0: message of the common box (users and basic groups share one id space). Bounded; the oldest are lost. */
+typedef struct { int64_t channel_id; int msg_id; } tgl_deleted_event;
+size_t tgl_chats_deleted_take(tgl_chats *s, tgl_deleted_event *out, size_t max);
+
+/* ---- contacts ---- */
+typedef struct {
+    tgl_peer peer;                 /* always a user */
+    const char *first_name, *last_name, *username, *phone;      /* "" if unknown; phone: digits only */
+    tgl_user_status status; int was_online;
+    int is_contact, is_mutual, is_bot, is_deleted, is_self;
+    int64_t photo_id;              /* profile picture, 0 = none */
+} tgl_user_view;
+
+#define TGL_CHATS_MAX_CONTACTS  5000
+unsigned tgl_chats_contacts_rev(const tgl_chats *s);       /* list, names or presence changed */
+int tgl_chats_contacts_loaded(const tgl_chats *s);
+/* Sorted by contact id; the UI sorts by name. The own account is not listed. */
+size_t tgl_chats_contact_count(const tgl_chats *s);
+int tgl_chats_contact_at(const tgl_chats *s, size_t i, tgl_user_view *out);
+int tgl_chats_user_find(const tgl_chats *s, int64_t user_id, tgl_user_view *out);       /* any known user */
+int tgl_chats_load_contacts(tgl_chats *s);                                              /* [net] contacts.getContacts */
+/* [net] users.getUsers(self) merged into the store: the own profile picture (tgl_chats_user_find with the own id) is known even
+ * when no dialog mentions the own account. Call after connecting; failures are harmless. */
+int tgl_chats_load_self(tgl_chats *s);
+/* [net] contacts.importContacts with one entry. Number not on Telegram: TGL_OK and out->type = TGL_PEER_NONE. */
+int tgl_chats_add_contact(tgl_chats *s, const char *phone, const char *first_name, const char *last_name, tgl_peer *out);
+/* [net] contacts.addContact for a user already known to the store (add_phone_privacy_exception never set). */
+int tgl_chats_add_known_contact(tgl_chats *s, int64_t user_id, const char *first_name, const char *last_name);
+int tgl_chats_delete_contact(tgl_chats *s, int64_t user_id);                            /* [net] contacts.deleteContacts */
+/* [net] contacts.resolveUsername ("@name", "name" or "t.me/name"). The peer (user, group or channel) becomes known to the
+ * store, so it can be opened. Not found: TGL_OK and out->type = TGL_PEER_NONE. */
+int tgl_chats_resolve_username(tgl_chats *s, const char *name, tgl_peer *out);
+/* Title, can_write and so on for any known peer, also without a dialog row (unread and last are then empty). */
+int tgl_chats_peer_info(const tgl_chats *s, tgl_peer p, tgl_dialog_view *out);
+
+/* ---- photos (download itself: tgl_media.h) ---- */
+/* Message i of the open chat (same index as tgl_chats_message_at). Picks the best size for showing the picture inside
+ * box_w x box_h PIXELS (aspect fit; the small bubble size or the full screen one; never a side above 1280) and fills *ref for
+ * tgl_media_request. *w, *h (optional) = pixels of the chosen size. TGL_ERR_ARG: no such message, no downloadable photo, or no
+ * usable size. No network. Call again after the chat changed: the file reference inside ref may be renewed by the store. */
+int tgl_chats_message_photo(const tgl_chats *s, size_t i, int box_w, int box_h, tgl_media_ref *ref, int *w, int *h);
+/* Profile picture of a user, group or channel (small = 160 px class, big = full). TGL_ERR_ARG: no picture, unknown peer, or the
+ * peer is only known as a "min" user/channel (no usable access hash): then try again after the store learned it. */
+int tgl_chats_avatar_ref(const tgl_chats *s, tgl_peer p, int big, tgl_media_ref *ref);
+/* Expands the stripped thumbnail of a message view into a complete JPEG (malloc'ed, caller frees). TGL_ERR_ARG if the view has none. */
+int tgl_photo_thumb_jpeg(const tgl_message_view *v, uint8_t **jpeg, size_t *n);
+/* [net] Used by tgl_media on FILE_REFERENCE_EXPIRED: fetches the message of ref again, stores the new file reference in the
+ * store (so also in the snapshot) and updates *ref. TGL_ERR_ARG when the message or the photo / voice document is gone. */
+int tgl_chats_photo_refresh(tgl_chats *s, tgl_media_ref *ref);
+
+
+/* ---- voice messages (recording, playing and the OGG/Opus code: tgl_voice.h; downloading: tgl_media.h) ----
+ * Download: tgl_chats_message_voice fills a tgl_media_ref for tgl_media_request; the result is a complete OGG/Opus file in a
+ * buffer the caller owns (free it). The core never writes it to disk. */
+/* Message i of the open chat (same index as tgl_chats_message_at). TGL_ERR_ARG: not a downloadable voice message. No network. */
+int tgl_chats_message_voice(const tgl_chats *s, size_t i, tgl_media_ref *ref);
+/* ---- videos and round videos (downloading: tgl_media.h; the file is checked with tgl_mp4.h) ----
+ * Message i of the open chat (same index as tgl_chats_message_at). TGL_ERR_ARG: not a downloadable video. No network. */
+int tgl_chats_message_video(const tgl_chats *s, size_t i, tgl_media_ref *ref);
+/* Same for the real thumbnail of the video (a JPEG of at most 400 px): TGL_ERR_ARG when the document has none. */
+int tgl_chats_message_video_thumb(const tgl_chats *s, size_t i, tgl_media_ref *ref);
+/* The inline stripped thumbnail of a video message as a complete JPEG (*jpeg malloc'ed, caller frees). TGL_ERR_ARG without one. */
+int tgl_video_thumb_jpeg(const tgl_message_view *v, uint8_t **jpeg, size_t *n);
+/* ---- stickers (downloading: tgl_media.h; decoding the WebP: tgl_webp.h) ----
+ * Message i of the open chat. TGL_ERR_ARG: not a downloadable static WebP sticker / no real thumbnail. No network. */
+int tgl_chats_message_sticker(const tgl_chats *s, size_t i, tgl_media_ref *ref);
+int tgl_chats_message_sticker_thumb(const tgl_chats *s, size_t i, tgl_media_ref *ref);
+/* The inline stripped thumbnail of a sticker as a complete JPEG (*jpeg malloc'ed, caller frees). TGL_ERR_ARG without one. */
+int tgl_sticker_thumb_jpeg(const tgl_message_view *v, uint8_t **jpeg, size_t *n);
+
+/* [net] "Listened": messages.readMessageContents (channels.readMessageContents in channels and supergroups) for the voice
+ * message msg_id of chat p, only if it is an incoming message still marked unread (otherwise TGL_OK without a request). The
+ * flag is cleared in the store (and so in the snapshot) once the server confirmed; other devices' listening arrives as an update.
+ * TGL_ERR_ARG: the message is not in the store or not a voice message. */
+int tgl_chats_voice_listened(tgl_chats *s, tgl_peer p, int msg_id);
+
+/* Sending. 1) Record with tgl_voice_enc_* and call tgl_chats_send_voice_begin: the file is COPIED into a pending message of the
+ * OPEN chat (memory only) and the call returns its local_id (> 0), or a negative code (TGL_ERR_ARG: no open chat, not writable,
+ * not a valid OGG/Opus file as written by tgl_voice, over TGL_VOICE_MAX_FILE; TGL_ERR_MEM: too many pending). The caller keeps
+ * ownership of its own buffer. duration_ms 0 = taken from the file; wave = packed waveform (TGL_VOICE_WAVE_BYTES bytes) or NULL.
+ * The random_id is chosen here, BEFORE anything is sent, and reused by every retry: a lost answer can never duplicate the message.
+ * 2) Send it with tgl_chats_send_perform (all steps, blocking) or tgl_chats_send_step (one network action at a time, so the UI
+ * can show progress and cancel between steps; both work for text messages too). Upload: 32 KB parts with upload.saveFilePart
+ * (saveBigFilePart above 10 MB), always on the HOME connection; then messages.sendMedia (inputMediaUploadedDocument audio/ogg,
+ * voice attribute, duration, waveform). Any error leaves the message FAILED and keeps the parts already uploaded: calling
+ * again resumes (an upload older than 15 minutes, or one the server forgot, starts again with a new file id; the random_id never
+ * changes). 3) tgl_chats_send_discard cancels at any time (between steps; tgl_client_interrupt aborts a step in progress, which
+ * then fails with TGL_ERR_INTERRUPTED). A message discarded after sendMedia was sent may still arrive from the server.
+ * The snapshot keeps unsent voice messages (sealed, up to 1 MB of audio in total; beyond that they come back FAILED without
+ * audio and can only be discarded). */
+int64_t tgl_chats_send_voice_begin(tgl_chats *s, const uint8_t *ogg, size_t len, int duration_ms, const uint8_t *wave);
+/* Photos use the very same pipeline (pending message, random_id fixed before sending and reused by every retry, steps, progress,
+ * discard, resume): tgl_chats_send_photo_begin copies a JPEG into a pending message of the OPEN chat and returns its local_id
+ * (> 0) or a negative code. The JPEG is first passed through tgl_jpeg_sanitize, so APPn / COM segments (EXIF, GPS, XMP, ICC) never
+ * reach the wire or the snapshot even if the caller forgot; what is sent is the sanitized copy. Errors: TGL_ERR_ARG (no open chat,
+ * not writable, not an acceptable JPEG, over TGL_PHOTO_MAX_FILE), TGL_CHATS_ERR_DIMENSIONS, TGL_CHATS_ERR_CAPTION, TGL_ERR_MEM.
+ * caption: UTF-8, may be NULL or empty; trimmed like a text message. The upload is saveFilePart parts and then messages.sendMedia
+ * with inputMediaUploadedPhoto (flags only; no stickers, no TTL). The server's answer is an ordinary updates object: the sent
+ * message turns into a normal photo message (photo reference, sizes, caption) and keeps its local_id. Server refusals such as
+ * PHOTO_INVALID_DIMENSIONS, IMAGE_PROCESS_FAILED, CHAT_SEND_MEDIA_FORBIDDEN, CHAT_SEND_PHOTOS_FORBIDDEN, MEDIA_CAPTION_TOO_LONG
+ * leave the message FAILED (TGL_ERR_RPC, text in tgl_client_last_rpc_error): retry or discard.
+ * Snapshot: the JPEG of an unsent photo is kept sealed up to TGL_SNAP_PHOTO_BUDGET bytes in total (first come first served);
+ * beyond that the message comes back FAILED without picture (photo_pending = 1, no data: it can only be discarded), never
+ * partially. */
+#define TGL_PHOTO_MAX_FILE  (10 << 20)           /* Telegram's limit for a photo; the app sends about 200 to 400 KB */
+#define TGL_SNAP_PHOTO_BUDGET (1 << 20)   /* with the 1 MB of voice audio and the rest, a snapshot stays far under TGL_CACHE_MAX_BYTES */
+int64_t tgl_chats_send_photo_begin(tgl_chats *s, const uint8_t *jpeg, size_t len, const char *caption);
+/* The JPEG of pending photo local_id (valid until the next call into the store; do not free). 1 if there is one, 0 if local_id is
+ * not a pending photo or its picture was lost (snapshot beyond the budget). The UI uses it to show a photo restored after a restart. */
+int tgl_chats_send_photo_data(const tgl_chats *s, int64_t local_id, const uint8_t **jpeg, size_t *len);
+/* [net] ONE network action of the send: returns 1 when the message was sent, 0 when more steps are needed (call again), or a
+ * negative code (the message is FAILED; same errors as tgl_chats_send_perform). */
+int tgl_chats_send_step(tgl_chats *s, int64_t local_id);
+/* Bytes uploaded so far / file size for a pending voice or photo message; 1 if local_id is one, else 0. total is also valid while
+ * the final sendMedia is in flight (sent == total then). No network. */
+int tgl_chats_send_progress(const tgl_chats *s, int64_t local_id, size_t *sent, size_t *total);
+
+/* ---- profiles ---- */
+typedef struct {
+    int loaded;                    /* a getFull answer arrived in this run (nothing of this is cached on disk) */
+    const char *about;             /* bio / description; "" when empty, hidden by privacy or not loaded */
+    int common_chats;              /* users: groups in common, -1 unknown */
+    int members, online;           /* groups and channels: 0 = unknown / hidden */
+    const char *invite_link;       /* "" unless the server sent a (non revoked) primary link */
+    int blocked;
+    int photo_total;               /* pictures on the server, -1 unknown; photo_count of them are listed */
+    int photo_count;
+} tgl_profile_view;
+/* [net] users.getFullUser / messages.getFullChat / channels.getFullChannel. Also refreshes the mute setting, the picture and the
+ * counters of the peer. A failure (private channel, restricted, offline) leaves what is known. Never marks anything as read. */
+int tgl_chats_load_profile(tgl_chats *s, tgl_peer p);
+/* 1 if the peer is known; the fields above as far as they were loaded. Strings valid until the next call. */
+int tgl_chats_profile_view(const tgl_chats *s, tgl_peer p, tgl_profile_view *out);
+/* [net] Profile pictures, newest first, 20 per page (photos.getUserPhotos, public ones only). more = 0: the first page
+ * (replaces the list); more = 1: the next one. Groups and channels have at most the one picture of the full chat (load the
+ * profile first). The list belongs to ONE peer (the last asked); another peer replaces it. */
+int tgl_chats_load_profile_photos(tgl_chats *s, tgl_peer p, int more);
+/* Number of pictures listed for p (0 when the list belongs to another peer); *total = server count or -1. */
+size_t tgl_chats_profile_photo_count(const tgl_chats *s, tgl_peer p, int *total);
+/* id and pixel size of the largest version of picture i (0 = newest); 1 if it exists. */
+int tgl_chats_profile_photo_at(const tgl_chats *s, tgl_peer p, size_t i, int64_t *photo_id, int *w, int *h);
+/* Reference for downloading picture photo_id of the list of p at a size fitting box_w x box_h (like tgl_chats_message_photo). The
+ * reference cannot be renewed by the loader: after FILE_REFERENCE_EXPIRED load the list again. TGL_ERR_ARG: not listed. */
+int tgl_chats_profile_photo_ref(const tgl_chats *s, tgl_peer p, int64_t photo_id, int box_w, int box_h, tgl_media_ref *ref, int *w, int *h);
+/* [net] account.updateNotifySettings for one chat: seconds > 0 mutes for that long, 0 unmutes, -1 mutes forever. On success the
+ * store changes at once (dialog rows, openInfo) and other devices learn it from the server. */
+int tgl_chats_set_mute(tgl_chats *s, tgl_peer p, int seconds);
+
+/* ---- snapshot ---- */
+#define TGL_CACHE_MAX_DIALOGS   100
+#define TGL_CACHE_MAX_CHATS     30       /* most recently opened chats, also remembered in memory */
+#define TGL_CACHE_MAX_MESSAGES  50       /* newest messages of each */
+#define TGL_CACHE_MAX_BYTES     (4 << 20)
+/* Changes whenever the snapshot would differ in a way worth saving: also when a photo of a message or a profile picture id
+ * arrives or changes, or a file reference is renewed. Downloaded picture BYTES are not part of the snapshot (the app may cache them
+ * itself, encrypted, keyed by photo id). The snapshot format version is 10 (adds replies; 5 added unsent photos: JPEG, size; 4 added voice messages: document reference, waveform, listened flag, unsent voice audio); versions 1 to 9 are still
+ * imported (without what they lack). */
+unsigned tgl_chats_cache_rev(const tgl_chats *s);
+/* Plaintext snapshot: needed peers, dialogs, contacts, remembered chats, pending and failed messages with their random_id.
+ * Bound to the user id and to the test/production environment. Wipe and free(*out) after use. TGL_ERR_ARG: not logged in. */
+int tgl_chats_export(const tgl_chats *s, uint8_t **out, size_t *n);
+/* Only into an empty store. Everything imported is stale; unsent messages come back as FAILED. Wrong user, environment or
+ * version, or any malformed byte: error and the store stays empty. The input is hostile until proven otherwise. */
+int tgl_chats_import(tgl_chats *s, const uint8_t *p, size_t n);
+#endif

@@ -1,0 +1,32 @@
+# Secrets: never commit. Keep ios/TGLApp/TGLSecrets.example.h (placeholders only).
+ios/TGLApp/TGLSecrets.h
+TGLSecrets.h
+*.session
+config.local.*
+
+# Build output
+build/
+build-release/
+ios/build/
+ios/build-release/
+ios/prova/
+*.o
+*.a
+*.app/
+*.ipa
+*.dSYM/
+
+# Toolchain: downloaded archives and unpacked binaries. The scripts that fetch and verify them
+# (ios/tools/setup_toolchain.sh, build_opus.sh, build_webp.sh) stay in the repository.
+toolchain/
+
+# Caches and editor / OS noise
+__pycache__/
+*.pyc
+.cache/
+.DS_Store
+*.swp
+*~
+
+# Owner working notes (Italian), kept local
+CLAUDE.md
