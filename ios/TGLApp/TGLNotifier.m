@@ -3,6 +3,7 @@
 /* TGLNotifier.m */
 #import "TGLPlural.h"
 #import "TGLNotifier.h"
+#import "TGLCalls.h"
 #import "TGLClient.h"
 #import "TGLDiagnostics.h"
 #import "TGLImages.h"
@@ -200,6 +201,7 @@
     [self hideBanner];
     [_posted removeAllObjects];
     [[UIApplication sharedApplication] cancelAllLocalNotifications];
+    [[TGLCalls shared] localNotificationsWereCancelled];
     _pendingPeer = nil;
     _pendingSummary = NO;
 }
@@ -241,6 +243,7 @@
     if (n == 0 && [_posted count]) {                 /* nothing unread anywhere: clear the notification centre as well */
         [_posted removeAllObjects];
         [app cancelAllLocalNotifications];
+        [[TGLCalls shared] localNotificationsWereCancelled];
     }
 }
 

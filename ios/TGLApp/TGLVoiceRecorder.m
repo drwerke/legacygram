@@ -3,6 +3,7 @@
 /* TGLVoiceRecorder.m. See the header for the threading and privacy rules. */
 #import "TGLVoiceRecorder.h"
 #import "TGLAudio.h"
+#import "TGLCalls.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <UIKit/UIKit.h>
@@ -126,25 +127,17 @@ typedef NS_ENUM(NSInteger, TGLRecState) { TGLRecIdle = 0, TGLRecAsking, TGLRecSe
 
 - (BOOL)start
 {
-    id session;
-    SEL sel;
     NSUInteger gen;
     if (_state != TGLRecIdle) return NO;
     _state = TGLRecAsking;
     _ctx = [[TGLRecCtx alloc] init];
     gen = ++_gen;
-    /* iOS 7 and later have a permission question of their own (asked through the runtime: not in the iOS 6 SDK). On iOS 6 the
-     * system asks when the queue starts, and an unanswered or refused question gives silence, which the user hears about. */
-    session = [AVAudioSession sharedInstance];
-    sel = NSSelectorFromString(@"requestRecordPermission:");
-    if ([session respondsToSelector:sel]) {
-        void (^cb)(BOOL) = ^(BOOL granted) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self permission:granted generation:gen]; });
-        };
-        ((void (*)(id, SEL, void (^)(BOOL)))objc_msgSend)(session, sel, cb);
-    } else {
+    /* During a call the microphone is the call's: no question, no session change (permission: ends it with TGLVoiceEndInCall). */
+    if ([[TGLCalls shared] inCall]) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self permission:YES generation:gen]; });
+        return YES;
     }
+    TGLAudioRequestRecordPermission(^(BOOL granted) { [self permission:granted generation:gen]; });
     return YES;
 }
 
@@ -152,6 +145,7 @@ typedef NS_ENUM(NSInteger, TGLRecState) { TGLRecIdle = 0, TGLRecAsking, TGLRecSe
 {
     TGLRecCtx *c = _ctx;
     if (gen != _gen || _state != TGLRecAsking || !c) return;           /* released or cancelled meanwhile */
+    if ([[TGLCalls shared] inCall]) { [self endNow:TGLVoiceEndInCall]; return; }     /* a call began while the question was open */
     if (!granted) { [self endNow:TGLVoiceEndDenied]; return; }
     if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) { [self endNow:TGLVoiceEndInterrupted]; return; }
     _state = TGLRecSettingUp;

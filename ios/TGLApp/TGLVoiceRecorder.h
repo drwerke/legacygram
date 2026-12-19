@@ -20,7 +20,8 @@ typedef NS_ENUM(NSInteger, TGLVoiceRecorderEnd) {
     TGLVoiceEndInterrupted,     /* call, background, media services reset: thrown away */
     TGLVoiceEndDenied,          /* the user did not allow the microphone */
     TGLVoiceEndNoMicrophone,    /* the device has no input (iPod touch / iPad without a headset) */
-    TGLVoiceEndFailed           /* the session or the queue could not be started (microphone in use) */
+    TGLVoiceEndFailed,          /* the session or the queue could not be started (microphone in use) */
+    TGLVoiceEndInCall           /* a call is in progress: the microphone belongs to it */
 };
 
 @class TGLVoiceRecorder;

@@ -152,7 +152,7 @@ Telegram requires every app to identify itself with a pair created by its user.
 make -C ios release
 ```
 
-creates `ios/build-release/Legacygram-0.1.0.ipa` (the Makefile checks that `Info.plist` says the same version). It is compiled from
+creates `ios/build-release/Legacygram-0.2.0.ipa` (the Makefile checks that `Info.plist` says the same version). It is compiled from
 scratch in a separate folder (`build-release/`, wiped first; `ios/build/` is never touched, so no object of a personal build can end up
 inside) with `-DTGL_NO_EMBEDDED_KEYS`, which prevents the `#include` of `TGLSecrets.h`. The binary is stripped, paths of the build
 machine are neutralised (`ios/tools/neutral_paths.py`), and `ios/tools/check_release.py` verifies, with constant **markers** (never the

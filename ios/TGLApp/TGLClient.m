@@ -29,6 +29,11 @@
  * Generations keep the two worlds apart: the main thread bumps `_envGen` at the call and drops every state publication of the
  * thread that still carries the old `_threadEnv` (completions are never dropped: each command completes exactly once). */
 #import "TGLClient.h"
+#import "TGLCallsInternal.h"
+#import "TGLCallAudio.h"
+#include "tgl_callmgr.h"
+#include "tgl_callaudio.h"
+#include "tgl_call_emoji.h"
 #import "TGLErrorText.h"
 #import "TGLApiKeys.h"
 #import "TGLKeychain.h"
@@ -269,6 +274,14 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     BOOL _forceSelf;
     NSError *_initError;
     tgl_chats *_chats;
+    int64_t _callDiagAt;
+    size_t _callLogSent;                     /* how many rows of the store's call log the UI already has */                     /* last time the call counters went to TGLDiagnostics */
+    tgl_callaudio *_callaudio;               /* the voice of a call: network layer (ICE, DTLS, SRTP), Opus, jitter buffer; plugged into _callmgr, freed AFTER it */
+    BOOL _callAudioOn;                       /* the audio unit was started for the current call */
+    tgl_callmgr *_callmgr;                   /* one call at a time; borrows c through the rpc adapter, so it is freed before the client */
+    NSMutableArray *_callInbox;              /* guarded by _cond: NSDictionary {k: TGLCallCommand, u: user id, f: flag} from the main thread */
+    unsigned _callPubRev;
+    BOOL _callPubAny;
     tgl_book *_book;                         /* address book sync; same lifetime as _chats (freed and rebuilt on a server switch) */
     BOOL _bookRestored, _bookActive, _bookRunIsDelete;
     unsigned _bookSavedRev;
@@ -343,6 +356,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         tgl_wb_init(&_wb);
         _unsent = [NSMutableArray array];
         _mediaInbox = [NSMutableArray array];
+        _callInbox = [NSMutableArray array];
         _mediaWaiting = [NSMutableArray array];
         _mediaTasks = [NSMutableDictionary dictionary];
         _mediaByID = [NSMutableDictionary dictionary];
@@ -837,6 +851,16 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     [_cond unlock];
     _chats = tgl_chats_new(c);                 /* NULL: chat commands fail with an internal error */
     _media = tgl_media_new(c, _chats);         /* NULL: pictures fail, nothing else is affected */
+    _callmgr = tgl_callmgr_new(tgl_client_schema(c), TGLCallRpc, (__bridge void *)self);   /* NULL: calls are refused, nothing else is affected */
+    if (_callmgr) {
+        tgl_callaudio_opts aopt;
+        tgl_callmedia media;
+        memset(&aopt, 0, sizeof aopt);
+        aopt.net.enable_ipv6 = 1;
+        aopt.media_thread = 1;                       /* the voice has its own thread: a slow request on this one must never silence a call */
+        _callaudio = tgl_callaudio_new(&aopt);       /* NULL: the call is ended with "no voice" as before */
+        if (_callaudio) { tgl_callaudio_media(_callaudio, &media); tgl_callmgr_set_media(_callmgr, &media); }
+    }
     _book = _chats ? tgl_book_new(_chats) : NULL;   /* NULL: address book sync reports "not ready", nothing else is affected */
     _cache = [[TGLCache alloc] initWithStorage:cfg.storage testEnvironment:_testEnv];
     _bootTries = 0;
@@ -1015,7 +1039,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     _pubState = TGLConnectionStateIdle;
     _pubDC = 0;
     _initError = nil;
-    _chats = NULL; _book = NULL; _media = NULL; _cache = nil;
+    _chats = NULL; _book = NULL; _media = NULL; _cache = nil; _callmgr = NULL; _callaudio = NULL; _callAudioOn = NO;
     _bookRestored = _bookActive = _bookRunIsDelete = NO;
     _bookSavedRev = 0;
     _bookRetryAt = 0;
@@ -1076,6 +1100,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     if (_book && tgl_book_rev(_book) != _bookSavedRev) (void)[self saveBook];
     [self closeConnection];
 
+    [self callReset];
     if (_media) tgl_media_free(_media);
     if (_book) tgl_book_free(_book);
     if (_chats) tgl_chats_free(_chats);
@@ -1113,7 +1138,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
                     action = TGLActSwitch;
                     break;
                 }
-                if (_foreground) {
+                if (_foreground || _callPubAny) {           /* a live call keeps the loop (and the connection) running with the app in the background: the audio mode keeps the process alive */
                     if (_bgActive) { action = TGLActBgLeave; break; }           /* back from a connected background */
                     if (_c) tgl_client_clear_interrupt(_c);
                     if (_networkHint) { _networkHint = NO; action = TGLActNetwork; break; }
@@ -1134,6 +1159,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
                     if (_bootPending && now >= _bootRetryAt) { action = TGLActBoot; break; }
                     if ([self cacheDue] > 0 && (due == 0 || [self cacheDue] < due)) due = [self cacheDue];
                     if ([self cacheDue] > 0 && now >= [self cacheDue]) { action = TGLActSaveCache; break; }
+                    if ([_callInbox count]) { action = TGLActMedia; break; }     /* a call command: run it now (callStep is in the delivery) */
                     if (_wantConnected && _c && !_blocked) {
                         if (_connected) { action = TGLActPoll; break; }
                         if (now >= _nextAttempt) { action = TGLActConnect; break; }
@@ -1469,7 +1495,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     dr = tgl_chats_dialogs_rev(_chats);
     pend = tgl_chats_notify_pending(_chats);
     voiceDue = [self voiceBackgroundDue:now];
-    rc = tgl_client_poll(_c, voiceDue ? 0 : 1000);
+    rc = tgl_client_poll(_c, voiceDue ? 0 : (_callmgr && _callPubAny ? 10 : 1000));
     if (rc != TGL_OK) {
         [self noteFailure:rc];
         _backoff = 0; _nextAttempt = 0;                       /* an established link died: reconnect at once, then the backoff applies */
@@ -1684,6 +1710,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
  * only as long as the notifier needs them. Nothing is logged. Called after every loop action and wake. */
 - (void)deliverNotifyEvents
 {
+    [self callStep];
     [self deliverDeletedEvents];
     tgl_notify_event ev[TGL_NOTIFY_SUMMARY_AFTER];
     NSMutableArray *list;
@@ -1852,7 +1879,7 @@ static void TGLOnSocket(void *ctx, int fd, int up)
         if (rc != TGL_OK) [self noteFailure:rc];
         return;
     }
-    rc = tgl_client_poll(_c, ([self mediaDue] || [self bookDue] || [self sendDue]) ? 0 : TGL_POLL_SLICE_MS);      /* a chunk, batch or upload step is due: do not wait */
+    rc = tgl_client_poll(_c, ([self mediaDue] || [self bookDue] || [self sendDue]) ? 0 : (_callmgr && _callPubAny ? 10 : TGL_POLL_SLICE_MS));      /* a call: the voice ticks every 10 ms */      /* a chunk, batch or upload step is due: do not wait */
     if (rc != TGL_OK) [self noteFailure:rc];
 }
 
@@ -2510,9 +2537,255 @@ static void TGLOnUpdate(void *ctx, const tgl_value *update)
     [(__bridge TGLClient *)ctx handleUpdate:update];
 }
 
+/* ---- calls (client thread) ----
+ * The C call manager (core/tgl_callmgr.c) does the protocol; this is only the glue: an adapter that runs its requests through the
+ * client, a mailbox for the user's decisions, and the publication of what the screen needs. */
+
+/* The manager's blocking request. The client thread is the only caller (callStep, which runs the manager, is on that thread). */
+static int TGLCallRpc(void *ctx, const tgl_wbuf *req, int timeout_ms, tgl_value **out, char *err, size_t errn)
+{
+    TGLClient *self = (__bridge TGLClient *)ctx;
+    tgl_client *c = [self callClient];
+    tgl_rbuf r;
+    tgl_value *q = NULL;
+    int rc;
+    *out = NULL;
+    if (!c) return TGL_ERR_NET;
+    tgl_r_init(&r, req->data, req->len);
+    rc = tgl_schema_decode(tgl_client_schema(c), &r, NULL, &q);       /* a method is decodable as "any": it is our own bytes */
+    if (rc != TGL_OK || !q) { tgl_value_free(q); return rc != TGL_OK ? rc : TGL_ERR_ARG; }
+    rc = tgl_client_call(c, q, timeout_ms, out);
+    if (rc == TGL_ERR_RPC && err && errn) {
+        const tgl_rpc_error *e = tgl_client_last_rpc_error(c);
+        snprintf(err, errn, "%s", e ? e->message : "");
+    }
+    tgl_value_free(q);
+    return rc;
+}
+
+- (tgl_client *)callClient { return _connected ? _c : NULL; }
+
+- (void)callCommand:(TGLCallCommand)command userID:(int64_t)userID flag:(BOOL)flag
+{
+    NSDictionary *d = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInteger:command], @"k",
+                       [NSNumber numberWithLongLong:userID], @"u", [NSNumber numberWithBool:flag], @"f", nil];
+    [_cond lock];
+    [_callInbox addObject:d];
+    [_cond broadcast];
+    [_cond unlock];
+}
+
+static NSString *TGLCallInitials(const char *first, const char *last)
+{
+    NSMutableString *r = [NSMutableString string];
+    NSString *a = [NSString stringWithUTF8String:first ? first : ""], *b = [NSString stringWithUTF8String:last ? last : ""];
+    if ([a length]) [r appendString:[[a substringToIndex:[a rangeOfComposedCharacterSequenceAtIndex:0].length] uppercaseString]];
+    if ([b length]) [r appendString:[[b substringToIndex:[b rangeOfComposedCharacterSequenceAtIndex:0].length] uppercaseString]];
+    return r;
+}
+
+/* An immutable picture of the call for the main thread. Names come from the user store, not from the call. */
+- (TGLCallSnapshot *)callSnapshotFrom:(const tgl_callmgr_info *)info
+{
+    TGLCallSnapshot *s = [[TGLCallSnapshot alloc] init];
+    tgl_user_view u;
+    NSString *name = @"";
+    int i;
+    s.phase = (TGLCallPhase)info->phase;
+    s.outgoing = info->outgoing != 0; s.muted = info->muted != 0; s.peerMuted = info->peer_muted != 0;
+    s.lowBattery = info->low_battery != 0; s.peerLowBattery = info->peer_low_battery != 0;
+    s.peerID = info->peer_id; s.callID = info->call_id;
+    s.cause = (TGLCallEnd)info->cause;
+    s.duration = info->duration_s;
+    s.net = (TGLCallNet)info->net_state;
+    s.published = [NSDate date];
+    s.revision = info->rev;
+    if (_chats && tgl_chats_user_find(_chats, info->peer_id, &u)) {
+        name = [[NSString stringWithFormat:@"%s %s", u.first_name ? u.first_name : "", u.last_name ? u.last_name : ""]
+                stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        s.initials = TGLCallInitials(u.first_name, u.last_name);
+        s.photoID = u.photo_id;
+    }
+    s.name = name;
+    if (!s.initials) s.initials = @"";
+    if (info->have_emoji) {
+        NSMutableArray *e = [NSMutableArray arrayWithCapacity:4];
+        for (i = 0; i < 4; i++) {
+            const char *u8 = tgl_call_emoji_utf8(info->emoji[i]);
+            /* A glyph iOS 6 cannot draw would show as an empty box: the number of the table entry is shown instead (both sides
+             * can still compare, the other phone shows the same entry as a picture or as the same number). */
+            [e addObject:(u8 && tgl_call_emoji_ios6_ok(info->emoji[i])) ? [NSString stringWithUTF8String:u8]
+                                                                         : [NSString stringWithFormat:@"#%u", (unsigned)info->emoji[i] + 1]];
+        }
+        s.emoji = e;
+    }
+    return s;
+}
+
+- (void)callPublish:(TGLCallSnapshot *)snap
+{
+    [self postMainState:^{ [[TGLCalls shared] clientPublished:snap]; }];
+}
+
+/* Runs the user's commands and the manager's timers. Called at the start of every delivery, so it runs in the foreground loop and
+ * in every background path (incoming calls ring from there). */
+- (void)callStep
+{
+    NSArray *cmds;
+    tgl_callmgr_info info;
+    BOOL changed = NO;
+    int64_t now;
+    [_cond lock];
+    cmds = [_callInbox copy];
+    [_callInbox removeAllObjects];
+    [_cond unlock];
+    if (!_callmgr) {
+        if ([cmds count]) {                                    /* no manager (no keys, no client): tell the screen it failed */
+            tgl_callmgr_info fake;
+            memset(&fake, 0, sizeof fake);
+            fake.phase = TGL_CM_ENDED; fake.cause = TGL_CM_END_NETWORK; fake.outgoing = 1;
+            [self callPublish:[self callSnapshotFrom:&fake]];
+        }
+        return;
+    }
+    now = tgl_client_now_ms();
+    for (NSDictionary *d in cmds) {
+        TGLCallCommand k = (TGLCallCommand)[[d objectForKey:@"k"] integerValue];
+        int64_t uid = [[d objectForKey:@"u"] longLongValue];
+        BOOL flag = [[d objectForKey:@"f"] boolValue];
+        switch (k) {
+        case TGLCallCmdStart: {
+            int64_t hash = 0;
+            if (!_connected || !_chats || !tgl_chats_user_access_hash(_chats, uid, &hash)) {
+                tgl_callmgr_info fake;
+                memset(&fake, 0, sizeof fake);
+                fake.phase = TGL_CM_ENDED; fake.cause = TGL_CM_END_NETWORK; fake.outgoing = 1; fake.peer_id = uid;
+                fake.rev = (unsigned)now | 1u;
+                [self callPublish:[self callSnapshotFrom:&fake]];
+                break;
+            }
+            (void)tgl_callmgr_start(_callmgr, uid, hash, 0, tgl_client_now_ms());
+            break;
+        }
+        case TGLCallCmdLogLoad: [self callLogLoadMore:flag]; break;
+        case TGLCallCmdLogDelete: [self callLogDelete:(int)uid]; break;
+        case TGLCallCmdAccept: (void)tgl_callmgr_accept(_callmgr, tgl_client_now_ms()); break;
+        case TGLCallCmdHangup: (void)tgl_callmgr_hangup(_callmgr, tgl_client_now_ms()); break;
+        case TGLCallCmdMute:   (void)tgl_callmgr_set_muted(_callmgr, flag, tgl_client_now_ms()); break;
+        case TGLCallCmdBattery: (void)tgl_callmgr_set_low_battery(_callmgr, flag, tgl_client_now_ms()); break;
+        }
+        changed = YES;
+    }
+    if (tgl_callmgr_step(_callmgr, tgl_client_now_ms())) changed = YES;
+    tgl_callmgr_get(_callmgr, tgl_client_now_ms(), &info);
+    _callPubAny = info.phase != TGL_CM_IDLE && info.phase != TGL_CM_ENDED;       /* poll fast only while a call lives */
+    {   /* the sound card belongs to the call from the moment it is placed or answered (this also keeps the app alive in the background) */
+        BOOL wantAudio = _callaudio && (info.phase == TGL_CM_CALLING || info.phase == TGL_CM_RINGING_OUT || info.phase == TGL_CM_CONNECTING || info.phase == TGL_CM_ACTIVE);
+        if (wantAudio && !_callAudioOn) { _callAudioOn = YES; [[TGLCallAudio shared] startWithEngine:_callaudio rate:tgl_callaudio_rate(_callaudio)]; }
+        else if (!wantAudio && _callAudioOn) { _callAudioOn = NO; [[TGLCallAudio shared] stop]; }
+    }
+    if (_callaudio && (_callAudioOn || info.phase == TGL_CM_ENDED) && (now = tgl_client_now_ms()) - _callDiagAt >= 2000) {
+        _callDiagAt = now;
+        [self callPublishDiagnostics];
+    }
+    if (changed || info.rev != _callPubRev) {
+        _callPubRev = info.rev;
+        if (info.phase != TGL_CM_IDLE) [self callPublish:[self callSnapshotFrom:&info]];
+    }
+}
+
+/* The call log for the Calls tab (client thread, one blocking request). The answer goes to the main thread as immutable entries. */
+- (void)callLogPublishMore:(BOOL)more
+{
+    NSMutableArray *rows = [NSMutableArray array];
+    size_t i, n = tgl_chats_calls_count(_chats), from = 0;
+    BOOL complete = tgl_chats_calls_complete(_chats) != 0;
+    tgl_call_view v;
+    if (more) from = _callLogSent < n ? _callLogSent : n;
+    for (i = from; i < n; i++) {
+        tgl_user_view u;
+        TGLCallLogEntry *e;
+        if (tgl_chats_call_at(_chats, i, &v) != TGL_OK) continue;
+        e = [[TGLCallLogEntry alloc] init];
+        e.messageID = v.msg_id; e.date = [NSDate dateWithTimeIntervalSince1970:v.date]; e.duration = v.duration;
+        e.userID = v.user_id; e.outgoing = v.outgoing != 0; e.missed = v.missed != 0;
+        e.name = @""; e.initials = @"";
+        if (tgl_chats_user_find(_chats, v.user_id, &u)) {
+            e.name = [[NSString stringWithFormat:@"%s %s", u.first_name ? u.first_name : "", u.last_name ? u.last_name : ""]
+                      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            e.initials = TGLCallInitials(u.first_name, u.last_name);
+            e.photoID = u.photo_id;
+        }
+        [rows addObject:e];
+    }
+    _callLogSent = n;
+    [self postMainState:^{ [[TGLCalls shared] clientPublishedLog:rows complete:complete append:more]; }];
+}
+
+- (void)callLogLoadMore:(BOOL)more
+{
+    int rc;
+    if (!_chats || !_connected) { [self postMainState:^{ [[TGLCalls shared] clientPublishedLog:nil complete:NO append:NO]; }]; return; }
+    rc = tgl_chats_calls_load(_chats, more ? 1 : 0);
+    if (rc != TGL_OK) { [self postMainState:^{ [[TGLCalls shared] clientPublishedLog:nil complete:NO append:NO]; }]; return; }
+    [self callLogPublishMore:more];
+}
+
+- (void)callLogDelete:(int)messageID
+{
+    if (_chats && _connected && messageID > 0) (void)tgl_chats_calls_delete(_chats, &messageID, 1);
+}
+
+/* The counters of the call that is running (or just ended) for the diagnostics record: numbers only, the last call overwrites the previous one. */
+- (void)callPublishDiagnostics
+{
+    tgl_callaudio_diag d;
+    TGLDiagnostics *g = [TGLDiagnostics shared];
+    tgl_callaudio_diag_get(_callaudio, &d);
+    if (d.seconds == 0 && d.pump_stall_max_ms == 0 && d.main_stall_max_ms == 0) return;
+    [g setNumber:d.seconds forKey:@"call.seconds"];
+    [g setNumber:d.pkts_in_s forKey:@"call.pkts_in_per_s"];
+    [g setNumber:d.pkts_out_s forKey:@"call.pkts_out_per_s"];
+    [g setNumber:d.gaps forKey:@"call.gaps_over_1s"];
+    [g setNumber:d.gap_max_ms forKey:@"call.gap_max_ms"];
+    [g setNumber:d.last_gap_ms forKey:@"call.gap_last_ms"];
+    [g setNumber:d.last_gap_cause forKey:@"call.gap_last_cause"];     /* 1 stall, 2 rejected, 3 path switch, 4 path silent, 5 peer or relay silent, 6 cannot send, 7 no mic */
+    [g setNumber:d.last_gap_dir forKey:@"call.gap_last_dir"];         /* 0 incoming, 1 outgoing */
+    [g setNumber:d.pair_switches forKey:@"call.pair_switches"];
+    [g setNumber:d.consent_sent forKey:@"call.consent_sent"];
+    [g setNumber:d.consent_fail forKey:@"call.consent_failures"];
+    [g setNumber:d.turn_refresh forKey:@"call.turn_refreshes"];
+    [g setNumber:d.perm_refresh forKey:@"call.turn_permission_refreshes"];
+    [g setNumber:d.srtp_auth forKey:@"call.srtp_auth_failures"];
+    [g setNumber:d.srtp_replay forKey:@"call.srtp_replay_drops"];
+    [g setNumber:d.jb_underruns forKey:@"call.jitter_underruns"];
+    [g setNumber:d.play_underruns forKey:@"call.speaker_underruns"];
+    [g setNumber:d.gov_level forKey:@"call.governor_level"];
+    [g setNumber:d.gov_level_max forKey:@"call.governor_level_max"];
+    [g setNumber:d.pump_stall_max_ms forKey:@"call.media_thread_stall_max_ms"];
+    [g setNumber:d.main_stall_max_ms forKey:@"call.client_thread_stall_max_ms"];       /* written to disk by TGLDiagnostics within seconds */
+}
+
+/* Server switch, logout, teardown: the manager goes (an active call is dropped), the screen is told there is no call. */
+- (void)callReset
+{
+    if (_callAudioOn || _callaudio) { [[TGLCallAudio shared] stopAndWait]; _callAudioOn = NO; }   /* the device must be gone before the engine it points at */
+    if (_callmgr) tgl_callmgr_free(_callmgr);
+    _callmgr = NULL;
+    if (_callaudio) tgl_callaudio_free(_callaudio);
+    _callaudio = NULL;
+    _callPubAny = NO;
+    _callPubRev = 0;
+    [_cond lock];
+    [_callInbox removeAllObjects];
+    [_cond unlock];
+    [self postMain:^{ [[TGLCalls shared] clientPublished:nil]; }];     /* not postMainState: the world it belongs to is already gone */
+}
+
 - (void)handleUpdate:(const tgl_value *)update
 {
     if (_chats) tgl_chats_on_update(_chats, update);
+    if (_callmgr) tgl_callmgr_on_updates(_callmgr, update);       /* only copies into an inbox: safe inside a request */
 }
 
 - (BOOL)isReady

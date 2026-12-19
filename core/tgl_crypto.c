@@ -134,6 +134,67 @@ done:
     return rc;
 }
 
+int tgl_aes256_ctr(const uint8_t key[32], const uint8_t iv[16], const uint8_t *in, uint8_t *out, size_t n) {
+    EVP_CIPHER_CTX *ctx;
+    size_t off = 0;
+    int rc = TGL_ERR_CRYPTO, olen;
+    if (!key || !iv || (n > 0 && (!in || !out))) return TGL_ERR_ARG;
+    ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return TGL_ERR_MEM;
+    if (EVP_CipherInit_ex(ctx, EVP_aes_256_ctr(), NULL, key, iv, 1) != 1) goto done;
+    while (off < n) {                       /* EVP takes an int length: go in pieces */
+        size_t part = n - off > (1u << 20) ? (1u << 20) : n - off;
+        olen = 0;
+        if (EVP_CipherUpdate(ctx, out + off, &olen, in + off, (int)part) != 1 || (size_t)olen != part) goto done;
+        off += part;
+    }
+    rc = TGL_OK;
+done:
+    EVP_CIPHER_CTX_free(ctx);
+    return rc;
+}
+
+int tgl_aes128_ctr(const uint8_t key[16], const uint8_t iv[16], const uint8_t *in, uint8_t *out, size_t n) {
+    EVP_CIPHER_CTX *ctx;
+    size_t off = 0;
+    int rc = TGL_ERR_CRYPTO, olen;
+    if (!key || !iv || (n > 0 && (!in || !out))) return TGL_ERR_ARG;
+    ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return TGL_ERR_MEM;
+    if (EVP_CipherInit_ex(ctx, EVP_aes_128_ctr(), NULL, key, iv, 1) != 1) goto done;
+    while (off < n) {
+        size_t part = n - off > (1u << 20) ? (1u << 20) : n - off;
+        olen = 0;
+        if (EVP_CipherUpdate(ctx, out + off, &olen, in + off, (int)part) != 1 || (size_t)olen != part) goto done;
+        off += part;
+    }
+    rc = TGL_OK;
+done:
+    EVP_CIPHER_CTX_free(ctx);
+    return rc;
+}
+
+int tgl_hmac_sha1(const uint8_t *key, size_t keylen, const tgl_slice *parts, int count, uint8_t out[20]) {
+    HMAC_CTX *h;
+    unsigned int olen = 0;
+    int i, rc = TGL_ERR_CRYPTO;
+    if (!key || !parts || !out || count < 0 || keylen > INT_MAX) return TGL_ERR_ARG;
+    h = HMAC_CTX_new();
+    if (!h) return TGL_ERR_MEM;
+    if (HMAC_Init_ex(h, key, (int)keylen, EVP_sha1(), NULL) != 1) goto done;
+    for (i = 0; i < count; i++)
+        if (parts[i].n && HMAC_Update(h, (const unsigned char *)parts[i].p, parts[i].n) != 1) goto done;
+    if (HMAC_Final(h, out, &olen) != 1 || olen != 20) goto done;
+    rc = TGL_OK;
+done:
+    HMAC_CTX_free(h);
+    return rc;
+}
+
+int tgl_md5(const tgl_slice *parts, int count, uint8_t out[16]) {
+    return hash_parts(EVP_md5(), parts, count, out, 16);
+}
+
 int tgl_aes_ige_encrypt(const uint8_t *in, uint8_t *out, size_t n, const uint8_t key[32], const uint8_t iv[32]) {
     return ige(in, out, n, key, iv, 1);
 }

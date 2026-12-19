@@ -144,6 +144,8 @@ Call key emoji table (`core/tgl_call_emoji.c`): the 333-entry list of code point
 taken from Telegram for Android (EncryptionKeyEmojifier.java, GPL) and Telegram Desktop (calls_emoji_fingerprint.cpp, GPLv3 with OpenSSL
 exception). Both peers must use the identical ordered list, so it is a protocol constant. Treated as GPL-derived (GPLv3 or later); see `docs/CALLS.md`.
 
+Ring tone (`ios/Resources/ring.wav`): our own synthesis (`ios/tools/make_ring.py`), no third-party sound. The call signalling format was written from reading tgcalls (LGPL-3.0), Telegram-iOS, Telegram Desktop and Telegram for Android as protocol references; no code was copied.
+
 ## Telegram TL schema and server public keys
 
 - `schema/api.tl` is a reduced copy of Telegram's published TL API schema (layer 237, https://core.telegram.org/schema), read at run time.

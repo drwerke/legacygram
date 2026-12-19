@@ -262,6 +262,27 @@ class ChatConn(ls.Conn):
         page = msgs[:q['limit']]
         return srv.history_obj(key, page, len(msgs))
 
+    def m_messages_search(self, q):
+        self.need_auth()
+        srv = self.srv
+        if q['peer']['_'] != 'inputPeerEmpty' or q['filter']['_'] != 'inputMessagesFilterPhoneCalls':
+            srv.violation('search: only the phone-call filter over all chats is modelled')
+        if not 1 <= q['limit'] <= 100:
+            raise RpcError(400, 'LIMIT_INVALID')
+        found, keys = [], []
+        for key, lst in srv.msgs.items():
+            for m in lst:
+                if m.get('action', {}).get('_') == 'messageActionPhoneCall' and (q['offset_id'] == 0 or m['id'] < q['offset_id']):
+                    found.append(m)
+                    keys.append(key)
+        found.sort(key=lambda m: -m['id'])
+        page = found[:q['limit']]
+        users, chats = srv.entities(list(set(keys)), extra_users=[srv.me] if srv.me else [])
+        users = list({u['id']: u for u in users}.values())
+        if len(found) > len(page):
+            return {'_': 'messages.messagesSlice', 'count': len(found), 'messages': page, 'topics': [], 'chats': chats, 'users': users}
+        return {'_': 'messages.messages', 'messages': page, 'topics': [], 'chats': chats, 'users': users}
+
     def m_messages_readHistory(self, q):
         self.need_auth()
         srv = self.srv

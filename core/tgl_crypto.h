@@ -22,6 +22,17 @@ int tgl_pbkdf2_sha512(const uint8_t *pw, size_t pwlen, const uint8_t *salt, size
 int tgl_aes_ige_encrypt(const uint8_t *in, uint8_t *out, size_t n, const uint8_t key[32], const uint8_t iv[32]);
 int tgl_aes_ige_decrypt(const uint8_t *in, uint8_t *out, size_t n, const uint8_t key[32], const uint8_t iv[32]);
 
+/* AES-256-CTR as OpenSSL does it: the 16-byte iv is a big-endian 128-bit counter that is incremented per block. Used by the
+ * call signalling cipher (tgl_callsig). Stream cipher: no padding, n may be anything, in == out is allowed. */
+int tgl_aes256_ctr(const uint8_t key[32], const uint8_t iv[16], const uint8_t *in, uint8_t *out, size_t n);
+
+/* AES-128-CTR, same counter rule (a 16-byte big-endian counter): the SRTP cipher "AES-CM" (RFC 3711 section 4.1.1) and its key derivation. */
+int tgl_aes128_ctr(const uint8_t key[16], const uint8_t iv[16], const uint8_t *in, uint8_t *out, size_t n);
+/* HMAC-SHA1 over the concatenation of count pieces (STUN MESSAGE-INTEGRITY, SRTP authentication). */
+int tgl_hmac_sha1(const uint8_t *key, size_t keylen, const tgl_slice *parts, int count, uint8_t out[20]);
+/* MD5, only for the TURN long-term credential key MD5(user:realm:password) of RFC 5389; never for anything else. */
+int tgl_md5(const tgl_slice *parts, int count, uint8_t out[16]);
+
 /* Fattorizza pq (< 2^63) in p < q. */
 int tgl_factor_pq(uint64_t pq, uint32_t *p, uint32_t *q);
 

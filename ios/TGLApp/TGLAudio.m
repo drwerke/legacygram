@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Legacygram contributors */
 #import "TGLAudio.h"
 #import <AVFoundation/AVFoundation.h>
+#import <objc/message.h>
 
 dispatch_queue_t TGLAudioQueue(void)
 {
@@ -19,4 +20,16 @@ BOOL TGLAudioRouteIsExternal(void)
         if (![t isEqualToString:AVAudioSessionPortBuiltInSpeaker] && ![t isEqualToString:AVAudioSessionPortBuiltInReceiver]) return YES;
     }
     return NO;
+}
+
+void TGLAudioRequestRecordPermission(void (^completion)(BOOL granted))
+{
+    id session = [AVAudioSession sharedInstance];
+    SEL sel = NSSelectorFromString(@"requestRecordPermission:");
+    if ([session respondsToSelector:sel]) {
+        void (^cb)(BOOL) = ^(BOOL granted) { dispatch_async(dispatch_get_main_queue(), ^{ completion(granted); }); };
+        ((void (*)(id, SEL, void (^)(BOOL)))objc_msgSend)(session, sel, cb);
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(YES); });
+    }
 }

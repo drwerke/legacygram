@@ -11,6 +11,7 @@
 #import "TGLImages.h"
 #import "TGLPhotoViewerController.h"
 #import "TGLTheme.h"
+#import "TGLCalls.h"
 #import <QuartzCore/QuartzCore.h>
 
 enum { kSheetPhone = 1, kSheetMute, kSheetDelete };
@@ -18,7 +19,7 @@ enum { kAlertPlain = 0, kAlertNeedsNet };
 
 typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     TGLRowPhone, TGLRowUsername, TGLRowAbout, TGLRowInvite, TGLRowMembers, TGLRowOnline, TGLRowCommon,
-    TGLRowSend, TGLRowMute, TGLRowAdd, TGLRowDelete
+    TGLRowSend, TGLRowMute, TGLRowAdd, TGLRowDelete, TGLRowCall
 };
 
 /* A cell with a small blue caption and a value below it that may wrap over many lines (a bio). */
@@ -329,6 +330,8 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
         [info addObject:[self rowKind:TGLRowCommon caption:NSLocalizedString(@"profile.common", nil)
                               value:[NSString stringWithFormat:@"%ld", (long)p.commonChats]]];
     if (!me && p.info.canWrite) [actions addObject:[self rowKind:TGLRowSend caption:NSLocalizedString(@"profile.send", nil) value:nil]];
+    if (user && !me && !p.isBot && !p.isDeleted && [[TGLCalls shared] canCallPeer:_peer])
+        [actions addObject:[self rowKind:TGLRowCall caption:NSLocalizedString(@"profile.voicecall", nil) value:nil]];
     if (!me && p.info) [actions addObject:[self rowKind:TGLRowMute caption:NSLocalizedString(@"profile.notifications", nil)
                                                   value:p.info.muted ? NSLocalizedString(@"profile.muted", nil) : NSLocalizedString(@"profile.unmuted", nil)]];
     if (user && !me && !p.isBot && !p.isDeleted) {
@@ -449,6 +452,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     case TGLRowUsername: [self copyValue:[r objectForKey:@"v"]]; break;
     case TGLRowInvite:   [self copyValue:[r objectForKey:@"v"]]; break;
     case TGLRowSend:     [self sendTapped]; break;
+    case TGLRowCall:     [[TGLCalls shared] startCallToPeer:_peer]; break;
     case TGLRowMute:     [self muteTapped]; break;
     case TGLRowAdd:      [self addTapped]; break;
     case TGLRowDelete:   [self deleteTapped]; break;

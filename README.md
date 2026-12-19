@@ -39,9 +39,9 @@ local fake servers, but the app side has not been verified on hardware yet.
 | Replies (reply menu and panel, quoted block, jump to the original, previews fetched on demand) | Host tests; not tried on a device |
 | Archived chats | Host tests; not tried on a device |
 | Notifications and background connection (no push: VoIP socket mechanism, wake budget) | Host tests for the logic; behaviour on a device is only partly confirmed |
-| Calls | Signalling core only (host tests). **No audio, no call screen**: see [docs/CALLS.md](docs/CALLS.md) for why |
+| Calls | One-to-one voice calls (protocol version 7.0.0): ringing, accept, decline, four key emoji, Opus audio over ICE / DTLS-SRTP, mute, speaker, hold on a phone call, background audio. **Experimental**: voice tested working between an iPhone 3GS (iOS 6.1.6) and an official client; a Calls tab lists recent and missed calls ([docs/CALLS.md](docs/CALLS.md)) |
 | Languages | English, Italian, German, French and Spanish (de/fr/es machine-assisted, native review wanted); more can be added without a Mac ([docs/TRANSLATING.md](docs/TRANSLATING.md)) |
-| Not implemented | Secret chats, animated stickers, sending files or videos, call audio, group and video calls, other media (shown as a label) |
+| Not implemented | Secret chats, animated stickers, sending files or videos, group and video calls, other media (shown as a label) |
 
 The detailed history is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -82,7 +82,7 @@ external security review. Details: [docs/SECURITY.md](docs/SECURITY.md).
 | [docs/TESTING.md](docs/TESTING.md) | Host tests, fake servers, scenarios, fuzzing, what only a device can test |
 | [docs/SECURITY.md](docs/SECURITY.md) | MTProto checks, key storage, sealed cache, limits, reporting |
 | [docs/TRANSLATING.md](docs/TRANSLATING.md) | Adding a language |
-| [docs/EMOJI.md](docs/EMOJI.md), [docs/CALLS.md](docs/CALLS.md), [docs/VIDEO_SEND.md](docs/VIDEO_SEND.md) | Emoji pipeline, calls study, video sending research |
+| [docs/EMOJI.md](docs/EMOJI.md), [docs/CALLS.md](docs/CALLS.md), [docs/VIDEO_SEND.md](docs/VIDEO_SEND.md) | Emoji pipeline, calls plan, video sending research |
 | [docs/PUBLISHING.md](docs/PUBLISHING.md) | Rules, checks and release build |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Code style, iOS 6 rules, tests |
 | [THIRD_PARTY.md](THIRD_PARTY.md) | Third-party software and licences |

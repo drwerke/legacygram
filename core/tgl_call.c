@@ -157,7 +157,7 @@ int tgl_call_dh_from_value(tgl_call_dh *dh, const tgl_value *v)
 /* ---------- lifecycle ---------- */
 void tgl_call_init(tgl_call *c, const tgl_schema *s, const tgl_call_config *cfg, const tgl_call_dh *dh)
 {
-    static const char *const def[1] = { "2.4.4" };
+    static const char *const def[1] = { "7.0.0" };
     memset(c, 0, sizeof *c);
     c->schema = s;
     if (cfg) c->cfg = *cfg; else tgl_call_config_default(&c->cfg);
@@ -334,11 +334,20 @@ static int build_received(tgl_call *c, tgl_wbuf *req)
     return finish(c->schema, method_with_peer(c, "phone.receivedCall"), req);
 }
 
+/* Same as our announcement but with a single version: the one selected (the official clients confirm with exactly one). */
+static tgl_value *build_protocol_selected(const tgl_call *c)
+{
+    tgl_call tmp_view = *c;
+    tmp_view.nvers = 1;
+    memcpy(tmp_view.versions[0], c->sel_version, sizeof tmp_view.versions[0]);
+    return build_protocol(&tmp_view);
+}
+
 static int build_confirm(tgl_call *c, tgl_wbuf *req)
 {
     tgl_value *o = method_with_peer(c, "phone.confirmCall"), *pr;
     if (!o) return TGL_ERR_MEM;
-    pr = build_protocol(c);
+    pr = build_protocol_selected(c);
     if (!pr || setv(o, "g_a", tgl_v_bytes(c->g_a, 256)) || setv(o, "key_fingerprint", tgl_v_int((int64_t)c->key_fingerprint)) ||
         setv(o, "protocol", pr)) {
         tgl_value_free(o);
@@ -507,6 +516,30 @@ static void parse_connections(tgl_call *c, const tgl_value *pc)
     }
 }
 
+static int has_own_version(const tgl_call *c, const char *v)
+{
+    int i;
+    for (i = 0; i < c->nvers; i++) if (strcmp(c->versions[i], v) == 0) return 1;
+    return 0;
+}
+
+/* The first of OUR versions that the peer also announces. 0 = none in common (an empty peer list counts as none, as in the official iOS client). */
+static int select_version(tgl_call *c)
+{
+    int i;
+    for (i = 0; i < c->nvers; i++)
+        if (tgl_call_peer_supports(c, c->versions[i])) { memcpy(c->sel_version, c->versions[i], sizeof c->sel_version); return 1; }
+    return 0;
+}
+
+/* phoneCall.custom_parameters (DataJSON): kept as text for the media layer; an oversized one is dropped (it only tunes optional behaviour). */
+static void parse_custom(tgl_call *c, const tgl_value *pc)
+{
+    const tgl_value *d = tgl_get(pc, "custom_parameters.data");
+    c->custom[0] = 0;
+    if (d && d->kind == TGL_V_BYTES && d->nbytes < sizeof c->custom) copy_str(c->custom, sizeof c->custom, d);
+}
+
 static int fail_with_discard(tgl_call *c, int64_t now, tgl_wbuf *req, int *act, int rc)
 {
     if (c->bound && req && build_discard(c, TGL_CALL_REASON_DISCONNECT, now, req) == TGL_OK) *act |= TGL_CALL_ACT_SEND;
@@ -601,6 +634,7 @@ int tgl_call_handle(tgl_call *c, const tgl_value *v, int64_t now, tgl_wbuf *req,
         gb = vb(pc, "g_b");
         if (!gb || gb->nbytes != 256) return fail_with_discard(c, now, req, actp, TGL_ERR_PROTO);
         parse_protocol(c, pc);
+        if (!select_version(c)) { c->version_mismatch = 1; return fail_with_discard(c, now, req, actp, TGL_ERR_UNSUPPORTED_VERSION); }
         memcpy(c->g_b, gb->bytes, 256);
         rc = dh_key(c, c->g_b, 256);
         if (rc != TGL_OK) return fail_with_discard(c, now, req, actp, rc);
@@ -634,7 +668,15 @@ int tgl_call_handle(tgl_call *c, const tgl_value *v, int64_t now, tgl_wbuf *req,
         }
         if ((uint64_t)fp->i != c->key_fingerprint) return fail_with_discard(c, now, req, actp, TGL_ERR_SECURITY);
         parse_protocol(c, pc);
+        if (c->peer_nvers > 0) {
+            /* the final protocol names the version to run: its first entry (as the official clients do); it must be one of ours */
+            if (!has_own_version(c, c->peer_versions[0])) { c->version_mismatch = 1; return fail_with_discard(c, now, req, actp, TGL_ERR_UNSUPPORTED_VERSION); }
+            memcpy(c->sel_version, c->peer_versions[0], sizeof c->sel_version);
+        }
+        if (!c->sel_version[0] && c->nvers > 0) memcpy(c->sel_version, c->versions[0], sizeof c->sel_version);
         parse_connections(c, pc);
+        parse_custom(c, pc);
+        c->p2p_allowed = vflag(pc, "p2p_allowed");
         c->start_date = vi(pc, "start_date", 0);
         c->t_confirm_ms = now;
         *actp = set_state(c, TGL_CALL_CONFIRMED, now) | TGL_CALL_ACT_KEY;

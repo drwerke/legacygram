@@ -280,6 +280,15 @@ def tab_icons(outdir):
         d.ellipse([c - 3.8 * K, c - 3.8 * K, c + 3.8 * K, c + 3.8 * K], fill=0)
         finish(m, 'Settings')
 
+        # calls: a telephone handset: an arch with a pad at each end, drawn flat and turned so it reads as a receiver
+        m = new()
+        d = ImageDraw.Draw(m)
+        d.arc([3 * K, 5 * K, 27 * K, 25 * K], 180, 360, fill=255, width=int(6 * K))        # the arch
+        d.rounded_rectangle([2.5 * K, 13 * K, 10.5 * K, 21 * K], 2.5 * K, fill=255)       # earpiece
+        d.rounded_rectangle([19.5 * K, 13 * K, 27.5 * K, 21 * K], 2.5 * K, fill=255)      # mouthpiece
+        m = m.rotate(135, resample=Image.BICUBIC)
+        finish(m, 'Calls')
+
 
 # ---------------------------------------------------------------- app icon and emblem
 def bubble_mask(S, x0, y0, x1, y1, r, tail):

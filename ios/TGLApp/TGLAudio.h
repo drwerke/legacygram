@@ -10,3 +10,9 @@ dispatch_queue_t TGLAudioQueue(void);
 /* Audio route helpers (queue or main thread). YES when the output is not the phone's own speaker or receiver (headphones, a
  * Bluetooth device, AirPlay, a car dock). */
 BOOL TGLAudioRouteIsExternal(void);
+
+/* The microphone question, shared by the voice recorder and the calls. Main thread; the completion runs on the main thread, exactly
+ * once. iOS 7 and later have a permission API (reached through the runtime: it is not in the iOS 6 SDK); on iOS 6 there is none, the
+ * system asks by itself the first time audio input is opened, so this answers YES at once and a refusal shows up as silence
+ * (the audio layer of the calls reports it). */
+void TGLAudioRequestRecordPermission(void (^completion)(BOOL granted));

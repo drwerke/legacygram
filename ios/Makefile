@@ -37,7 +37,7 @@ LDID ?= $(TOOLCHAIN_PREFIX)ldid
 PYTHON ?= python3
 ARCHS ?= armv7 armv7s
 MINVER := 6.0
-VERSION := 0.1.0
+VERSION := 0.2.0
 
 APP_NAME := Legacygram
 SRC_DIR := TGLApp
@@ -61,6 +61,8 @@ FRAMEWORKS := -framework UIKit -framework Foundation -framework Security -framew
 LD_PATH := $(shell command -v $(LD_NAME) 2>/dev/null)
 OPENSSL_LIB ?= $(OPENSSL_DIR)/lib/libcrypto.a
 $(foreach a,$(ARCHS),$(eval OPENSSL_LIB_$(a) ?= $(OPENSSL_LIB)))
+# libssl.a (DTLS for calls) sits next to each libcrypto.a unless OPENSSL_SSL_LIB_<arch> says otherwise; it links BEFORE libcrypto
+$(foreach a,$(ARCHS),$(eval OPENSSL_SSL_LIB_$(a) ?= $(dir $(OPENSSL_LIB_$(a)))libssl.a))
 
 ARCH_FLAGS = -target $(1)-apple-ios$(MINVER) -arch $(1) -isysroot $(SDK) -miphoneos-version-min=$(MINVER)
 # The SDK is newer than the target: using an API later than iOS 6 must be an error.
@@ -96,6 +98,7 @@ ifeq ($(DRY),)
   $(foreach a,$(ARCHS),$(if $(wildcard $(OPUS_DIR)-$(a)/lib/libopus.a),,$(error libopus.a for $(a) not found: run tools/build_opus.sh)))
   $(foreach a,$(ARCHS),$(if $(wildcard $(WEBP_DIR)-$(a)/lib/libwebpdecoder.a),,$(error libwebpdecoder.a for $(a) not found: run tools/build_webp.sh)))
   $(foreach a,$(ARCHS),$(if $(wildcard $(OPENSSL_LIB_$(a))),,$(error libcrypto.a for $(a) not found: '$(OPENSSL_LIB_$(a))')))
+  $(foreach a,$(ARCHS),$(if $(wildcard $(OPENSSL_SSL_LIB_$(a))),,$(error libssl.a for $(a) not found: '$(OPENSSL_SSL_LIB_$(a))' (tools/setup_toolchain.sh builds it))))
 endif
 endif
 
@@ -130,7 +133,7 @@ $(OUT)/$(1)/app/%.o: $(SRC_DIR)/%.m $(wildcard $(SRC_DIR)/*.h) $(wildcard $(CORE
 	$(CLANG) $(call ARCH_FLAGS,$(1)) $(CFLAGS_M) -c $$< -o $$@
 $(OUT)/$(1)/$(APP_NAME): $(patsubst $(CORE_DIR)/%.c,$(OUT)/$(1)/core/%.o,$(CORE_SRC)) \
                          $(patsubst $(SRC_DIR)/%.m,$(OUT)/$(1)/app/%.o,$(APP_SRC))
-	$(CLANG) $(call ARCH_FLAGS,$(1)) -Wl,-dead_strip -fuse-ld=$(LD_PATH) -o $$@ $$^ $(OPENSSL_LIB_$(1)) $(OPUS_DIR)-$(1)/lib/libopus.a $(WEBP_DIR)-$(1)/lib/libwebpdecoder.a -lz $(FRAMEWORKS) 2>$$@.log; \
+	$(CLANG) $(call ARCH_FLAGS,$(1)) -Wl,-dead_strip -fuse-ld=$(LD_PATH) -o $$@ $$^ $(OPENSSL_SSL_LIB_$(1)) $(OPENSSL_LIB_$(1)) $(OPUS_DIR)-$(1)/lib/libopus.a $(WEBP_DIR)-$(1)/lib/libwebpdecoder.a -lz $(FRAMEWORKS) 2>$$@.log; \
 	  rc=$$$$?; grep -vE 'built for iOS Simulator|iOS 6.0.0 is deprecated' $$@.log >&2; exit $$$$rc
 endef
 $(foreach a,$(ARCHS),$(eval $(call ARCH_template,$(a))))
@@ -150,7 +153,7 @@ app: $(FAT) $(SRC_DIR)/Info.plist $(SRC_DIR)/entitlements.plist
 	cp $(FAT) $(APP_DIR)/$(APP_NAME)
 	cp $(SRC_DIR)/Info.plist $(APP_DIR)/Info.plist
 	cp $(SCHEMA) $(APP_DIR)/api.tl
-	@for f in $(RES_DIR)/*.png; do if [ -f "$$f" ]; then cp "$$f" $(APP_DIR)/; fi; done
+	@for f in $(RES_DIR)/*.png $(RES_DIR)/*.wav; do if [ -f "$$f" ]; then cp "$$f" $(APP_DIR)/; fi; done   # ring.wav: the incoming call tone
 	@for f in $(RES_DIR)/emoji/*.png; do if [ -f "$$f" ]; then cp "$$f" $(APP_DIR)/; fi; done   # emoji atlases (flat: TGLEmojiText looks them up by name)
 	@for d in $(RES_DIR)/*.lproj $(SRC_DIR)/*.lproj; do \
 	   if [ -d "$$d" ]; then mkdir -p "$(APP_DIR)/$$(basename $$d)" && cp -R "$$d/." "$(APP_DIR)/$$(basename $$d)/"; fi; done

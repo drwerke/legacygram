@@ -1077,6 +1077,9 @@ def sc_kinds(t):
         ({'_': 'messageActionChatDeletePhoto'}, 4, ''),
         ({'_': 'messageActionPinMessage'}, 11, ''),
         ({'_': 'messageActionPhoneCall', 'call_id': 1}, 12, ''),
+        ({'_': 'messageActionPhoneCall', 'call_id': 2, 'reason': {'_': 'phoneCallDiscardReasonHangup'}, 'duration': 125}, 12, 'h125'),
+        ({'_': 'messageActionPhoneCall', 'call_id': 3, 'reason': {'_': 'phoneCallDiscardReasonMissed'}}, 12, 'm0'),
+        ({'_': 'messageActionPhoneCall', 'call_id': 4, 'reason': {'_': 'phoneCallDiscardReasonBusy'}}, 12, 'b0'),
         ({'_': 'messageActionContactSignUp'}, 13, ''),
         ({'_': 'messageActionCustomAction', 'message': 'custom text'}, 14, 'custom text'),
         ({'_': 'messageActionScreenshotTaken'}, 0, ''),
@@ -1091,6 +1094,39 @@ def sc_kinds(t):
         t.eq((m['kind'], m['media'], m['text']), (kind, mname, 'cap ' + name), 'media kind of %s' % name)
     for (act, svc, arg), m in zip(services, ms_[len(cases):]):
         t.eq((m['kind'], m['svc'], m['sarg']), (13, svc, arg), 'service %s' % act['_'])
+
+
+@scenario('call_log')
+def sc_call_log(t):
+    srv = t.server()
+    keys = fill_users(srv, 2, with_msgs=False)
+    a, b = keys
+    hang = {'_': 'phoneCallDiscardReasonHangup'}
+    srv.add_message(a, '', service={'_': 'messageActionPhoneCall', 'call_id': 1, 'reason': hang, 'duration': 61}, push=False)       # incoming, talked
+    srv.add_message(a, '', service={'_': 'messageActionPhoneCall', 'call_id': 2, 'reason': {'_': 'phoneCallDiscardReasonMissed'}}, push=False)   # incoming, missed
+    srv.add_message(b, '', out=True, service={'_': 'messageActionPhoneCall', 'call_id': 3, 'reason': {'_': 'phoneCallDiscardReasonMissed'}}, push=False)  # outgoing, no answer
+    srv.add_message(b, '', service={'_': 'messageActionPhoneCall', 'call_id': 4, 'reason': {'_': 'phoneCallDiscardReasonBusy'}}, push=False)   # incoming, busy
+    srv.add_message(a, 'plain text', push=False)                                                                                 # not a call
+    for i in range(60):                                                                                                          # a second page
+        srv.add_message(b, '', out=True, service={'_': 'messageActionPhoneCall', 'call_id': 10 + i, 'reason': hang, 'duration': i}, push=False)
+    c = t.start()
+    r = c.cmd('calls')
+    rows = r.rows(r.lines, 'CALL')
+    t.eq(len(rows), 40, 'first page of the call log')
+    t.check(rows == sorted(rows, key=lambda x: -x['id']), 'newest first')
+    t.eq(r.rc('CALLS'), 0, 'calls rc')
+    r = c.cmd('calls more')
+    rows = r.rows(r.lines, 'CALL')
+    t.eq(len(rows), 64, 'all calls after the second page (the text message is not one)')
+    t.eq(int(r.summary('CALLS')['complete']), 1, 'complete')
+    t.eq(sorted(set(x['user'] for x in rows)), [a[1], b[1]], 'both users known')
+    t.eq(sum(1 for x in rows if x['missed']), 2, 'missed = incoming missed or busy only')
+    t.eq(sum(1 for x in rows if x['out']), 61, 'outgoing')
+    victim = rows[0]['id']
+    r = c.cmd('calldel %d' % victim)
+    t.eq(r.rc('CALLDEL'), 0, 'delete rc')
+    t.check(any(d[0] == 'messages.deleteMessages' and d[1] == [victim] and not d[2] for d in srv.delete_calls), 'deleted for us only')
+    t.eq(int(r.summary('CALLDEL')['n']), 63, 'removed from the list')
 
 
 @scenario('update_envelopes')

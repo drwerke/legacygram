@@ -335,6 +335,8 @@ int tgl_chats_contacts_loaded(const tgl_chats *s);
 size_t tgl_chats_contact_count(const tgl_chats *s);
 int tgl_chats_contact_at(const tgl_chats *s, size_t i, tgl_user_view *out);
 int tgl_chats_user_find(const tgl_chats *s, int64_t user_id, tgl_user_view *out);       /* any known user */
+/* access_hash of a known user (needed by phone.requestCall). 1 = found, 0 = unknown or the hash is missing. The own account has none. */
+int tgl_chats_user_access_hash(const tgl_chats *s, int64_t user_id, int64_t *hash);
 int tgl_chats_load_contacts(tgl_chats *s);                                              /* [net] contacts.getContacts */
 /* [net] users.getUsers(self) merged into the store: the own profile picture (tgl_chats_user_find with the own id) is known even
  * when no dialog mentions the own account. Call after connecting; failures are harmless. */
@@ -479,4 +481,14 @@ int tgl_chats_export(const tgl_chats *s, uint8_t **out, size_t *n);
 /* Only into an empty store. Everything imported is stale; unsent messages come back as FAILED. Wrong user, environment or
  * version, or any malformed byte: error and the store stays empty. The input is hostile until proven otherwise. */
 int tgl_chats_import(tgl_chats *s, const uint8_t *p, size_t n);
+
+/* ---- call log (the Calls tab) ----
+ * messages.search over all chats with the phone-call filter. Newest first, memory only. missed = incoming and not answered (missed or busy). */
+typedef struct { int msg_id, date, duration; int64_t user_id; int outgoing, missed; } tgl_call_view;
+int tgl_chats_calls_load(tgl_chats *s, int more);                 /* [net] more = 0: the newest page replaces the list; 1: the next older page */
+size_t tgl_chats_calls_count(const tgl_chats *s);
+int tgl_chats_calls_loaded(const tgl_chats *s);
+int tgl_chats_calls_complete(const tgl_chats *s);
+int tgl_chats_call_at(const tgl_chats *s, size_t i, tgl_call_view *out);
+int tgl_chats_calls_delete(tgl_chats *s, const int *ids, size_t n);   /* [net] messages.deleteMessages (for us), and out of the list */
 #endif

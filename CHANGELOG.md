@@ -1,6 +1,45 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+**Voice calls (experimental).** One-to-one calls with protocol version 7.0.0: ringing, accept and decline, four key emoji, Opus audio over ICE /
+DTLS-SRTP with a jitter buffer, FEC and concealment, mute, speaker, hold on a phone call, background audio. Tested working on a real iPhone 3GS
+(iOS 6.1.6) against an official client: the emoji match and there is voice both ways. Since the first test: the voice now runs on its own thread, so a
+slow request on the main client thread can no longer silence a call; consent checks every 1.5 s and the disconnect shown only after 5 s without any
+packet (the call fails after 30 s, RFC 7675); "Weak connection" needs two bad seconds in a row and a message about it is only shown when it lasts 2 s;
+a compact call screen (smaller avatar, no overlap on 480 and 568 pt screens) and names with emoji drawn correctly; a **Calls** tab (recent calls,
+All / Missed, tap to call back, swipe to delete, missed-calls badge); per-call counters (packets per second, gaps over 1 s with a guessed cause,
+pair switches, consent failures, TURN refreshes, SRTP auth and replay drops, jitter underruns, governor level) kept in the diagnostics record for
+troubleshooting, numbers only. New host tests: a 10-minute call with 10 % loss and 3 s media bursts that must stay "connected", and lossy-relay
+ICE tests.
+**Also in this version:** archived chats, replies (with quoted previews), video and round video playback, stickers, modern emoji drawn by the app,
+German, French and Spanish, and the GPL licence screen and notices.
+
+### 0.2.0 in detail
+
+**Calls, phase 3 (voice, experimental).** Core: `tgl_callaudio` (NegotiateChannels offer and answer as a 7.0.0 peer expects, Opus VOIP 16 kHz 20 kbit/s with inband
+FEC, RTP, RTCP SR/RR, a CPU governor), `tgl_jitter` (adaptive 40-200 ms buffer, FEC / PLC, late and duplicate handling), `tgl_resample`, `tgl_ring`;
+MediaState both ways (muted, battery low); the call manager reports weak signal. App: `TGLCallAudio` (voice-processing unit with 16 / 48 / 44.1 / 8 kHz
+and our resampler, PlayAndRecord / VoiceChat, speaker toggle, interruptions as hold, route changes), `audio` background mode, proximity sensor, no
+auto-lock, status-bar banner "Touch to return to call", Speaker button, connection note line, emoji explanation, "Call ended, m:ss", mic-refused alert,
+chat lines for calls (outgoing / incoming with duration, missed, cancelled, declined). Tests `resample`, `rtcp`, `jitter`, `callaudio` (loopback over
+UDP, loss, jitter); `make bench`. Not tried on a phone. The call-ends-after-30-s "no voice" message is gone.
+
+**Calls, phase 2 (network, still no voice).** Own STUN (RFC 5769 vectors), full ICE agent (host, server-reflexive, relay; regular nomination, consent checks), TURN client,
+Telegram reflector framing, DTLS 1.2 on OpenSSL memory BIOs (certificate per call, sha-256 fingerprint pinned from InitialSetup, use_srtp key export), own SRTP / SRTCP
+(RFC 3711 vectors) and an RFC 7983 demux, behind `tgl_callnet` (a `tgl_callmedia`; interface for the audio phase: `send_rtp`, `on_rtp`, header extensions, state).
+The call screen shows Connecting / Reconnecting from the real network state; a path that never comes up discards the call. The app now links `libssl.a`
+(`setup_toolchain.sh` builds it). Tests `stun`, `srtp`, `dtls`, `ice`, `callnet` (fake servers, loss, hostile input). Not tried against a real peer.
+
+**Calls, phase 1 (signalling, no voice yet).** Protocol version "7.0.0" (the simplest one current Telegram apps still register; evidence and
+assumptions in `docs/CALLS.md`). Core: `tgl_callsig` (AES-256-CTR signalling packets with msg_key, replay window of 64, the four JSON messages),
+`tgl_callmgr` (one call at a time, busy answer, lazy `getDhConfig` / `getCallConfig`, request / received / accept / confirm / discard with reasons,
+timeouts, version selection, the plug point `tgl_callmedia` for the network and audio phases), `tgl_call` sends exactly one version in
+`confirmCall`. Tests `callsig` and `callmgr` (fake server: incoming accepted and declined, outgoing answered and timed out, busy, errors, signalling
+round trip) plus new version cases in `call`. App: full-screen call screen (Accept / Decline, mute, hang up, four key emoji with a numbered fallback),
+ring tone and repeated local notifications while ringing in the background, a missed-call notice, call button in the title bar of private chats and
+in the profile, the voice recorder and player yield to a call, microphone description updated. 26 new keys in en, it, de, fr, es. A confirmed call
+ends after 30 s with "Voice is not available yet in this version". Not tried against a real server or a second phone.
 
 **Replies.** Core: the reply header of every message (`messageReplyHeader.reply_to_msg_id`, also in `updateShortMessage`) is stored as a reply id; a
 reply to another chat (`reply_to_peer_id`), a forum topic root and a bad id are not replies, and quote text / offsets are ignored (the whole
@@ -168,7 +207,7 @@ the iOS side builds; **none of the app half has been tried on a device**.
   `photo_send_restart`, `photo_send_restart_beyond_budget`; host commands `pbegin` / `psend` / `pdata`. The existing voice scenarios are
   untouched (only the "snapshot is version 4" assertions now say 5).
 
-## Earlier (unreleased)
+### 0.2.0 in detail, earlier work
 
 Voice messages, app half (recording, sending, bubbles, playback). Host tests pass and the iOS side builds with no warnings; **none of
 it has been tried on a device**.

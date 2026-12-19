@@ -4,6 +4,7 @@
 #import "TGLAppDelegate.h"
 #import "TGLVideoPlayer.h"
 #import "TGLBook.h"
+#import "TGLCalls.h"
 #import "TGLClient.h"
 #import "TGLDiagnostics.h"
 #import "TGLKeepAlive.h"
@@ -48,7 +49,7 @@
     {
         /* Started by a tap on a notification: iOS 6 passes it only here. The notifier waits until the tabs exist. */
         UILocalNotification *tapped = [launchOptions objectForKey:UIApplicationLaunchOptionsLocalNotificationKey];
-        if (tapped) [[TGLNotifier sharedNotifier] handleLocalNotification:tapped];
+        if (tapped && ![[TGLCalls shared] handleLocalNotification:tapped]) [[TGLNotifier sharedNotifier] handleLocalNotification:tapped];
     }
     if ([application applicationState] == UIApplicationStateBackground) [self startedInBackground:application];
     return YES;
@@ -70,6 +71,7 @@
 - (void)application:(UIApplication *)application didReceiveLocalNotification:(UILocalNotification *)notification
 {
     if ([application applicationState] == UIApplicationStateActive) return;
+    if ([[TGLCalls shared] handleLocalNotification:notification]) return;       /* a call: the call screen, not a chat */
     [[TGLNotifier sharedNotifier] handleLocalNotification:notification];
 }
 
@@ -103,6 +105,7 @@
 {
     [self hidePrivacyCover];
     [[TGLNotifier sharedNotifier] applicationDidBecomeActive];
+    [[TGLCalls shared] applicationDidBecomeActive];
 }
 
 - (void)endBackgroundTaskIfNeeded
@@ -131,6 +134,7 @@
     NSUInteger gen;
     [self showPrivacyCover];
     [[TGLNotifier sharedNotifier] applicationDidEnterBackground];
+    [[TGLCalls shared] applicationDidEnterBackground];
     [self endBackgroundTaskIfNeeded];
     gen = ++_bgGeneration;
     _bgKeeping = keep;

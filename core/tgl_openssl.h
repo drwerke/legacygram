@@ -7,6 +7,7 @@
 #ifndef TGL_OPENSSL_MIN
 #include <openssl/evp.h>
 #include <openssl/bn.h>
+#include <openssl/hmac.h>
 #else
 #include <stddef.h>
 typedef struct evp_md_ctx_st EVP_MD_CTX; typedef struct evp_md_st EVP_MD; typedef struct engine_st ENGINE;
@@ -19,7 +20,7 @@ int EVP_DigestUpdate(EVP_MD_CTX *, const void *, size_t);
 int EVP_DigestFinal_ex(EVP_MD_CTX *, unsigned char *, unsigned int *);
 int PKCS5_PBKDF2_HMAC(const char *, int, const unsigned char *, int, int, const EVP_MD *, int, unsigned char *);
 EVP_CIPHER_CTX *EVP_CIPHER_CTX_new(void); void EVP_CIPHER_CTX_free(EVP_CIPHER_CTX *);
-const EVP_CIPHER *EVP_aes_256_ecb(void);
+const EVP_CIPHER *EVP_aes_256_ecb(void); const EVP_CIPHER *EVP_aes_256_ctr(void);
 int EVP_CipherInit_ex(EVP_CIPHER_CTX *, const EVP_CIPHER *, ENGINE *, const unsigned char *, const unsigned char *, int);
 int EVP_CIPHER_CTX_set_padding(EVP_CIPHER_CTX *, int);
 const EVP_CIPHER *EVP_aes_256_gcm(void);
@@ -39,6 +40,11 @@ int BN_sub_word(BIGNUM *, unsigned long); int BN_rshift1(BIGNUM *, const BIGNUM 
 unsigned long BN_mod_word(const BIGNUM *, unsigned long);
 int BN_mod_exp(BIGNUM *, const BIGNUM *, const BIGNUM *, const BIGNUM *, BN_CTX *);
 int BN_mod_exp_mont_consttime(BIGNUM *, const BIGNUM *, const BIGNUM *, const BIGNUM *, BN_CTX *, BN_MONT_CTX *);
+const EVP_MD *EVP_md5(void); const EVP_CIPHER *EVP_aes_128_ctr(void);
+typedef struct hmac_ctx_st HMAC_CTX;
+HMAC_CTX *HMAC_CTX_new(void); void HMAC_CTX_free(HMAC_CTX *);
+int HMAC_Init_ex(HMAC_CTX *, const void *, int, const EVP_MD *, ENGINE *);
+int HMAC_Update(HMAC_CTX *, const unsigned char *, size_t); int HMAC_Final(HMAC_CTX *, unsigned char *, unsigned int *);
 int BN_is_prime_ex(const BIGNUM *, int, BN_CTX *, BN_GENCB *);  /* deprecated in 3.x but still exported; the only option in 1.1.1 */
 #endif
 #endif

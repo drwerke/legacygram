@@ -257,7 +257,20 @@ static NSString *TGLServiceSentence(const tgl_message_view *v)
     case TGL_SVC_CHANNEL_CREATED:
         return [NSString stringWithFormat:NSLocalizedString(@"svc.channel_created", nil), arg];
     case TGL_SVC_UPGRADED:       return NSLocalizedString(@"svc.upgraded", nil);
-    case TGL_SVC_CALL:           return NSLocalizedString(@"svc.call", nil);
+    case TGL_SVC_CALL: {                  /* arg: a letter for the reason and the talking time in seconds (core/tgl_chats.c) */
+        const char *a = v->service_arg ? v->service_arg : "-0";
+        char reason = a[0];
+        int dur = atoi(a + 1);
+        NSString *what;
+        if (dur > 0) {
+            what = v->out ? NSLocalizedString(@"svc.call.out", nil) : NSLocalizedString(@"svc.call.in", nil);
+            return [NSString stringWithFormat:NSLocalizedString(@"svc.call.duration", nil), what, dur / 60, dur % 60];
+        }
+        if (reason == 'm') return v->out ? NSLocalizedString(@"svc.call.cancelled", nil) : NSLocalizedString(@"svc.call.missed", nil);
+        if (reason == 'b') return NSLocalizedString(@"svc.call.declined", nil);
+        if (reason == 'h' || reason == 'd') return v->out ? NSLocalizedString(@"svc.call.cancelled", nil) : NSLocalizedString(@"svc.call.declined", nil);
+        return NSLocalizedString(@"svc.call", nil);
+    }
     case TGL_SVC_CONTACT_JOINED: return [NSString stringWithFormat:NSLocalizedString(@"svc.contact_joined", nil), TGLServiceName(v)];
     case TGL_SVC_CUSTOM:         if ([arg length]) return arg; /* fall through */
     default:                     return NSLocalizedString(@"svc.other", nil);

@@ -155,8 +155,11 @@ typedef struct { tgl_peer key; msg_t *m; size_t n; int complete; unsigned stamp;
 #define NQ_SEEN 64
 typedef struct { int type, msg; int64_t id; } seen_t;
 
+typedef struct { int msg_id, date, duration; int64_t user_id; uint8_t out, missed; } calllog_t;
+
 struct tgl_chats {
     tgl_client *c;
+    calllog_t *cl; size_t cln, clcap; int cl_loaded, cl_complete;     /* the call log (Calls tab): newest first, memory only */
     int timeout_ms;
     size_t up_big;                           /* files above this are uploaded with saveBigFilePart (tests lower it) */
     peer_t *peers; size_t np, capp;
@@ -1049,7 +1052,19 @@ static void parse_action(tgl_chats *s, const tgl_value *a, int64_t from, msg_t *
     else if (strcmp(n, "messageActionChatMigrateTo") == 0 || strcmp(n, "messageActionChannelMigrateFrom") == 0)
         m->service = TGL_SVC_UPGRADED;
     else if (strcmp(n, "messageActionPinMessage") == 0) m->service = TGL_SVC_PINNED;
-    else if (strcmp(n, "messageActionPhoneCall") == 0) m->service = TGL_SVC_CALL;
+    else if (strcmp(n, "messageActionPhoneCall") == 0) {
+        /* arg = one letter for why it ended (m missed, b busy, d connection lost, h hung up, - not said) and the talking time in seconds */
+        const char *rn = vname(vget(a, "reason"));
+        char buf[40];
+        char c = strcmp(rn, "phoneCallDiscardReasonMissed") == 0 ? 'm' : strcmp(rn, "phoneCallDiscardReasonBusy") == 0 ? 'b' :
+                 strcmp(rn, "phoneCallDiscardReasonDisconnect") == 0 ? 'd' : strcmp(rn, "phoneCallDiscardReasonHangup") == 0 ? 'h' : '-';
+        int64_t dur = vi(a, "duration", 0);
+        m->service = TGL_SVC_CALL;
+        if (c != '-' || dur > 0) {                              /* nothing known: no arg, the plain "Call" line */
+            snprintf(buf, sizeof buf, "%c%d", c, dur < 0 ? 0 : dur > 86400 ? 86400 : (int)dur);
+            m->sarg = xdup(buf);
+        }
+    }
     else if (strcmp(n, "messageActionContactSignUp") == 0) m->service = TGL_SVC_CONTACT_JOINED;
     else if (strcmp(n, "messageActionCustomAction") == 0) { m->service = TGL_SVC_CUSTOM; text_of(vget(a, "message"), &m->sarg); }
 }
@@ -1317,6 +1332,7 @@ void tgl_chats_clear(tgl_chats *s)
     memset(&s->a_off_peer, 0, sizeof s->a_off_peer);
     s->af_present = s->af_unread = s->af_chats = 0;
     s->flood_until = 0;
+    s->cln = 0; s->cl_loaded = s->cl_complete = 0;
     memset(&s->open, 0, sizeof s->open);
     for (i = 0; i < s->rp_n; i++) { sfree(&s->rp[i].text); sfree(&s->rp[i].media); }
     s->rp_n = s->rp_head = 0; s->rp_next_ms = 0;
@@ -1334,7 +1350,7 @@ void tgl_chats_free(tgl_chats *s)
     if (!s)
         return;
     tgl_chats_clear(s);
-    free(s->peers); free(s->ht); free(s->dl); free(s->h); free(s->pd); free(s->ct);
+    free(s->peers); free(s->ht); free(s->dl); free(s->h); free(s->pd); free(s->ct); free(s->cl);
     free(s);
 }
 
@@ -5026,6 +5042,16 @@ static tgl_value *input_user(const tgl_chats *s, int64_t id)
     return vobj(s, "inputUser", "user_id", tgl_v_int(id), "access_hash", tgl_v_int(s->peers[pi].hash), END);
 }
 
+int tgl_chats_user_access_hash(const tgl_chats *s, int64_t user_id, int64_t *hash)
+{
+    int pi;
+    if (!s || !hash || user_id <= 0) return 0;
+    pi = ht_find(s, TGL_PEER_USER, user_id);
+    if (pi < 0 || !s->peers[pi].has_hash) return 0;
+    *hash = s->peers[pi].hash;
+    return 1;
+}
+
 int tgl_chats_load_contacts(tgl_chats *s)
 {
     tgl_value *res = NULL;
@@ -6736,4 +6762,126 @@ void tgl_chats_x_set_contact(tgl_chats *s, int64_t user_id, int on)
         s->peers[pi].mutual = 0;
     contact_changed(s);
     s->crev++;
+}
+
+/* ---- call log (messages.search with the phone-call filter over all chats) ---- */
+
+#define CALL_PAGE 40
+#define CALL_MAX 400
+
+int tgl_chats_calls_load(tgl_chats *s, int more)
+{
+    tgl_value *res = NULL, *q, *flt, *empty;
+    size_t raw, i;
+    int rc, off = 0;
+    if (!s)
+        return TGL_ERR_ARG;
+    if (more) {
+        if (s->cl_complete || s->cln >= CALL_MAX)
+            return TGL_OK;
+        off = s->cln ? s->cl[s->cln - 1].msg_id : 0;
+    }
+    flt = vobj(s, "inputMessagesFilterPhoneCalls", END);
+    empty = vobj(s, "inputPeerEmpty", END);
+    if (!flt || !empty) {
+        tgl_value_free(flt); tgl_value_free(empty);
+        return TGL_ERR_MEM;
+    }
+    q = vobj(s, "messages.search", "peer", empty, "q", tgl_v_str(""), "filter", flt, "min_date", tgl_v_int(0), "max_date", tgl_v_int(0),
+             "offset_id", tgl_v_int(off), "add_offset", tgl_v_int(0), "limit", tgl_v_int(CALL_PAGE), "max_id", tgl_v_int(0),
+             "min_id", tgl_v_int(0), "hash", tgl_v_int(0), END);
+    rc = call(s, q, &res);
+    if (rc != TGL_OK)
+        return rc;
+    if (!is(res, "messages.messages") && !is(res, "messages.messagesSlice") && !is(res, "messages.channelMessages")) {
+        tgl_value_free(res);
+        return TGL_ERR_PROTO;
+    }
+    reg_peers(s, vget(res, "users"), vget(res, "chats"));
+    {
+        const tgl_value *vec = vget(res, "messages");
+        raw = vcount(vec, MAX_ITEMS);
+        if (!more)
+            s->cln = 0;
+        for (i = 0; i < raw; i++) {                   /* the server answers newest first */
+            msg_t m;
+            tgl_peer key;
+            calllog_t *e;
+            char reason;
+            if (!msg_parse(s, vec->items[i], &m, &key))
+                continue;
+            if (m.service != TGL_SVC_CALL || key.type != TGL_PEER_USER) {
+                msg_free(&m);
+                continue;
+            }
+            if (s->cln >= s->clcap) {
+                size_t nc = s->clcap ? s->clcap * 2 : 64;
+                calllog_t *nl = (calllog_t *)realloc(s->cl, nc * sizeof *nl);
+                if (!nl) {
+                    msg_free(&m);
+                    break;
+                }
+                s->cl = nl; s->clcap = nc;
+            }
+            e = &s->cl[s->cln++];
+            memset(e, 0, sizeof *e);
+            e->msg_id = m.id; e->date = m.date; e->out = m.out; e->user_id = key.id;
+            reason = m.sarg && m.sarg[0] ? m.sarg[0] : '-';
+            e->duration = m.sarg && m.sarg[0] ? atoi(m.sarg + 1) : 0;
+            e->missed = !m.out && (reason == 'm' || reason == 'b');
+            msg_free(&m);
+        }
+    }
+    s->cl_loaded = 1;
+    s->cl_complete = is(res, "messages.messages") || raw < CALL_PAGE / 2;
+    tgl_value_free(res);
+    return TGL_OK;
+}
+
+size_t tgl_chats_calls_count(const tgl_chats *s) { return s ? s->cln : 0; }
+int tgl_chats_calls_loaded(const tgl_chats *s) { return s && s->cl_loaded; }
+int tgl_chats_calls_complete(const tgl_chats *s) { return s && s->cl_complete; }
+
+int tgl_chats_call_at(const tgl_chats *s, size_t i, tgl_call_view *out)
+{
+    const calllog_t *e;
+    if (!s || !out || i >= s->cln)
+        return TGL_ERR_ARG;
+    e = &s->cl[i];
+    out->msg_id = e->msg_id; out->date = e->date; out->duration = e->duration; out->user_id = e->user_id;
+    out->outgoing = e->out; out->missed = e->missed;
+    return TGL_OK;
+}
+
+int tgl_chats_calls_delete(tgl_chats *s, const int *ids, size_t n)
+{
+    tgl_value *vec, *q, *res = NULL;
+    size_t i, j;
+    int rc;
+    if (!s || !ids || n == 0 || n > 100)
+        return TGL_ERR_ARG;
+    vec = tgl_v_vector();
+    if (!vec)
+        return TGL_ERR_MEM;
+    for (i = 0; i < n; i++)
+        if (tgl_v_push(vec, tgl_v_int(ids[i])) != TGL_OK) {
+            tgl_value_free(vec);
+            return TGL_ERR_MEM;
+        }
+    q = vobj(s, "messages.deleteMessages", "id", vec, END);       /* for us only: the other side keeps its own entry */
+    rc = call(s, q, &res);
+    if (rc != TGL_OK)
+        return rc;
+    tgl_value_free(res);
+    for (i = j = 0; i < s->cln; i++) {
+        size_t k2;
+        int gone = 0;
+        for (k2 = 0; k2 < n; k2++)
+            if (ids[k2] == s->cl[i].msg_id)
+                gone = 1;
+        if (!gone)
+            s->cl[j++] = s->cl[i];
+    }
+    s->cln = j;
+    return TGL_OK;
 }

@@ -9,7 +9,7 @@ between the device and Telegram. Telegram's official clients are used as protoco
    |  main thread, immutable snapshots
  App model                  TGLClient (the one client thread), TGLChats, TGLImages, TGLCache, TGLNotifier ...
    |  one NSThread owns every core object
- Core API                   tgl_client  tgl_chats  tgl_media  tgl_book  tgl_call  tgl_voice  tgl_webp  tgl_mp4  tgl_emoji
+ Core API                   tgl_client  tgl_chats  tgl_media  tgl_book  tgl_call  tgl_callmgr  tgl_voice  tgl_webp  tgl_mp4  tgl_emoji
    |
  Session / TL               tgl_session  tgl_schema (dynamic TL)  tgl_tl
    |
@@ -32,7 +32,7 @@ between the device and Telegram. Telegram's official clients are used as protoco
 | Media | `tgl_media.c`, `tgl_jpeg.c`, `tgl_webp.c`, `tgl_mp4.c` | Bounded download queue (photos, profile pictures, voice, video, stickers; other DCs through `auth.importAuthorization`), JPEG metadata stripper for outgoing photos, WebP sticker decoder wrapper with limits (animation refused), MP4 box reader that decides whether this device class can play a video (no decoding). |
 | Voice | `tgl_voice.c` | OGG/Opus muxer and hardened demuxer, streaming encoder, decoder with seek, Telegram waveform packing (libopus, fixed point). |
 | Emoji | `tgl_emoji.c`, `tgl_emoji_data.c` | UTS #51 cluster segmentation; says which clusters iOS 6 cannot draw so the app can use Twemoji pictures. See [EMOJI.md](EMOJI.md). |
-| Calls (signalling only) | `tgl_call.c`, `tgl_call_emoji.c` | `phone.*` state machine, DH for the call key, key-verification emoji. No audio or media transport: see [CALLS.md](CALLS.md). |
+| Calls (signalling, network and audio; experimental) | `tgl_call.c`, `tgl_callsig.c`, `tgl_callmgr.c`, `tgl_call_emoji.c` | `phone.*` state machine, DH for the call key, encrypted signalling packets (tgcalls 7.0.0), the call manager (one call, busy, timeouts, media plug point), key-verification emoji. Network layer: `tgl_stun.c`, `tgl_ice.c` (ICE, TURN, reflector framing), `tgl_dtls.c` (DTLS 1.2, OpenSSL memory BIOs, needs libssl.a), `tgl_srtp.c`, `tgl_callnet.c` (UDP sockets, demux, RTP interface). Audio: `tgl_callaudio.c` (negotiation, Opus, RTP, owns the callnet), `tgl_jitter.c`, `tgl_resample.c`, `tgl_rtcp.c`, `tgl_ring.h` (lock-free ring); the app side is `TGLCallAudio.m` (voice-processing unit, session) and `TGLCalls.m`. See [CALLS.md](CALLS.md). |
 | Address book | `tgl_book.c` | Opt-in contact sync in bounded batches; sealed local state. |
 | Cache | `tgl_cache.c` | AES-256-GCM sealed files (`LGC1`: nonce, ciphertext, tag; magic and context authenticated). |
 | Wake budget | `tgl_wakebudget.c` | Pure decision logic for background wakeups (below). |

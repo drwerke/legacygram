@@ -15,6 +15,8 @@
 #import "TGLContactsViewController.h"
 #import "TGLDialogsViewController.h"
 #import "TGLChats.h"
+#import "TGLCalls.h"
+#import "TGLCallsViewController.h"
 #import "TGLSettingsViewController.h"
 #import "TGLTheme.h"
 #import "TGLServerViewController.h"
@@ -27,7 +29,7 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
     TGLLaunchViewController *_launch;
     UINavigationController *_loginNav;
     UITabBarController *_tabs;
-    UINavigationController *_chatsNav;
+    UINavigationController *_chatsNav, *_callsNav;
     TGLWelcomeViewController *_welcome;
     TGLPhoneViewController *_phone;
     BOOL _includeWelcome;
@@ -302,25 +304,39 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
 
 - (UITabBarController *)makeTabs
 {
-    UINavigationController *contacts, *chats, *settings;
+    UINavigationController *contacts, *chats, *calls, *settings;
     TGLContactsViewController *c = [[TGLContactsViewController alloc] init];
     TGLDialogsViewController *h = [[TGLDialogsViewController alloc] init];
+    TGLCallsViewController *k = [[TGLCallsViewController alloc] init];
     TGLSettingsViewController *s = [[TGLSettingsViewController alloc] init];
     contacts = [[UINavigationController alloc] initWithRootViewController:c];
     chats = [[UINavigationController alloc] initWithRootViewController:h];
+    calls = [[UINavigationController alloc] initWithRootViewController:k];
     settings = [[UINavigationController alloc] initWithRootViewController:s];
     contacts.tabBarItem = [[UITabBarItem alloc] initWithTitle:NSLocalizedString(@"tab.contacts", nil)
                                                         image:[TGLTheme tabIcon:@"contacts"] tag:0];
     chats.tabBarItem = [[UITabBarItem alloc] initWithTitle:NSLocalizedString(@"tab.chats", nil)
                                                      image:[TGLTheme tabIcon:@"chats"] tag:1];
     settings.tabBarItem = [[UITabBarItem alloc] initWithTitle:NSLocalizedString(@"tab.settings", nil)
-                                                        image:[TGLTheme tabIcon:@"settings"] tag:2];
+                                                        image:[TGLTheme tabIcon:@"settings"] tag:3];
+    calls.tabBarItem = [[UITabBarItem alloc] initWithTitle:NSLocalizedString(@"tab.calls", nil)
+                                                     image:[TGLTheme tabIcon:@"calls"] tag:2];
     _tabs = [[UITabBarController alloc] init];
-    _tabs.viewControllers = [NSArray arrayWithObjects:contacts, chats, settings, nil];
+    _tabs.viewControllers = [NSArray arrayWithObjects:contacts, chats, calls, settings, nil];
     _tabs.selectedIndex = 1;
     _chatsNav = chats;
+    _callsNav = calls;
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateCallsBadge) name:TGLCallLogDidChangeNotification object:nil];
     [self updateChatsBadge];
+    [self updateCallsBadge];
     return _tabs;
+}
+
+/* Tab badge of the Calls tab: incoming calls missed since it was last open. */
+- (void)updateCallsBadge
+{
+    NSInteger n = [TGLCalls shared].missedUnseen;
+    _callsNav.tabBarItem.badgeValue = n > 0 ? [NSString stringWithFormat:@"%ld", (long)n] : nil;
 }
 
 /* Tab badge: unread messages of chats that are not muted. */

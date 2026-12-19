@@ -10,4 +10,4 @@
 /* English: Legacygram reads the names and phone numbers of your address book only if you turn on address book sync, to find your friends on Telegram. */
 "NSContactsUsageDescription" = "Legacygram liest die Namen und Telefonnummern deines Adressbuchs nur, wenn du die Adressbuch-Synchronisierung aktivierst, um deine Freunde auf Telegram zu finden.";
 /* English: Legacygram uses the microphone only while you hold the microphone button to record a voice message. */
-"NSMicrophoneUsageDescription" = "Legacygram verwendet das Mikrofon nur, solange du die Mikrofontaste zum Aufnehmen einer Sprachnachricht gedrückt hältst.";
+"NSMicrophoneUsageDescription" = "Legacygram verwendet das Mikrofon nur, solange du die Mikrofontaste für eine Sprachnachricht gedrückt hältst, oder während eines Anrufs.";

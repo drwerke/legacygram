@@ -37,5 +37,20 @@ for a in armv7 armv7s; do
   fi
 done
 "$B/lipo" -create ossl-armv7/libcrypto.a ossl-armv7s/libcrypto.a -output openssl/lib/libcrypto.a
+# libssl.a: needed since the voice-call network layer (core/tgl_dtls.c: DTLS 1.2 + use_srtp). Nothing about DTLS or SRTP is
+# configured out above (no-ssl3 only removes SSLv3), so the same configured tree just needs one more target. The generated Makefile
+# has an unusable ar/ranlib prefix, hence the explicit llvm tools. The Apple linker only reads a Darwin-style (__.SYMDEF) index, which
+# llvm-ranlib does not write for this archive, so the members are repacked with llvm-ar --format=darwin.
+for a in armv7 armv7s; do
+  if [ ! -f "ossl-$a/libssl.a" ]; then
+    ( cd "ossl-$a"; make -j"$(nproc)" libssl.a AR="$B/llvm-ar r" RANLIB="$B/llvm-ranlib" ) || true
+    if [ -f "ossl-$a/libssl.a" ]; then
+      t="$(mktemp -d)"; abs="$PWD/ossl-$a/libssl.a"
+      ( cd "$t" && "$B/llvm-ar" x "$abs" && "$B/llvm-ar" --format=darwin rcs new.a *.o ) && cp "$t/new.a" "$abs"
+      rm -rf "$t"
+    fi
+  fi
+done
+"$B/lipo" -create ossl-armv7/libssl.a ossl-armv7s/libssl.a -output openssl/lib/libssl.a
 rm -rf openssl/include; cp -r ossl-armv7/include openssl/include
 echo "Pronto: cd ios && make ipa"

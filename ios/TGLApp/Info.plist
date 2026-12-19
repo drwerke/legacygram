@@ -57,7 +57,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.2.0</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleSupportedPlatforms</key>
@@ -65,7 +65,7 @@
 		<string>iPhoneOS</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>0.1.0</string>
+	<string>0.2.0</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
@@ -79,6 +79,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>voip</string>
+		<string>audio</string>
 	</array>
 	<key>UIDeviceFamily</key>
 	<array>
@@ -94,7 +95,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Legacygram uses the camera only when you choose Take Photo to send a picture. The photo is not saved to your library.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Legacygram uses the microphone only while you hold the microphone button to record a voice message.</string>
+	<string>Legacygram uses the microphone only while you hold the microphone button to record a voice message, or during a call.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Legacygram reads the names and phone numbers of your address book only if you turn on address book sync, to find your friends on Telegram.</string>
 	<key>UIStatusBarStyle</key>

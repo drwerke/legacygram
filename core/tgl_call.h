@@ -13,6 +13,8 @@
 #include "tgl_crypto.h"
 #include "tgl_call_emoji.h"
 
+enum { TGL_ERR_UNSUPPORTED_VERSION = -61 };   /* no library version in common with the peer */
+
 typedef enum {
     TGL_CALL_IDLE = 0,
     TGL_CALL_OUTGOING,     /* phone.requestCall built, no reply yet */
@@ -82,6 +84,8 @@ typedef struct {
     int need_rating, need_debug, discard_reason;   /* discard_reason: tgl_call_reason or -1 */
     /* our protocol announcement */
     int min_layer, max_layer, nvers; char versions[TGL_CALL_MAX_VERS][16];
+    /* the version both sides use (set when the exchange allows it) and the server's custom parameters (JSON, "" if none) */
+    char sel_version[16]; char custom[512]; int p2p_allowed, version_mismatch;
     /* the peer's */
     int peer_min_layer, peer_max_layer, peer_nvers; char peer_versions[TGL_CALL_MAX_VERS][16];
     /* secrets */
@@ -98,7 +102,10 @@ typedef struct {
 void tgl_call_init(tgl_call *c, const tgl_schema *s, const tgl_call_config *cfg, const tgl_call_dh *dh);
 void tgl_call_wipe(tgl_call *c);    /* wipes secrets and drops queued signalling; the state is kept */
 void tgl_call_free(tgl_call *c);    /* wipe + free; back to IDLE */
-/* Announced protocol. Default: min 65, max 92, {"2.4.4"} = libtgvoip (see docs/CALLS.md: probably refused today). */
+/* Announced protocol. Default: min 65, max 92 (as every official client), {"7.0.0"}: the oldest tgcalls version that official clients still
+ * register and the one with the simplest signalling (docs/CALLS.md). The caller confirms with the FIRST of its own versions that the
+ * peer also lists; none in common ends the call (FAILED, version_mismatch = 1). The callee uses library_versions[0] of the final
+ * phoneCall and fails the same way if it is not one of ours. */
 int tgl_call_set_protocol(tgl_call *c, int min_layer, int max_layer, const char *const *versions, int n);
 int tgl_call_peer_supports(const tgl_call *c, const char *version);
 

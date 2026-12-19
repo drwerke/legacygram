@@ -2,4 +2,4 @@
 "NSPhotoLibraryUsageDescription" = "Legacygram legge una foto dalla libreria solo quando ne scegli una da inviare, e ne salva una solo quando scegli Salva in Foto.";
 "NSCameraUsageDescription" = "Legacygram usa la fotocamera solo quando scegli Scatta foto per inviare un'immagine. La foto non viene salvata nella libreria.";
 "NSContactsUsageDescription" = "Legacygram legge nomi e numeri di telefono della tua rubrica solo se attivi la sincronizzazione della rubrica, per trovare i tuoi amici su Telegram.";
-"NSMicrophoneUsageDescription" = "Legacygram usa il microfono solo mentre tieni premuto il tasto del microfono per registrare un messaggio vocale.";
+"NSMicrophoneUsageDescription" = "Legacygram usa il microfono solo mentre tieni premuto il tasto del microfono per registrare un messaggio vocale, o durante una chiamata.";

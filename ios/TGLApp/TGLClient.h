@@ -120,8 +120,16 @@ typedef NS_ENUM(NSInteger, TGLActionOp) {
 };
 typedef void (^TGLActionCompletion)(id result, NSError *error);
 
+/* Call commands (TGLCalls only). Fire and forget: the answer is the call snapshot that TGLCalls receives. Without a connection the
+ * start fails at once and the snapshot says so (cause Network); nothing is queued for later. */
+typedef NS_ENUM(NSInteger, TGLCallCommand) { TGLCallCmdStart, TGLCallCmdAccept, TGLCallCmdHangup, TGLCallCmdMute, TGLCallCmdBattery,
+                                       TGLCallCmdLogLoad,     /* the call log (Calls tab): flag = YES the next older page, NO the newest page */
+                                       TGLCallCmdLogDelete }; /* userID = the id of the log entry's message */
+
 @interface TGLClient : NSObject
 + (TGLClient *)sharedClient;
+/* Main thread. userID is used by Start, flag by Mute (muted) and Battery (our battery is low: told to the peer in MediaState). */
+- (void)callCommand:(TGLCallCommand)command userID:(int64_t)userID flag:(BOOL)flag;
 
 @property (nonatomic, readonly) BOOL configured;                  /* YES once keysState is Ready */
 @property (nonatomic, readonly) TGLKeysState keysState;           /* main thread */

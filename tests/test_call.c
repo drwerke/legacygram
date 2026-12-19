@@ -96,7 +96,7 @@ static tgl_value *obj(const char *n) { tgl_value *o = tgl_v_object(S, n); CHECK(
 static tgl_value *protocol_obj(void)
 {
     tgl_value *p = obj("phoneCallProtocol"), *vec = tgl_v_vector();
-    CHECK(vec && tgl_v_push(vec, tgl_v_str("2.4.4")) == 0);
+    CHECK(vec && tgl_v_push(vec, tgl_v_str("7.0.0")) == 0);
     S_(p, "udp_p2p", tgl_v_bool(1)); S_(p, "udp_reflector", tgl_v_bool(1));
     S_(p, "min_layer", tgl_v_int(65)); S_(p, "max_layer", tgl_v_int(92)); S_(p, "library_versions", vec);
     return p;
@@ -293,7 +293,8 @@ static void handshake(tgl_call *a, tgl_call *b, int64_t t)
     CHECK(q->name && strcmp(q->name, "phone.requestCall") == 0);
     CHECK(int_of(q, "user_id.user_id") == CALLEE && int_of(q, "user_id.access_hash") == 555);
     memcpy(hash, bytes_of(q, "g_a_hash", 32)->bytes, 32);
-    CHECK(tgl_get(q, "protocol.library_versions.0") && strcmp((const char *)tgl_get(q, "protocol.library_versions.0")->bytes, "2.4.4") == 0);
+    CHECK(tgl_get(q, "protocol.library_versions.0") && strcmp((const char *)tgl_get(q, "protocol.library_versions.0")->bytes, "7.0.0") == 0);
+    CHECK(tgl_get(q, "protocol.udp_p2p") && tgl_get(q, "protocol.udp_reflector"));
     CHECK(int_of(q, "protocol.min_layer") == 65 && int_of(q, "protocol.max_layer") == 92);
     tgl_value_free(q);
     /* the discard is impossible before the server answered */
@@ -346,7 +347,7 @@ static void test_handshake(void)
     CHECK(a.nconn == 2 && a.conn[0].webrtc == 0 && a.conn[0].port == 599 && a.conn[0].peer_tag_len == 16 && a.conn[0].peer_tag[0] == 0xA0 &&
           strcmp(a.conn[0].ip, "149.154.167.51") == 0);
     CHECK(a.conn[1].webrtc && a.conn[1].turn && a.conn[1].stun && strcmp(a.conn[1].username, "user") == 0 && a.conn[1].port == 3478);
-    CHECK(tgl_call_peer_supports(&a, "2.4.4") && !tgl_call_peer_supports(&a, "4.0.0"));
+    CHECK(tgl_call_peer_supports(&a, "7.0.0") && !tgl_call_peer_supports(&a, "4.0.0"));
     CHECK(a.start_date == 1700000009);
     /* duplicates after confirmation are ignored */
     tgl_w_init(&w);
@@ -613,7 +614,7 @@ static void test_protocol_setting(void)
     tgl_call c;
     tgl_wbuf w;
     tgl_value *q;
-    static const char *const v[2] = { "4.0.0", "2.4.4" };
+    static const char *const v[2] = { "4.0.0", "7.0.0" };
     new_call(&c);
     CHECK(tgl_call_set_protocol(&c, 65, 92, v, 2) == TGL_OK);
     CHECK(tgl_call_set_protocol(&c, 65, 92, v, 9) == TGL_ERR_ARG);
@@ -622,11 +623,70 @@ static void test_protocol_setting(void)
     CHECK(tgl_call_request(&c, CALLEE, 1, 1, 0, &w) == TGL_OK);
     q = decode_req(&w);
     CHECK(strcmp((const char *)tgl_get(q, "protocol.library_versions.0")->bytes, "4.0.0") == 0);
-    CHECK(strcmp((const char *)tgl_get(q, "protocol.library_versions.1")->bytes, "2.4.4") == 0);
+    CHECK(strcmp((const char *)tgl_get(q, "protocol.library_versions.1")->bytes, "7.0.0") == 0);
     CHECK(tgl_get(q, "video") && tgl_get(q, "video")->i == 1);
     tgl_value_free(q);
     tgl_call_free(&c);
     tgl_w_free(&w);
+}
+
+/* the version exchange: confirmCall carries ONE version, a peer without any of ours ends the call, custom parameters are kept */
+static tgl_value *mk_accepted_versions(const uint8_t *gb, const char *const *vers, int nv)
+{
+    tgl_value *o = mk_accepted(gb, 256), *p = obj("phoneCallProtocol"), *vec = tgl_v_vector();
+    int i;
+    for (i = 0; i < nv; i++) CHECK(tgl_v_push(vec, tgl_v_str(vers[i])) == 0);
+    S_(p, "udp_p2p", tgl_v_bool(1)); S_(p, "udp_reflector", tgl_v_bool(1));
+    S_(p, "min_layer", tgl_v_int(65)); S_(p, "max_layer", tgl_v_int(92)); S_(p, "library_versions", vec);
+    S_(o, "protocol", p);
+    return o;
+}
+
+static void test_versions(void)
+{
+    tgl_call a, b;
+    tgl_wbuf r1, r2;
+    tgl_value *q;
+    uint8_t hash[32], gb[256];
+    static const char *const ours[3] = { "9.0.0", "7.0.0", "12.0.0" };
+    static const char *const peer_ok[3] = { "12.0.0", "8.0.0", "7.0.0" };
+    static const char *const peer_bad[2] = { "2.4.4", "4.0.0" };
+    int act;
+    tgl_w_init(&r1); tgl_w_init(&r2);
+    /* caller offers three versions, the peer answers with 7.0.0 among others: the first of OURS that it lists is confirmed */
+    new_call(&a); new_call(&b);
+    CHECK(tgl_call_set_protocol(&a, 65, 92, ours, 3) == TGL_OK);
+    CHECK(tgl_call_request(&a, CALLEE, 1, 0, 0, &r1) == TGL_OK);
+    q = decode_req(&r1); memcpy(hash, bytes_of(q, "g_a_hash", 32)->bytes, 32); tgl_value_free(q);
+    feed(&a, mk_waiting(0), 10, TGL_OK, 0, &r2);
+    feed(&b, wrap_update(mk_requested(hash)), 20, TGL_OK, -1, &r2);
+    CHECK(tgl_call_accept(&b, 30, &r1) == TGL_OK);
+    q = decode_req(&r1); memcpy(gb, bytes_of(q, "g_b", 256)->bytes, 256); tgl_value_free(q);
+    feed(&a, mk_accepted_versions(gb, peer_ok, 3), 40, TGL_OK, TGL_CALL_ACT_STATE | TGL_CALL_ACT_SEND, &r1);
+    CHECK(strcmp(a.sel_version, "7.0.0") == 0 && !a.version_mismatch);
+    q = decode_req(&r1);
+    CHECK(strcmp(q->name, "phone.confirmCall") == 0);
+    CHECK(tgl_get(q, "protocol.library_versions.0") && strcmp((const char *)tgl_get(q, "protocol.library_versions.0")->bytes, "7.0.0") == 0);
+    CHECK(tgl_get(q, "protocol.library_versions.0") && !tgl_get(q, "protocol.library_versions.1"));
+    tgl_value_free(q);
+    tgl_call_free(&a); tgl_call_free(&b);
+    /* no version in common (also an empty list): FAILED with a discardCall, version_mismatch set */
+    new_call(&a);
+    CHECK(tgl_call_request(&a, CALLEE, 1, 0, 0, &r1) == TGL_OK);
+    feed(&a, mk_waiting(0), 10, TGL_OK, 0, &r2);
+    CHECK(tgl_call_handle(&a, (q = mk_accepted_versions(gb, peer_bad, 2)), 20, &r2, &act) == TGL_ERR_UNSUPPORTED_VERSION);
+    tgl_value_free(q);
+    CHECK(a.state == TGL_CALL_FAILED && a.version_mismatch && (act & TGL_CALL_ACT_SEND));
+    q = decode_req(&r2); CHECK(strcmp(q->name, "phone.discardCall") == 0); tgl_value_free(q);
+    tgl_call_free(&a);
+    new_call(&a);
+    CHECK(tgl_call_request(&a, CALLEE, 1, 0, 0, &r1) == TGL_OK);
+    feed(&a, mk_waiting(0), 10, TGL_OK, 0, &r2);
+    CHECK(tgl_call_handle(&a, (q = mk_accepted_versions(gb, peer_bad, 0)), 20, &r2, &act) == TGL_ERR_UNSUPPORTED_VERSION);
+    tgl_value_free(q);
+    CHECK(a.state == TGL_CALL_FAILED && a.version_mismatch);
+    tgl_call_free(&a);
+    tgl_w_free(&r1); tgl_w_free(&r2);
 }
 
 int main(void)
@@ -641,6 +701,7 @@ int main(void)
     test_reasons_and_timeouts();
     test_signalling();
     test_protocol_setting();
+    test_versions();
     tgl_schema_free(S);
     free(schema_text);
     puts("test_call: OK");

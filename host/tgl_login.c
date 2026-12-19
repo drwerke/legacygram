@@ -1348,6 +1348,19 @@ static int repl_cmd(tgl_client *c, char *line)
     } else if (!strcmp(tok[0], "close")) {
         pr.type = TGL_PEER_NONE; pr.id = 0;
         say("OPEN rc=%d", tgl_chats_open(g_chats, pr));
+    } else if (!strcmp(tok[0], "calls")) {
+        size_t i, n;
+        tgl_call_view cv;
+        rc = tgl_chats_calls_load(g_chats, nt >= 2 && !strcmp(tok[1], "more"));
+        n = tgl_chats_calls_count(g_chats);
+        say("CALLS rc=%d n=%lu complete=%d", rc, (unsigned long)n, tgl_chats_calls_complete(g_chats));
+        for (i = 0; i < n; i++)
+            if (tgl_chats_call_at(g_chats, i, &cv) == TGL_OK)
+                say("CALL id=%d date=%d out=%d missed=%d dur=%d user=%lld", cv.msg_id, cv.date, cv.outgoing, cv.missed, cv.duration, (long long)cv.user_id);
+    } else if (!strcmp(tok[0], "calldel") && nt >= 2) {
+        int id = atoi(tok[1]);
+        rc = tgl_chats_calls_delete(g_chats, &id, 1);
+        say("CALLDEL rc=%d n=%lu", rc, (unsigned long)tgl_chats_calls_count(g_chats));
     } else if (!strcmp(tok[0], "older")) {
         rc = tgl_chats_load_older(g_chats);
         say("OLDER rc=%d", rc);

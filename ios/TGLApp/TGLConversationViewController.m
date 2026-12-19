@@ -27,6 +27,7 @@
 #import "TGLVoicePlayer.h"
 #import "TGLVideoPlayer.h"
 #import "TGLVoiceRecorder.h"
+#import "TGLCalls.h"
 
 /* Message actions: the menu on a long press (Copy, Forward, Edit, Delete, More...), editing in the composer, delete and forward,
  * and the selection mode. Every action names its messages by server id and chat, never by row, and checks them again against the
@@ -56,6 +57,9 @@ static NSString *const kChatCell = @"chat";
     NSURL *_sheetURL;
     NSString *_lastTitle, *_lastSubtitle;
     BOOL _hadTitle, _closed, _spinnerArmed;
+    UIBarButtonItem *_avatarItem;            /* title bar, right: the picture (opens the profile) */
+    UIBarButtonItem *_callItem;              /* and the call button next to it, only where a call is possible */
+    BOOL _callShown;
     NSTimer *_statusTimer;
     UIImageView *_avatarView;
     TGLAvatarSource *_avatarSource;
@@ -557,6 +561,7 @@ static NSString *const kChatCell = @"chat";
     case TGLVoiceEndDenied:      [self alertText:NSLocalizedString(@"chat.voice.denied", nil)]; break;
     case TGLVoiceEndNoMicrophone: [self alertText:NSLocalizedString(@"chat.voice.nomic", nil)]; break;
     case TGLVoiceEndFailed:      [self alertText:NSLocalizedString(@"chat.voice.fail", nil)]; break;
+    case TGLVoiceEndInCall:      [self showHint:NSLocalizedString(@"chat.voice.incall", nil)]; break;
     default: break;
     }
 }
@@ -618,9 +623,12 @@ static NSString *const kChatCell = @"chat";
             av.isAccessibilityElement = NO;
             _avatarView = av;
             [self makeTappable:av];
-            self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:av];
+            _avatarItem = [[UIBarButtonItem alloc] initWithCustomView:av];
+            _callShown = NO;
+            self.navigationItem.rightBarButtonItem = _avatarItem;
         }
     }
+    [self updateCallButton];
     if (d && _avatarView) {                                     /* the real picture when there is one, else the initials */
         [_avatarSource setPeerType:d.peer.type peerID:d.peer.peerID photoID:d.photoID points:30];
         if (_avatarSource.image) _avatarView.image = _avatarSource.image;
@@ -633,6 +641,28 @@ static NSString *const kChatCell = @"chat";
     }
     [self updateAttach];
 }
+
+/* The call button: a private chat with a person who can be called. Next to the picture; rebuilt only when it appears or goes. */
+- (void)updateCallButton
+{
+    BOOL want = _avatarItem && !_selecting && [[TGLCalls shared] canCallPeer:_peer];
+    if (want == _callShown) return;
+    _callShown = want;
+    if (want) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+        b.frame = CGRectMake(0, 0, 34, 30);
+        [b setImage:[TGLCalls receiverGlyphWithSize:22 color:[UIColor whiteColor]] forState:UIControlStateNormal];
+        b.accessibilityLabel = NSLocalizedString(@"a11y.chat.call", nil);
+        [b addTarget:self action:@selector(callTapped) forControlEvents:UIControlEventTouchUpInside];
+        _callItem = [[UIBarButtonItem alloc] initWithCustomView:b];
+        self.navigationItem.rightBarButtonItems = [NSArray arrayWithObjects:_avatarItem, _callItem, nil];
+    } else {
+        _callItem = nil;
+        self.navigationItem.rightBarButtonItems = _avatarItem ? [NSArray arrayWithObject:_avatarItem] : nil;
+    }
+}
+
+- (void)callTapped { [[TGLCalls shared] startCallToPeer:_peer]; }
 
 - (void)updateSpinners
 {
