@@ -219,6 +219,8 @@ static void diag_work(tgl_callaudio *a, int64_t now)
     a->dg.turn_refresh = is.turn_refresh; a->dg.perm_refresh = is.perm_refresh;
     a->dg.srtp_auth = ns.drop_auth; a->dg.srtp_replay = ns.drop_replay;
     a->dg.jb_underruns = js.underruns; a->dg.play_underruns = __atomic_load_n(&a->play_underruns, __ATOMIC_RELAXED);
+    a->dg.stun_in = ns.stun_in; a->dg.ice_answers = is.answers; a->dg.dtls_in = ns.dtls_in; a->dg.rtp_in = ns.rtp_in;
+    a->dg.net_state = tgl_callnet_state(a->net); a->dg.negotiated = a->tx_pt >= 0 && a->have_rx;
     a->dg.gov_level = (unsigned)a->level;
     if ((unsigned)a->level > a->dg.gov_level_max) a->dg.gov_level_max = (unsigned)a->level;
     if (a->have_rx && !a->peer_muted && a->last_rx_ms && now - a->last_rx_ms > 1000 && now - a->last_rx_ms > a->dg.open_gap_ms) a->dg.open_gap_ms = (int)(now - a->last_rx_ms);
@@ -505,8 +507,9 @@ static void *pump_main(void *arg)
 {
     tgl_callaudio *a = (tgl_callaudio *)arg;
     for (;;) {
-        int64_t now = mono_us() / 1000;
+        int64_t now;
         pthread_mutex_lock(&a->mu);
+        now = mono_us() / 1000;                              /* after the lock: a wait for the client thread shows up as a stall */
         if (a->th_stop || !a->started) { pthread_mutex_unlock(&a->mu); break; }
         if (a->pump_last) {
             int dt = (int)(now - a->pump_last);

@@ -4,14 +4,15 @@
 
 **Voice calls (experimental).** One-to-one calls with protocol version 7.0.0: ringing, accept and decline, four key emoji, Opus audio over ICE /
 DTLS-SRTP with a jitter buffer, FEC and concealment, mute, speaker, hold on a phone call, background audio. Tested working on a real iPhone 3GS
-(iOS 6.1.6) against an official client: the emoji match and there is voice both ways. Since the first test: the voice now runs on its own thread, so a
-slow request on the main client thread can no longer silence a call; consent checks every 1.5 s and the disconnect shown only after 5 s without any
+(iOS 6.1.6) against an official client: the emoji match and there is voice both ways. Since the first test: the voice engine can run on a thread of its own
+(off in the app for now, see `docs/CALLS.md`); consent checks every 1.5 s and the disconnect shown only after 5 s without any
 packet (the call fails after 30 s, RFC 7675); "Weak connection" needs two bad seconds in a row and a message about it is only shown when it lasts 2 s;
 a compact call screen (smaller avatar, no overlap on 480 and 568 pt screens) and names with emoji drawn correctly; a **Calls** tab (recent calls,
 All / Missed, tap to call back, swipe to delete, missed-calls badge); per-call counters (packets per second, gaps over 1 s with a guessed cause,
 pair switches, consent failures, TURN refreshes, SRTP auth and replay drops, jitter underruns, governor level) kept in the diagnostics record for
 troubleshooting, numbers only. New host tests: a 10-minute call with 10 % loss and 3 s media bursts that must stay "connected", and lossy-relay
-ICE tests.
+ICE tests, and a test with the real engine behind the real call manager (media thread and client thread, also with a stalling client).
+The Calls tab no longer recurses when it marks the log as seen (a stack overflow a few seconds after opening it on 0.2.0 builds).
 **Also in this version:** archived chats, replies (with quoted previews), video and round video playback, stickers, modern emoji drawn by the app,
 German, French and Spanish, and the GPL licence screen and notices.
 

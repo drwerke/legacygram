@@ -252,7 +252,11 @@ core.telegram.org/api/calls, /api/end-to-end/video-calls, /api/end-to-end/group-
 github.com/TelegramMessenger/Telegram-iOS; github.com/telegramdesktop/tdesktop; github.com/DrKLO/Telegram. Read as protocol references; no code was copied.
 
 ## Reliability and diagnostics (0.2.0)
-- **Own media thread.** `tgl_callaudio` runs sockets, ICE, DTLS, Opus, the jitter buffer and RTCP on a thread of its own (5 ms steps, one mutex). The
+- **Own media thread (OFF in the app).** The first 0.2.0 build on a real iPhone 3GS never left "Connecting" with it on (the counters showed no
+  STUN answer, no consent, no packet in 14 s; the same engine connects on the host, with and without the thread, also while the client thread stalls:
+  `test_callmgr`, "real engine"). The cause on the phone was not found, so `TGLClient` sets `media_thread = 0` and the client thread ticks the engine
+  every 10 ms as in the build that worked. The code stays, tested on the host, for a later try. The counters `call.net_state`, `call.stun_packets_in`,
+  `call.ice_answers`, `call.dtls_packets_in`, `call.rtp_packets_in`, `call.audio_negotiated` say how far a call got. `tgl_callaudio` runs sockets, ICE, DTLS, Opus, the jitter buffer and RTCP on a thread of its own (5 ms steps, one mutex). The
   client thread keeps the signalling (candidates, offers, MediaState). Before this, any slow request on the client thread (a history page on a bad
   network, an avatar) stopped the voice both ways.
 - **Liveness rules.** A consent check goes out every 1.5 s on the selected pair, retried every 500 ms (RFC 7675), without waiting for the previous one to

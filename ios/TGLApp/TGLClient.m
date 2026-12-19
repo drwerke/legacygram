@@ -857,7 +857,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         tgl_callmedia media;
         memset(&aopt, 0, sizeof aopt);
         aopt.net.enable_ipv6 = 1;
-        aopt.media_thread = 1;                       /* the voice has its own thread: a slow request on this one must never silence a call */
+        aopt.media_thread = 0;                       /* 0.2.0 ran the voice on its own thread and no call ever left "connecting" on the 3GS; back to the client thread, which ticks it every 10 ms (see docs/CALLS.md) */
         _callaudio = tgl_callaudio_new(&aopt);       /* NULL: the call is ended with "no voice" as before */
         if (_callaudio) { tgl_callaudio_media(_callaudio, &media); tgl_callmgr_set_media(_callmgr, &media); }
     }
@@ -2760,6 +2760,12 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     [g setNumber:d.srtp_replay forKey:@"call.srtp_replay_drops"];
     [g setNumber:d.jb_underruns forKey:@"call.jitter_underruns"];
     [g setNumber:d.play_underruns forKey:@"call.speaker_underruns"];
+    [g setNumber:d.net_state forKey:@"call.net_state"];               /* 0 connecting, 1 connected, 2 reconnecting, 3 failed, 4 weak */
+    [g setNumber:d.negotiated forKey:@"call.audio_negotiated"];
+    [g setNumber:d.stun_in forKey:@"call.stun_packets_in"];            /* how far the path got: STUN, answered checks, DTLS, SRTP */
+    [g setNumber:d.ice_answers forKey:@"call.ice_answers"];
+    [g setNumber:d.dtls_in forKey:@"call.dtls_packets_in"];
+    [g setNumber:d.rtp_in forKey:@"call.rtp_packets_in"];
     [g setNumber:d.gov_level forKey:@"call.governor_level"];
     [g setNumber:d.gov_level_max forKey:@"call.governor_level_max"];
     [g setNumber:d.pump_stall_max_ms forKey:@"call.media_thread_stall_max_ms"];

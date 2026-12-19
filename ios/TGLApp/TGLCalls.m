@@ -8,6 +8,7 @@
 #import "TGLAudio.h"
 #import "TGLCallAudio.h"
 #import "TGLVoicePlayer.h"
+#include "tgl_callseen.h"
 #import <AudioToolbox/AudioToolbox.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -117,23 +118,50 @@ static NSString *const kTGLRingFile = @"ring.wav";
     [[TGLClient sharedClient] callCommand:TGLCallCmdLogDelete userID:e.messageID flag:NO];
 }
 
-- (void)recountMissed
+/* The log as the C bookkeeping wants it (tgl_callseen.h); the seen date lives in the preferences. */
+- (tgl_callseen)seenState
 {
     NSDate *seen = [[NSUserDefaults standardUserDefaults] objectForKey:kSeenKey];
-    NSInteger n = 0;
-    for (TGLCallLogEntry *e in _log) if (e.missed && (!seen || [e.date compare:seen] == NSOrderedDescending)) n++;
-    _missedUnseen = n;
+    tgl_callseen st;
+    st.seen = seen ? (int64_t)[seen timeIntervalSince1970] : 0;
+    st.unseen = (int)_missedUnseen;
+    return st;
+}
+
+- (tgl_callseen_entry *)seenEntries:(size_t *)n
+{
+    NSUInteger i, c = [_log count];
+    tgl_callseen_entry *a = (tgl_callseen_entry *)calloc(c ? c : 1, sizeof *a);
+    for (i = 0; a && i < c; i++) {
+        TGLCallLogEntry *e = [_log objectAtIndex:i];
+        a[i].date = (int64_t)[e.date timeIntervalSince1970]; a[i].missed = e.missed ? 1 : 0;
+    }
+    *n = a ? c : 0;
+    return a;
+}
+
+- (BOOL)recountMissed        /* YES when the badge changed */
+{
+    size_t n;
+    tgl_callseen st = [self seenState];
+    tgl_callseen_entry *a = [self seenEntries:&n];
+    BOOL changed = tgl_callseen_recount(&st, a, n) != 0;
+    free(a);
+    _missedUnseen = st.unseen;
+    return changed;
 }
 
 - (void)markLogSeen
 {
-    TGLCallLogEntry *newest = [_log count] ? [_log objectAtIndex:0] : nil;
-    NSDate *d = newest ? newest.date : [NSDate date];
-    NSDate *old = [[NSUserDefaults standardUserDefaults] objectForKey:kSeenKey];
-    if (old && [old compare:d] != NSOrderedAscending) d = old;
-    [[NSUserDefaults standardUserDefaults] setObject:d forKey:kSeenKey];
-    [self recountMissed];
-    [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallLogDidChangeNotification object:self];
+    size_t n;
+    tgl_callseen st = [self seenState];
+    tgl_callseen_entry *a = [self seenEntries:&n];
+    BOOL changed = tgl_callseen_mark(&st, a, n, (int64_t)[[NSDate date] timeIntervalSince1970]) != 0;
+    free(a);
+    [[NSUserDefaults standardUserDefaults] setObject:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)st.seen] forKey:kSeenKey];
+    _missedUnseen = st.unseen;
+    /* Tell the listeners only when the badge changed: the Calls tab itself listens and marks again. */
+    if (changed) [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallLogDidChangeNotification object:self];
 }
 
 - (void)clientPublishedLog:(NSArray *)entries complete:(BOOL)complete append:(BOOL)append

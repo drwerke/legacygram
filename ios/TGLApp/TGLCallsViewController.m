@@ -198,7 +198,7 @@ static void TGLDrawDirection(CGContextRef c, CGPoint o, BOOL outgoing, UIColor *
 - (void)logChanged
 {
     [self rebuild];
-    if (self.isViewLoaded && self.view.window) [[TGLCalls shared] markLogSeen];      /* what arrives while it is on screen is seen */
+    if (self.isViewLoaded && self.view.window && [TGLCalls shared].missedUnseen > 0) [[TGLCalls shared] markLogSeen];      /* what arrives while it is on screen is seen */
 }
 
 - (void)rebuild

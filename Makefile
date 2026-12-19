@@ -6,7 +6,7 @@ CFLAGS = -std=c99 -D_GNU_SOURCE -DTGL_OPENSSL_MIN -Wall -Wextra -Werror -g -O1 -
 LIBS = toolchain/opus-host/lib/libopus.a toolchain/webp-host/lib/libwebpdecoder.a $(SSL) $(CRYPTO) -lz -lm -lpthread
 CORE = $(wildcard core/*.c)
 HDR = $(wildcard core/*.h)
-T = crypto tl schema session client cache chats media book voice wakebudget mp4 webp emoji plural call callsig callmgr stun srtp dtls ice callnet resample rtcp jitter callaudio
+T = crypto tl schema session client cache chats media book voice wakebudget mp4 webp emoji plural call callsig callmgr stun srtp dtls ice callnet resample rtcp jitter callaudio callseen
 all: build/tgl_probe build/tgl_login build/tgl_voice_tool
 build/tgl_probe: host/tgl_probe.c $(CORE) $(HDR)
 	@mkdir -p build

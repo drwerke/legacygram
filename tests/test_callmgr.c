@@ -6,6 +6,9 @@
  * phone.requestCall, a peer without a common library version, lazy getDhConfig / getCallConfig, updates delivered from inside a
  * request. No network, no real Telegram data. Run from the repository root (it reads schema/api.tl). */
 #include "tgl_callmgr.h"
+#include "tgl_callaudio.h"
+#include <time.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,9 +55,10 @@ static int N_DH, N_CFG, N_REQ, N_RECEIVED, N_ACCEPT, N_CONFIRM, N_DISCARD, N_SIG
 static int LAST_DISCARD_REASON = -1; static int64_t LAST_DISCARD_ID;
 static const char *FAIL_REQUEST;              /* rpc_error text for phone.requestCall, or NULL */
 static int NET_DOWN_FOR_ALL;                  /* every rpc fails with TGL_ERR_NET */
-static uint8_t LAST_SIGNAL[300]; static size_t LAST_SIGNAL_N; static int LAST_SIGNAL_TO = -1; static int64_t LAST_SIGNAL_CALL;
+static uint8_t LAST_SIGNAL[8192]; static size_t LAST_SIGNAL_N; static int LAST_SIGNAL_TO = -1; static int64_t LAST_SIGNAL_CALL;
 static const char *SERVER_CUSTOM;             /* custom_parameters of the final phoneCall */
 static int ALT;
+static int LOOPBACK;                          /* 1: the final phoneCall lists no server (a real engine must never send to a real address from a test) */
 static int TAMPER;                            /* 1: g_a given to the callee is altered, 2: g_b given to the caller, 3: the fingerprint */
 
 static void dh_reply_random(uint8_t *r) { size_t i; for (i = 0; i < 256; i++) r[i] = (uint8_t)(i * 5 + (size_t)N_DH); }
@@ -117,7 +121,8 @@ static tgl_value *mk_final(const scall *c, int to_caller)
     S_(c1, "peer_tag", tgl_v_bytes(tag, 16));
     S_(c2, "turn", tgl_v_bool(1)); S_(c2, "stun", tgl_v_bool(1)); S_(c2, "id", tgl_v_int(12)); S_(c2, "ip", tgl_v_str("91.108.9.1"));
     S_(c2, "ipv6", tgl_v_str("")); S_(c2, "port", tgl_v_int(3478)); S_(c2, "username", tgl_v_str("user")); S_(c2, "password", tgl_v_str("pw"));
-    CHECK(tgl_v_push(vec, c1) == 0 && tgl_v_push(vec, c2) == 0);
+    if (!LOOPBACK) CHECK(tgl_v_push(vec, c1) == 0 && tgl_v_push(vec, c2) == 0);
+    else { tgl_value_free(c1); tgl_value_free(c2); }
     {
         uint8_t g[256];
         memcpy(g, to_caller ? c->gb : c->ga, 256);
@@ -126,6 +131,7 @@ static tgl_value *mk_final(const scall *c, int to_caller)
     }
     S_(o, "key_fingerprint", tgl_v_int((int64_t)c->fp ^ (TAMPER == 3 && !to_caller ? 1 : 0))); S_(o, "protocol", protocol_of(&c->vfinal)); S_(o, "connections", vec);
     S_(o, "start_date", tgl_v_int(1700000009));
+    if (LOOPBACK) S_(o, "p2p_allowed", tgl_v_bool(1));
     if (SERVER_CUSTOM) { tgl_value *d = obj("dataJSON"); S_(d, "data", tgl_v_str(SERVER_CUSTOM)); S_(o, "custom_parameters", d); }
     return o;
 }
@@ -658,6 +664,81 @@ static void test_tampered_key(void)
     }
 }
 
+/* ================================================================== the REAL voice engine behind the REAL manager, threads and all
+ * The way TGLClient wires it: the manager is driven by one thread (here the main one, at the app's pace), the engine runs its own media
+ * thread, both with the same monotonic clock. Two phones talk over loopback (host candidates only: no server is ever contacted).
+ * The 0.2.0 field report was a call that never left "connecting"; this is the test that sees it. */
+static tgl_callaudio *AUD[NSIDES];
+static int REAL_STALL;                                 /* 1: the client thread is busy for 300 ms every half second, as a slow request does on the phone */
+static int64_t real_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+static void real_world(int media_thread)
+{
+    int i;
+    reset_world(0);
+    LOOPBACK = 1;
+    for (i = 0; i < 2; i++) {
+        tgl_callaudio_opts o;
+        tgl_callmedia md;
+        memset(&o, 0, sizeof o);
+        o.net.bind_ip = "127.0.0.1"; o.net.fail_ms = 20000; o.media_thread = media_thread;
+        AUD[i] = tgl_callaudio_new(&o);
+        CHECK(AUD[i]);
+        tgl_callaudio_media(AUD[i], &md);
+        tgl_callmgr_set_media(SIDE[i].m, &md);
+    }
+    NOW = real_now();
+}
+static void real_run(int ms)
+{
+    int64_t end = real_now() + ms;
+    static int16_t blk[160];
+    static int n;
+    while (real_now() < end) {
+        int i, k;
+        NOW = real_now();
+        for (i = 0; i < 2; i++) {
+            for (k = 0; k < 160; k++) blk[k] = (int16_t)(6000 * ((((n + k) * (i + 2)) / 20) & 1 ? 1 : -1));
+            tgl_callaudio_capture(AUD[i], blk, 160);
+            tgl_callaudio_render(AUD[i], blk, 160);
+        }
+        n += 160;
+        for (i = 0; i < 2; i++) { deliver(i); tgl_callmgr_step(SIDE[i].m, NOW); }
+        usleep(10000);
+        if (REAL_STALL && (n / 160) % 50 == 49) usleep(300000);
+    }
+}
+static void real_free(void)
+{
+    int i;
+    for (i = 0; i < NSIDES; i++) { if (SIDE[i].m) tgl_callmgr_free(SIDE[i].m); SIDE[i].m = NULL; if (i < 2 && AUD[i]) tgl_callaudio_free(AUD[i]); if (i < 2) AUD[i] = NULL; }
+    LOOPBACK = 0;
+    for (i = 0; i < NSIDES; i++) { int k; for (k = 0; k < SIDE[i].nq; k++) tgl_value_free(SIDE[i].q[k]); SIDE[i].nq = 0; SIDE[i].m = tgl_callmgr_new(S, srv_rpc, &SIDE[i]); CHECK(SIDE[i].m); }
+}
+static void test_real_engine(int media_thread, int stall)
+{
+    int waited;
+    tgl_callaudio_stats sa, sb;
+    real_world(media_thread);
+    REAL_STALL = stall;
+    start_call(A, B);
+    real_run(500);
+    CHECK(info(B).phase == TGL_CM_RINGING_IN);
+    CHECK(tgl_callmgr_accept(SIDE[B].m, real_now()) == TGL_OK);
+    for (waited = 0; waited < 100 && !(info(A).phase == TGL_CM_ACTIVE && info(B).phase == TGL_CM_ACTIVE); waited++) real_run(100);
+    if (!(info(A).phase == TGL_CM_ACTIVE && info(B).phase == TGL_CM_ACTIVE)) fprintf(stderr, "thread=%d phases %d %d net %d %d\n", media_thread, info(A).phase, info(B).phase, info(A).net_state, info(B).net_state);
+    CHECK(info(A).phase == TGL_CM_ACTIVE && info(B).phase == TGL_CM_ACTIVE);       /* connected within 10 s, the real thing takes about a second */
+    printf("  real engine (%s%s): connected after about %d ms\n", media_thread ? "media thread" : "client thread", stall ? ", client thread stalling" : "", waited * 100);
+    real_run(2000);
+    tgl_callaudio_stats_get(AUD[A], &sa); tgl_callaudio_stats_get(AUD[B], &sb);
+    CHECK(sa.packets_in > 20 && sb.packets_in > 20);                                 /* and voice flows both ways */
+    CHECK(info(A).phase == TGL_CM_ACTIVE && info(B).phase == TGL_CM_ACTIVE);
+    CHECK(tgl_callmgr_hangup(SIDE[A].m, real_now()) == TGL_OK);
+    real_run(500);
+    CHECK(info(A).phase == TGL_CM_ENDED && info(B).phase == TGL_CM_ENDED);
+    REAL_STALL = 0;
+    real_free();
+}
+
 int main(void)
 {
     load_schema();
@@ -669,6 +750,10 @@ int main(void)
     test_errors_and_versions();
     test_reentrant_updates();
     test_tampered_key();
+    test_real_engine(0, 0);
+    test_real_engine(1, 0);
+    test_real_engine(0, 1);
+    test_real_engine(1, 1);
     {
         int i;
         for (i = 0; i < NSIDES; i++) { int k; for (k = 0; k < SIDE[i].nq; k++) tgl_value_free(SIDE[i].q[k]); tgl_callmgr_free(SIDE[i].m); }

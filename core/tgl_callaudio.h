@@ -70,6 +70,8 @@ typedef struct {
     unsigned gaps; int gap_max_ms, last_gap_ms, last_gap_cause, last_gap_dir, open_gap_ms;
     unsigned pair_switches, consent_sent, consent_fail, turn_refresh, perm_refresh;
     unsigned srtp_auth, srtp_replay, jb_underruns, play_underruns, gov_level, gov_level_max;
+    unsigned stun_in, ice_answers, dtls_in, rtp_in;          /* how far the path got: STUN seen, check answers, DTLS packets, SRTP packets */
+    int net_state, negotiated;                               /* TGL_NET_*, and 1 when both audio directions are agreed */
     int pump_stall_max_ms, main_stall_max_ms;                /* the longest pause between two steps of the media thread / of the client thread */
 } tgl_callaudio_diag;
 void tgl_callaudio_diag_get(tgl_callaudio *a, tgl_callaudio_diag *out);
