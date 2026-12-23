@@ -8,6 +8,8 @@
 + (NSString *)dialogDate:(NSTimeInterval)timestamp;
 /* Inside a bubble: short time. */
 + (NSString *)messageTime:(NSTimeInterval)timestamp;
+/* When a message was read: "today 14:05", "yesterday 14:05", otherwise short date and time. */
++ (NSString *)readDate:(NSTimeInterval)timestamp;
 /* Day separator: "December 16", with the year when it is not the current one. */
 + (NSString *)dayTitle:(NSTimeInterval)timestamp;
 /* Local calendar day of a timestamp as an integer (equal for the same day); used to group messages. */

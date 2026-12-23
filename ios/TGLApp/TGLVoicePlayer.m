@@ -5,6 +5,7 @@
  *   TGLAudioQueue()    : AVAudioSession, Audio Queue calls, the decoder (tgl_voice_dec_* are never called anywhere else);
  *   audio callback     : counts played frames and hands the returned buffer to TGLAudioQueue() to be refilled. Nothing else. */
 #import "TGLVoicePlayer.h"
+#import "TGLShared.h"
 #import "TGLAudio.h"
 #import "TGLVideoPlayer.h"
 #import "TGLClient.h"
@@ -523,7 +524,7 @@ static void TGLPlayFinished(TGLPlayCtx *c)
 - (void)chatChanged:(NSNotification *)n
 {
     TGLPeer *open = [TGLChats sharedChats].openPeer;
-    if (_peer && (!open || ![open isEqual:_peer])) [self stop];            /* left the chat, logged out, switched server */
+    if (_peer && (!open || ![open isEqual:_peer]) && ![TGLSharedSession isShowingPeer:_peer]) [self stop];            /* left the chat, logged out, switched server */
 }
 
 - (void)worldChanged:(NSNotification *)n { [self stop]; }

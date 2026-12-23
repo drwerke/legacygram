@@ -59,6 +59,17 @@ ios/tools/build_webp.sh      # toolchain/webp-armv7, webp-armv7s, webp-host
   `make test` (the libwebp one with AddressSanitizer). Both scripts are sequential and niced on purpose (no `-j`).
 - The sources are not modified; no home path ends up in the binaries (`-ffile-prefix-map`).
 
+The H.264 decoder of the CPU video fallback and the HEVC decoder for HEIC pictures (both from FFmpeg's libavcodec, needed by the app
+and by the host tests) are built together:
+
+```bash
+mkdir -p toolchain/dl-ffmpeg
+# https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz into toolchain/dl-ffmpeg/ (check the .asc signature too, see THIRD_PARTY.md)
+JOBS=3 ios/tools/build_ffmpeg.sh       # toolchain/ffmpeg-av-armv7, ffmpeg-av-armv7s, ffmpeg-av-host; checks the SHA-256 and unpacks
+```
+
+It builds those two decoders and nothing else (LGPL configuration, NEON on armv7, ARM rather than Thumb assembly, 8-bit pictures only).
+
 ### 1c. Emoji tables and atlases (only to regenerate them)
 
 `core/tgl_emoji_data.c` and `ios/Resources/emoji/*.png` are checked in. To regenerate them (Unicode 17.0.0 data, Twemoji 17.0.3,
@@ -152,7 +163,7 @@ Telegram requires every app to identify itself with a pair created by its user.
 make -C ios release
 ```
 
-creates `ios/build-release/Legacygram-0.2.0.ipa` (the Makefile checks that `Info.plist` says the same version). It is compiled from
+creates `ios/build-release/Legacygram-0.3.0.ipa` (the Makefile checks that `Info.plist` says the same version). It is compiled from
 scratch in a separate folder (`build-release/`, wiped first; `ios/build/` is never touched, so no object of a personal build can end up
 inside) with `-DTGL_NO_EMBEDDED_KEYS`, which prevents the `#include` of `TGLSecrets.h`. The binary is stripped, paths of the build
 machine are neutralised (`ios/tools/neutral_paths.py`), and `ios/tools/check_release.py` verifies, with constant **markers** (never the

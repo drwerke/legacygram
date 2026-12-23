@@ -344,8 +344,8 @@ static const char *const tbl[TGL_CALL_EMOJI_COUNT] = {
     /*332*/ "\xf0\x9f\x94\xb7", /* U+1F537 */
 };
 
-/* 0 = Unicode <= 6.0 (Apple Color Emoji of iOS 6 covers it); 1 = Unicode 6.1 (not guaranteed on iOS 6: U+1F61B, U+1F634,
- * U+1F62C); 2 = ZWJ sequence (iOS 6 draws three separate glyphs). Ages from Unicode 15.0 UCD (perl Unicode::UCD). */
+/* 0 = Unicode <= 6.0 (Apple Color Emoji of iOS 6 covers it); 1 = Unicode 6.1 (U+1F61B, U+1F634,
+ * U+1F62C: in the character map of the fonts of iOS 6.1.3 and 6.1.6 too); 2 = ZWJ sequence (iOS 6 draws three separate glyphs). Ages from Unicode 15.0 UCD (perl Unicode::UCD). */
 static const uint8_t ios6[TGL_CALL_EMOJI_COUNT] = {
     0,0,1,0,0,0,0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,
@@ -368,7 +368,7 @@ const char *tgl_call_emoji_utf8(unsigned idx)
 
 int tgl_call_emoji_ios6_ok(unsigned idx)
 {
-    return idx < TGL_CALL_EMOJI_COUNT && ios6[idx] == 0;
+    return idx < TGL_CALL_EMOJI_COUNT && ios6[idx] != 2;
 }
 
 int tgl_call_emoji_ios6_class(unsigned idx)

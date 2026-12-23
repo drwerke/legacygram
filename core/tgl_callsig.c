@@ -125,7 +125,7 @@ int tgl_callsig_open(tgl_callsig *s, const uint8_t *pkt, size_t n, uint8_t *out,
     if (rc == TGL_OK) {
         seq = ((uint32_t)plain[0] << 24) | ((uint32_t)plain[1] << 16) | ((uint32_t)plain[2] << 8) | plain[3];
         if (!register_counter(s, seq & 0x3fffffffu)) rc = TGL_ERR_REPLAY;
-        else { memcpy(out, plain + 4, body - 4); *outn = body - 4; }
+        else { memcpy(out, plain + 4, body - 4); *outn = body - 4; s->last_open = seq & 0x3fffffffu; }
     }
     tgl_wipe(plain, body); free(plain);
     tgl_wipe(ak, sizeof ak); tgl_wipe(iv, sizeof iv);
@@ -578,7 +578,7 @@ static int parse_pt(const char *s, const char *e, tgl_sig_pt *pt)
         while ((r = arr_next(vs, ve, &it, &es, &ee)) == 1) {
             tgl_sig_fb fb;
             if (get_str(es, ee, "type", fb.type, sizeof fb.type) != 1 || get_str(es, ee, "subtype", fb.subtype, sizeof fb.subtype) != 1) return -1;
-            if (pt->nfb < 4) pt->fb[pt->nfb++] = fb;
+            if (pt->nfb < TGL_SIG_MAX_FB) pt->fb[pt->nfb++] = fb;
         }
         if (r < 0) return -1;
     }
@@ -615,6 +615,29 @@ static int parse_content(const char *s, const char *e, tgl_sig_content *c)
     else return -1;
     if (num[0] < '0' || num[0] > '9') return -1;
     c->ssrc = (uint32_t)strtoull(num, NULL, 10);
+    r = obj_find(s, e, "ssrcGroups", &vs, &ve);
+    if (r < 0) return -1;
+    if (r == 1) {
+        it = NULL;
+        while ((r = arr_next(vs, ve, &it, &es, &ee)) == 1) {
+            tgl_sig_group g;
+            const char *a0, *a1, *ai = NULL, *as, *ae;
+            int q;
+            memset(&g, 0, sizeof g);
+            if (get_str(es, ee, "semantics", g.semantics, sizeof g.semantics) != 1) continue;    /* an unknown, long name */
+            if (obj_find(es, ee, "ssrcs", &a0, &a1) != 1) return -1;
+            while ((q = arr_next(a0, a1, &ai, &as, &ae)) == 1) {
+                char b[24];
+                if (*as == '"') { if (str_decode(as, ae, b, sizeof b) < 0) return -1; }
+                else if (ae - as < (long)sizeof b) { memcpy(b, as, (size_t)(ae - as)); b[ae - as] = 0; }
+                else return -1;
+                if (g.n < TGL_SIG_MAX_GROUP_SSRC) g.ssrc[g.n++] = (uint32_t)strtoull(b, NULL, 10);
+            }
+            if (q < 0) return -1;
+            if (c->ngroup < TGL_SIG_MAX_GROUP) c->group[c->ngroup++] = g;
+        }
+        if (r < 0) return -1;
+    }
     r = obj_find(s, e, "payloadTypes", &vs, &ve);
     if (r < 0) return -1;
     if (r == 1) {
@@ -665,7 +688,7 @@ int tgl_sig_contents_parse(const char *contents, tgl_sig_content *out, int max, 
 
 int tgl_sig_contents_build(const tgl_sig_content *c, int n, char **out)
 {
-    char buf[3072], num[24];
+    char buf[6144], num[24];
     jw w;
     int i, j, k;
     if (!c || !out || n < 0 || n > TGL_SIG_MAX_CONTENTS) return TGL_ERR_ARG;
@@ -685,7 +708,7 @@ int tgl_sig_contents_build(const tgl_sig_content *c, int n, char **out)
                 snprintf(num, sizeof num, "%d", p->clockrate);
                 jlit(&w, ", \"clockrate\": "); jlit(&w, num);
                 jlit(&w, ", \"feedbackTypes\": [");
-                for (k = 0; k < p->nfb && k < 4; k++) {
+                for (k = 0; k < p->nfb && k < TGL_SIG_MAX_FB; k++) {
                     if (k) jlit(&w, ", ");
                     jlit(&w, "{\"subtype\": "); jstr(&w, p->fb[k].subtype); jlit(&w, ", \"type\": "); jstr(&w, p->fb[k].type); jlit(&w, "}");
                 }
@@ -714,6 +737,19 @@ int tgl_sig_contents_build(const tgl_sig_content *c, int n, char **out)
         }
         snprintf(num, sizeof num, "%lu", (unsigned long)x->ssrc);
         jlit(&w, "], \"ssrc\": "); jstr(&w, num);
+        if (x->ngroup > 0) {
+            jlit(&w, ", \"ssrcGroups\": [");
+            for (j = 0; j < x->ngroup && j < TGL_SIG_MAX_GROUP; j++) {
+                if (j) jlit(&w, ", ");
+                jlit(&w, "{\"semantics\": "); jstr(&w, x->group[j].semantics); jlit(&w, ", \"ssrcs\": [");
+                for (k = 0; k < x->group[j].n && k < TGL_SIG_MAX_GROUP_SSRC; k++) {
+                    if (k) jlit(&w, ", ");
+                    snprintf(num, sizeof num, "%lu", (unsigned long)x->group[j].ssrc[k]); jstr(&w, num);
+                }
+                jlit(&w, "]}");
+            }
+            jlit(&w, "]");
+        }
         jlit(&w, ", \"type\": "); jstr(&w, x->video ? "video" : "audio");
         jlit(&w, "}");
     }

@@ -7,8 +7,12 @@
 #import "TGLClient.h"
 #import "TGLAudio.h"
 #import "TGLCallAudio.h"
+#import "TGLCallCamera.h"
 #import "TGLVoicePlayer.h"
+#import "TGLSplitViewController.h"
+#include "tgl_layout.h"
 #include "tgl_callseen.h"
+#include "tgl_video.h"
 #import <AudioToolbox/AudioToolbox.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -29,7 +33,7 @@ static NSString *const kTGLRingFile = @"ring.wav";
 @end
 
 @implementation TGLCallSnapshot
-@synthesize phase, outgoing, muted, peerMuted, lowBattery, peerLowBattery, peerID, photoID, callID, name, initials, emoji, cause, duration, published, revision, net;
+@synthesize phase, outgoing, muted, peerMuted, lowBattery, peerLowBattery, peerID, photoID, callID, name, initials, emoji, cause, duration, published, revision, net, video, camera, peerCamera;
 @end
 
 @implementation TGLCalls {
@@ -56,6 +60,11 @@ static NSString *const kTGLRingFile = @"ring.wav";
     UILabel *_bannerLabel;
     BOOL _lowBatterySent, _micAlerted;
     NSTimer *_watch;                  /* once a second during a call: the microphone check and the banner clock */
+    BOOL _cameraWish;                 /* the user wants our picture sent; it is, while the app is in front */
+    BOOL _cameraSent;                 /* what the call was last told */
+    BOOL _videoCamOnly;               /* the notice is about our camera only: the other side is still shown */
+    BOOL _videoPaused;
+    BOOL _videoSeen, _videoOffNotice;  /* a picture arrived in this call; the governor turned video off */
 }
 
 + (TGLCalls *)shared
@@ -73,10 +82,14 @@ static NSString *const kTGLRingFile = @"ring.wav";
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         _notes = [NSMutableArray array];
         [nc addObserver:self selector:@selector(connectionChanged) name:TGLClientConnectionDidChangeNotification object:nil];
+        /* the camera stops in the background and comes back with the app */
+        [nc addObserver:self selector:@selector(appStateChanged) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [nc addObserver:self selector:@selector(appStateChanged) name:UIApplicationDidBecomeActiveNotification object:nil];
         [nc addObserver:self selector:@selector(audioEvent:) name:TGLCallAudioDidChangeNotification object:nil];
         [nc addObserver:self selector:@selector(batteryChanged) name:UIDeviceBatteryLevelDidChangeNotification object:nil];
         [nc addObserver:self selector:@selector(batteryChanged) name:UIDeviceBatteryStateDidChangeNotification object:nil];
         [nc addObserver:self selector:@selector(interfaceOrientationChanged) name:UIApplicationDidChangeStatusBarFrameNotification object:nil];
+        if (TGLIsPad()) [nc addObserver:self selector:@selector(interfaceOrientationChanged) name:UIApplicationDidChangeStatusBarOrientationNotification object:nil];
     }
     return self;
 }
@@ -179,6 +192,12 @@ static NSString *const kTGLRingFile = @"ring.wav";
 }
 - (BOOL)inCall { return _current && _current.phase != TGLCallPhaseIdle && _current.phase != TGLCallPhaseEnded; }
 - (BOOL)appActive { return [UIApplication sharedApplication].applicationState == UIApplicationStateActive; }
+- (void)appStateChanged
+{
+    if (!_live) return;
+    [self updateDeviceState];
+    [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallDidChangeNotification object:self];
+}
 
 /* ---- what the UI may ask ---- */
 
@@ -191,7 +210,10 @@ static NSString *const kTGLRingFile = @"ring.wav";
     return !(d && (d.bot || d.isSelf));
 }
 
-- (void)startCallToPeer:(TGLPeer *)peer
+- (void)startCallToPeer:(TGLPeer *)peer { [self startCallToPeer:peer video:NO]; }
+- (void)startVideoCallToPeer:(TGLPeer *)peer { [self startCallToPeer:peer video:YES]; }
+
+- (void)startCallToPeer:(TGLPeer *)peer video:(BOOL)video
 {
     TGLDialog *d;
     TGLCallSnapshot *s;
@@ -203,23 +225,29 @@ static NSString *const kTGLRingFile = @"ring.wav";
     s.phase = TGLCallPhaseCalling; s.outgoing = YES; s.peerID = peer.peerID;
     s.name = d.title ? d.title : @""; s.initials = d.initials ? d.initials : @""; s.photoID = d.photoID;
     s.published = [NSDate date];
+    s.video = video; s.camera = video;
     TGLAudioRequestRecordPermission(^(BOOL granted) {
         if (!granted) { [self microphoneDenied]; return; }
         if ([self inCall]) return;                                      /* a call came in while the question was on screen */
         _staleID = _current ? _current.callID : 0;
         _placeholder = YES;
         [self setCurrent:s];
-        [[TGLClient sharedClient] callCommand:TGLCallCmdStart userID:peer.peerID flag:NO];
+        if (video) { _cameraWish = _cameraSent = YES; [TGLCallAudio shared].speakerOn = YES; [self updateDeviceState]; }
+        [[TGLClient sharedClient] callCommand:TGLCallCmdStart userID:peer.peerID flag:video];
     });
 }
 
-- (void)accept
+- (void)accept { [self acceptWithVideo:NO]; }
+- (void)acceptWithVideo { [self acceptWithVideo:YES]; }
+
+- (void)acceptWithVideo:(BOOL)video
 {
     if (!_current || _current.phase != TGLCallPhaseRingingIn) return;
     TGLAudioRequestRecordPermission(^(BOOL granted) {
         if (!_current || _current.phase != TGLCallPhaseRingingIn) return;
         if (!granted) { [[TGLClient sharedClient] callCommand:TGLCallCmdHangup userID:0 flag:NO]; [self microphoneDenied]; return; }
-        [[TGLClient sharedClient] callCommand:TGLCallCmdAccept userID:0 flag:NO];
+        if (video) { _cameraWish = _cameraSent = YES; [TGLCallAudio shared].speakerOn = YES; }
+        [[TGLClient sharedClient] callCommand:TGLCallCmdAccept userID:0 flag:video];
     });
 }
 
@@ -245,6 +273,66 @@ static NSString *const kTGLRingFile = @"ring.wav";
 }
 
 - (BOOL)onHold { return _hold; }
+
+/* ---- video ---- */
+
+- (BOOL)cameraOn { return _cameraWish; }
+
+- (void)setCameraOn:(BOOL)on
+{
+    if (![self inCall]) return;
+    _cameraWish = on;
+    if (on) {
+        _videoOffNotice = NO;
+        _cameraSent = NO;                 /* told again even if it thinks it is on: that is the retry after the governor */
+        if (![TGLCallAudio shared].speakerOn) [TGLCallAudio shared].speakerOn = YES;
+    }
+    [self updateDeviceState];
+    [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallDidChangeNotification object:self];
+}
+
+- (BOOL)canSwitchCamera { return [TGLCallCamera cameraCount] > 1; }
+- (void)switchCamera { [[TGLCallCamera shared] switchCamera]; [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallDidChangeNotification object:self]; }
+- (UIView *)localPreview { return [TGLCallCamera shared].preview; }
+
+- (tgl_video_stats)videoStats
+{
+    __block tgl_video_stats st;
+    memset(&st, 0, sizeof st);
+    if (_live) [[TGLClient sharedClient] withCallVideo:^(void *v) { tgl_video_stats_get((tgl_video *)v, &st); }];
+    return st;
+}
+
+- (BOOL)remoteVideo { tgl_video_stats st = [self videoStats]; return st.receiving != 0; }
+- (BOOL)videoOff { return _live && _videoOffNotice; }
+- (BOOL)videoOffCameraOnly { return _videoCamOnly; }
+- (BOOL)videoPaused { return _live && _videoPaused; }
+
+/* The camera runs while the user wants it, the call is being placed or running, and the app is in front. */
+- (void)updateCamera
+{
+    TGLCallCamera *cam = [TGLCallCamera shared];
+    BOOL want = _live && _cameraWish && _current.phase != TGLCallPhaseRingingIn && [self appActive];
+    if (want && !cam.running) {
+        __weak TGLCalls *weak = self;
+        cam.rotationChanged = ^(int r) { [weak cameraTurned:r]; };
+        [cam start];
+        if (!cam.running) { _cameraWish = NO; want = NO; }                      /* no camera could be opened */
+        [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallDidChangeNotification object:self];
+    } else if (!want && cam.running) {
+        [cam stop];
+    }
+    /* before the call exists (our own placeholder) the start command carries the wish */
+    if (_live && !_placeholder && want != _cameraSent) {
+        _cameraSent = want;
+        [[TGLClient sharedClient] callCommand:TGLCallCmdVideo userID:cam.rotation flag:want];
+    }
+}
+
+- (void)cameraTurned:(int)rotation
+{
+    if (_live && !_placeholder && _cameraSent) [[TGLClient sharedClient] callCommand:TGLCallCmdVideo userID:rotation flag:YES];
+}
 
 - (void)minimize
 {
@@ -272,10 +360,11 @@ static NSString *const kTGLRingFile = @"ring.wav";
     if (!wasLive && _live) {                                       /* a new call: earpiece, screen up, nothing sent yet */
         [TGLCallAudio shared].speakerOn = NO;
         _minimized = NO; _micAlerted = NO; _lowBatterySent = NO;
+        _cameraWish = _cameraSent = _videoSeen = _videoOffNotice = _videoPaused = NO;
         [self endHold];
     }
     if (s && s.phase == TGLCallPhaseRingingIn) _minimized = NO;
-    if (!_live && wasLive) [self endHold];
+    if (!_live && wasLive) { [self endHold]; _cameraWish = _cameraSent = NO; }
     [self updateRingingFrom:old];
     [self presentIfNeeded];
     [self updateDeviceState];
@@ -293,7 +382,7 @@ static NSString *const kTGLRingFile = @"ring.wav";
     if (!s || s.phase == TGLCallPhaseIdle) {                       /* logout or a server switch: nothing of the call is left */
         _placeholder = NO;
         if (!s) { [_log removeAllObjects]; _logLoaded = _logComplete = _logBusy = NO; _missedUnseen = 0; [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallLogDidChangeNotification object:self]; }
-        if (_current) { TGLCallSnapshot *old = _current; _current = nil; _live = NO; [self endHold]; [self updateRingingFrom:old]; [self dismissScreen]; [self updateDeviceState]; }
+        if (_current) { TGLCallSnapshot *old = _current; _current = nil; _live = NO; _cameraWish = _cameraSent = NO; [self endHold]; [self updateRingingFrom:old]; [self dismissScreen]; [self updateDeviceState]; }
         [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallDidChangeNotification object:self];
         return;
     }
@@ -448,7 +537,9 @@ static UIViewController *TGLTopViewController(void)
 {
     UIDevice *d = [UIDevice currentDevice];
     BOOL active = [self appActive], talking = _live && (_current.phase == TGLCallPhaseConnecting || _current.phase == TGLCallPhaseActive);
-    BOOL near = talking && active && ![TGLCallAudio shared].speakerOn && ![TGLCallAudio shared].externalRoute;
+    BOOL near;
+    [self updateCamera];
+    near = talking && active && !_cameraWish && !_videoSeen && ![TGLCallAudio shared].speakerOn && ![TGLCallAudio shared].externalRoute && TGLAudioHasEarpiece();
     if (d.proximityMonitoringEnabled != near) d.proximityMonitoringEnabled = near;           /* the system blanks the screen at the ear */
     [UIApplication sharedApplication].idleTimerDisabled = _live && active;                   /* no auto-lock while the call is on screen */
     if (d.batteryMonitoringEnabled != _live) d.batteryMonitoringEnabled = _live;
@@ -473,6 +564,28 @@ static UIViewController *TGLTopViewController(void)
 - (void)watchTick
 {
     if (!_live) return;
+    [self updateVideoBackground];                               /* a call that began while in the back */
+    {
+        tgl_video_stats st = [self videoStats];
+        if (st.receiving && !_videoSeen) {                      /* the first picture: loudspeaker, as the phone is now held away */
+            _videoSeen = YES;
+            [TGLCallAudio shared].speakerOn = YES;
+            [self updateDeviceState];
+            [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallDidChangeNotification object:self];
+        }
+        if (_videoPaused != (st.paused || st.tx_paused)) {
+            _videoPaused = st.paused || st.tx_paused;
+            [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallDidChangeNotification object:self];
+        }
+        if (st.off) _videoCamOnly = NO;
+        else if (st.tx_off && !_videoOffNotice) _videoCamOnly = YES;
+        if ((st.off || st.tx_off) && !_videoOffNotice) {                       /* the governor gave up: our camera goes off too */
+            _videoOffNotice = YES;
+            _cameraWish = NO;
+            [self updateDeviceState];
+            [[NSNotificationCenter defaultCenter] postNotificationName:TGLCallDidChangeNotification object:self];
+        }
+    }
     if (!_micAlerted && [TGLCallAudio shared].inputLooksDead) {                 /* iOS 6 has no permission API: a refusal looks like silence */
         _micAlerted = YES;
         [self microphoneDenied];
@@ -555,7 +668,8 @@ static UIViewController *TGLTopViewController(void)
 - (void)updateBanner
 {
     BOOL portrait = UIInterfaceOrientationIsPortrait([UIApplication sharedApplication].statusBarOrientation);
-    BOOL show = _live && _minimized && !_vc && [self appActive] && portrait;          /* the overlay is a plain portrait strip: no banner in landscape */
+    /* On a phone the overlay is a plain portrait strip (the app is portrait only). On iPad it is turned with the interface. */
+    BOOL show = _live && _minimized && !_vc && [self appActive] && (portrait || TGLIsPad());
     if (!show) { if (_banner) _banner.hidden = YES; return; }
     if (!_banner) {
         CGRect f = CGRectMake(0, 0, [UIScreen mainScreen].bounds.size.width, 20);
@@ -576,7 +690,15 @@ static UIViewController *TGLTopViewController(void)
         [tap addTarget:self action:@selector(bannerTapped) forControlEvents:UIControlEventTouchUpInside];
         [_banner addSubview:tap];
     }
-    _banner.frame = CGRectMake(0, 0, [UIScreen mainScreen].bounds.size.width, 20);
+    if (TGLIsPad()) {                                              /* bounds, centre and transform: a turned view has no usable frame */
+        CGSize sc = [UIScreen mainScreen].bounds.size;
+        tgl_strip s = tgl_layout_top_strip((int)[UIApplication sharedApplication].statusBarOrientation, (int)sc.width, (int)sc.height);
+        _banner.transform = CGAffineTransformMakeRotation((CGFloat)(s.quarters * M_PI_2));
+        _banner.bounds = CGRectMake(0, 0, s.length, TGL_LAYOUT_STATUS_HEIGHT);
+        _banner.center = CGPointMake(s.center_x, s.center_y);
+    } else {
+        _banner.frame = CGRectMake(0, 0, [UIScreen mainScreen].bounds.size.width, 20);
+    }
     [self updateBannerText];
     _banner.hidden = NO;                                           /* visible, but never key: the app's own window keeps the keyboard */
 }
@@ -600,8 +722,16 @@ static UIViewController *TGLTopViewController(void)
     if (_ringing && ![self appActive]) [self scheduleRingNotifications];
 }
 
+/* iOS takes the video hardware away from an app in the background: the sessions are closed and made again on return. */
+- (void)updateVideoBackground
+{
+    int back = [UIApplication sharedApplication].applicationState == UIApplicationStateBackground;
+    [[TGLClient sharedClient] withCallVideo:^(void *v) { tgl_video_set_background((tgl_video *)v, back); }];
+}
+
 - (void)applicationDidBecomeActive
 {
+    [self updateVideoBackground];
     if (_ringing) { [self stopRingingNow]; [self startRingingNow]; }       /* from notifications to the tone */
     else [self cancelNotifications];
     [self presentIfNeeded];
@@ -610,33 +740,68 @@ static UIViewController *TGLTopViewController(void)
 
 - (void)applicationDidEnterBackground
 {
+    [[TGLClient sharedClient] withCallVideo:^(void *v) { tgl_video_set_background((tgl_video *)v, 1); }];
     if (_ringing) { [self stopRingingNow]; [self startRingingNow]; }       /* from the tone to notifications */
     [self updateDeviceState];                                               /* the proximity sensor and the banner are for the screen that is on */
 }
 
-/* ---- a drawn receiver ---- */
+/* ---- a drawn camera and receiver ---- */
 
-+ (UIImage *)receiverGlyphWithSize:(CGFloat)s color:(UIColor *)color
++ (UIImage *)cameraGlyphWithSize:(CGFloat)s color:(UIColor *)color
 {
     UIImage *img;
+    UIBezierPath *lens = [UIBezierPath bezierPath];
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(s, s), NO, 0);
+    [color setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(s * 0.04, s * 0.28, s * 0.62, s * 0.44) cornerRadius:s * 0.08] fill];
+    [lens moveToPoint:CGPointMake(s * 0.70, s * 0.50)];
+    [lens addLineToPoint:CGPointMake(s * 0.96, s * 0.30)];
+    [lens addLineToPoint:CGPointMake(s * 0.96, s * 0.70)];
+    [lens closePath];
+    [lens fill];
+    img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+/* The outline is designed lying flat, hollow side down, about 2 units wide and centred on x = 0; it is then turned so that the
+ * earpiece is at the upper left, as on the classic telephone sign. The dark copy one point higher is the engraved look of
+ * iOS 6 bars. */
++ (UIImage *)receiverGlyphWithSize:(CGFloat)s color:(UIColor *)color
+{
+    static const CGFloat k[7][6] = {                /* right half: two control points and an end point each */
+        { 0.38f, -0.44f, 0.74f, -0.33f, 0.93f, -0.08f },    /* back of the handle */
+        { 1.01f,  0.03f, 1.02f,  0.14f, 1.00f,  0.27f },    /* shoulder */
+        { 0.98f,  0.37f, 0.92f,  0.40f, 0.83f,  0.39f },    /* corner of the pad */
+        { 0.83f,  0.39f, 0.53f,  0.34f, 0.53f,  0.34f },    /* face of the pad */
+        { 0.44f,  0.32f, 0.40f,  0.27f, 0.40f,  0.18f },
+        { 0.40f,  0.06f, 0.36f,  0.02f, 0.27f,  0.00f },    /* neck */
+        { 0.18f, -0.02f, 0.09f, -0.03f, 0.00f, -0.03f } };  /* inner side of the handle */
+    const CGFloat scale = s * 0.46f / 0.825f;       /* 0.825: half the size of the turned outline */
+    UIImage *img;
     CGContextRef c;
-    CGFloat r = s * 0.34, cx = s / 2, cy = s * 0.52, pad = s * 0.22;
+    int pass, side, i;
     UIGraphicsBeginImageContextWithOptions(CGSizeMake(s, s), NO, 0);
     c = UIGraphicsGetCurrentContext();
-    CGContextSetStrokeColorWithColor(c, color.CGColor);
-    CGContextSetLineCap(c, kCGLineCapRound);
-    CGContextSetLineWidth(c, s * 0.15);
-    CGContextAddArc(c, cx, cy, r, (CGFloat)(M_PI * 1.14), (CGFloat)(M_PI * 1.86), 0);      /* the handle: an arch */
-    CGContextStrokePath(c);
-    CGContextSetLineWidth(c, s * 0.24);
-    {
-        CGFloat a;
-        for (a = (CGFloat)(M_PI * 1.14); a < M_PI * 1.9; a += (CGFloat)(M_PI * 0.72)) {   /* ear piece and mouth piece */
-            CGFloat x = cx + r * (CGFloat)cos(a), y = cy + r * (CGFloat)sin(a);
-            CGContextMoveToPoint(c, x, y);
-            CGContextAddLineToPoint(c, x, y + pad);
-            CGContextStrokePath(c);
+    for (pass = 0; pass < 2; pass++) {
+        CGContextSaveGState(c);
+        CGContextTranslateCTM(c, s / 2, s / 2 - (pass ? 0 : 1));
+        CGContextScaleCTM(c, scale, scale);
+        CGContextTranslateCTM(c, -0.126f, 0.126f);  /* the middle of the turned outline */
+        CGContextRotateCTM(c, (CGFloat)(-M_PI * 0.75));
+        CGContextTranslateCTM(c, 0, 0.03f);
+        for (side = 1; side >= -1; side -= 2) {
+            CGContextMoveToPoint(c, 0, -0.44f);
+            for (i = 0; i < 7; i++)
+                CGContextAddCurveToPoint(c, side * k[i][0], k[i][1], side * k[i][2], k[i][3], side * k[i][4], k[i][5]);
+            CGContextClosePath(c);
         }
+        CGContextSetFillColorWithColor(c, pass ? color.CGColor : [UIColor colorWithRed:0.1f green:0.18f blue:0.3f alpha:0.55f].CGColor);
+        /* the halves share an edge: a hairline stroke hides the seam antialiasing would leave there */
+        CGContextSetStrokeColorWithColor(c, pass ? color.CGColor : [UIColor clearColor].CGColor);
+        CGContextSetLineWidth(c, 0.02f);
+        CGContextDrawPath(c, pass ? kCGPathFillStroke : kCGPathFill);
+        CGContextRestoreGState(c);
     }
     img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();

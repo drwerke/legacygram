@@ -4,14 +4,19 @@
 #import "TGLPlural.h"
 #import "TGLEmojiText.h"
 #import "TGLProfileViewController.h"
+#import "TGLManageViewController.h"
+#import "TGLGroups.h"
 #import "TGLClient.h"
 #import "TGLConversationViewController.h"
+#import "TGLSplitViewController.h"
 #import "TGLCountries.h"
 #import "TGLErrorText.h"
+#import "TGLShared.h"
 #import "TGLImages.h"
 #import "TGLPhotoViewerController.h"
 #import "TGLTheme.h"
 #import "TGLCalls.h"
+#import "TGLSharedViewController.h"
 #import <QuartzCore/QuartzCore.h>
 
 enum { kSheetPhone = 1, kSheetMute, kSheetDelete };
@@ -19,7 +24,7 @@ enum { kAlertPlain = 0, kAlertNeedsNet };
 
 typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     TGLRowPhone, TGLRowUsername, TGLRowAbout, TGLRowInvite, TGLRowMembers, TGLRowOnline, TGLRowCommon,
-    TGLRowSend, TGLRowMute, TGLRowAdd, TGLRowDelete, TGLRowCall
+    TGLRowSend, TGLRowMute, TGLRowAdd, TGLRowDelete, TGLRowCall, TGLRowStrip, TGLRowShared, TGLRowSearch, TGLRowManage
 };
 
 /* A cell with a small blue caption and a value below it that may wrap over many lines (a bio). */
@@ -79,9 +84,13 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     TGLEmojiLabel *_nameLabel;
     UILabel *_statusLabel;
     TGLAvatarSource *_avatarSource;
+    CGRect _sheetRect;
     NSString *_copyValue;
     NSArray *_muteSeconds;
     UILabel *_toast;
+    TGLSharedSession *_shared;
+    TGLSharedStripCell *_strip;
+    BOOL _manageable;                            /* a group or channel we are in */
 }
 
 - (id)initWithPeer:(TGLPeer *)peer
@@ -100,6 +109,8 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
         [nc addObserver:self selector:@selector(storeChanged) name:TGLChatsSelfPhotoDidChangeNotification object:nil];
         [nc addObserver:self selector:@selector(connectionChanged) name:TGLClientConnectionDidChangeNotification object:nil];
         [nc addObserver:self selector:@selector(sessionEnded) name:TGLClientLoggedOutNotification object:nil];
+        _shared = [[TGLSharedSession alloc] initWithPeer:peer];
+        [nc addObserver:self selector:@selector(storeChanged) name:TGLSharedSessionDidChangeNotification object:_shared];
     }
     return self;
 }
@@ -165,7 +176,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
 
 - (void)viewDidUnload
 {
-    _header = nil; _avatarButton = nil; _nameLabel = nil; _statusLabel = nil; _toast = nil;
+    _header = nil; _avatarButton = nil; _nameLabel = nil; _statusLabel = nil; _toast = nil; _strip = nil;
     [super viewDidUnload];
 }
 
@@ -176,6 +187,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
         _loadedOnce = YES;
         [self loadRemote];
     }
+    [_shared refresh];                       /* after the profile's own requests: it does not wait for this */
 }
 
 /* ---- data ---- */
@@ -192,6 +204,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
 {
     if (![self isViewLoaded]) return;
     if ([[TGLClient sharedClient] connectionState] == TGLConnectionStateConnected && !_loading && !_profile.loaded) [self loadRemote];
+    if ([[TGLClient sharedClient] connectionState] == TGLConnectionStateConnected && _shared.error) [_shared refresh];
 }
 
 /* What the store knows now, without the network. */
@@ -202,6 +215,16 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
         TGLProfileViewController *s = weak;
         if (!s || s->_dead || !p) return;
         s->_profile = p;
+        [s rebuild];
+    }];
+    if (_peer.type == TGLPeerTypeUser) return;
+    [TGLGroups run:TGLGroupOpRights peer:_peer args:nil completion:^(TGLGroupResult *r, NSError *e) {
+        TGLProfileViewController *s = weak;
+        BOOL m;
+        if (!s || s->_dead || !r.known) return;
+        m = r.rights.member != 0;
+        if (m == s->_manageable) return;
+        s->_manageable = m;
         [s rebuild];
     }];
 }
@@ -304,6 +327,24 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     return [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInteger:k], @"k", c ? c : @"", @"c", v ? v : @"", @"v", nil];
 }
 
+/* Recent thumbnails, then one row per kind of which there is something. */
+- (NSArray *)sharedRows
+{
+    NSMutableArray *rows = [NSMutableArray array];
+    NSInteger c;
+    if ([_shared totalForCategory:TGLSharedMedia] > 0) {
+        if (![_shared loadedCategory:TGLSharedMedia] && !_shared.error) [_shared loadCategory:TGLSharedMedia more:NO done:nil];
+        if ([[_shared itemsForCategory:TGLSharedMedia] count])
+            [rows addObject:[self rowKind:TGLRowStrip caption:nil value:nil]];
+    }
+    for (c = 0; c < TGLSharedCategoryCount; c++) {
+        NSInteger n = [_shared totalForCategory:(TGLSharedCategory)c];
+        if (n > 0) [rows addObject:[self rowKind:TGLRowShared caption:TGLSharedTitle((TGLSharedCategory)c)
+                                           value:[NSString stringWithFormat:@"%ld", (long)n]]];
+    }
+    return rows;
+}
+
 - (void)rebuild
 {
     NSMutableArray *info = [NSMutableArray array], *actions = [NSMutableArray array];
@@ -329,7 +370,10 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     if (user && !me && p.commonChats > 0)
         [info addObject:[self rowKind:TGLRowCommon caption:NSLocalizedString(@"profile.common", nil)
                               value:[NSString stringWithFormat:@"%ld", (long)p.commonChats]]];
+    if (!user && _manageable)
+        [actions addObject:[self rowKind:TGLRowManage caption:NSLocalizedString(@"groups.manage", nil) value:nil]];
     if (!me && p.info.canWrite) [actions addObject:[self rowKind:TGLRowSend caption:NSLocalizedString(@"profile.send", nil) value:nil]];
+    if (p.info) [actions addObject:[self rowKind:TGLRowSearch caption:NSLocalizedString(@"profile.search", nil) value:nil]];
     if (user && !me && !p.isBot && !p.isDeleted && [[TGLCalls shared] canCallPeer:_peer])
         [actions addObject:[self rowKind:TGLRowCall caption:NSLocalizedString(@"profile.voicecall", nil) value:nil]];
     if (!me && p.info) [actions addObject:[self rowKind:TGLRowMute caption:NSLocalizedString(@"profile.notifications", nil)
@@ -340,7 +384,9 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     }
     {
         NSMutableArray *sections = [NSMutableArray array];
+        NSArray *shared = [self sharedRows];
         if ([info count]) [sections addObject:info];
+        if ([shared count]) [sections addObject:shared];
         if ([actions count]) [sections addObject:actions];
         _rows = sections;
     }
@@ -367,6 +413,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip
 {
     NSDictionary *r = [self rowAtIndexPath:ip];
+    if ([[r objectForKey:@"k"] integerValue] == TGLRowStrip && r) return TGL_SHARED_STRIP_HEIGHT;
     if (r && [self isInfoRow:r]) return [TGLProfileInfoCell heightForValue:[r objectForKey:@"v"] width:tv.bounds.size.width];
     return 44;
 }
@@ -385,15 +432,20 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
         ic.selectionStyle = (k == TGLRowAbout) ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleBlue;
         return ic;
     }
-    if (k == TGLRowMembers || k == TGLRowOnline || k == TGLRowCommon || k == TGLRowMute) {
+    if (k == TGLRowStrip) {
+        if (!_strip) _strip = [[TGLSharedStripCell alloc] initWithSession:_shared screen:self];
+        [_strip reload];
+        return _strip;
+    }
+    if (k == TGLRowMembers || k == TGLRowOnline || k == TGLRowCommon || k == TGLRowMute || k == TGLRowShared) {
         cell = [tv dequeueReusableCellWithIdentifier:@"value"];
         if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"value"];
         cell.textLabel.text = [r objectForKey:@"c"];
         cell.detailTextLabel.text = [r objectForKey:@"v"];
         cell.textLabel.textAlignment = NSTextAlignmentLeft;
         cell.textLabel.textColor = [UIColor blackColor];
-        cell.accessoryType = k == TGLRowMute ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
-        cell.selectionStyle = k == TGLRowMute ? UITableViewCellSelectionStyleBlue : UITableViewCellSelectionStyleNone;
+        cell.accessoryType = k == TGLRowMute || k == TGLRowShared ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
+        cell.selectionStyle = k == TGLRowMute || k == TGLRowShared ? UITableViewCellSelectionStyleBlue : UITableViewCellSelectionStyleNone;
         return cell;
     }
     cell = [tv dequeueReusableCellWithIdentifier:@"button"];
@@ -423,6 +475,8 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
 - (void)updateFooter
 {
     NSString *t = [self footerText];
+    if (!t && _shared.error && [_shared totalForCategory:TGLSharedMedia] < 0 && _profile.loaded)
+        t = NSLocalizedString(@"shared.offline", nil);
     CGFloat w = self.tableView.bounds.size.width;
     UIView *v;
     UILabel *l;
@@ -445,6 +499,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
 {
     NSDictionary *r = [self rowAtIndexPath:ip];
     NSInteger k = [[r objectForKey:@"k"] integerValue];
+    _sheetRect = [tv rectForRowAtIndexPath:ip];
     [tv deselectRowAtIndexPath:ip animated:YES];
     if (!r) return;
     switch (k) {
@@ -452,12 +507,25 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     case TGLRowUsername: [self copyValue:[r objectForKey:@"v"]]; break;
     case TGLRowInvite:   [self copyValue:[r objectForKey:@"v"]]; break;
     case TGLRowSend:     [self sendTapped]; break;
+    case TGLRowSearch:   [self searchTapped]; break;
+    case TGLRowManage:   [self.navigationController pushViewController:[[TGLManageViewController alloc] initWithPeer:_peer] animated:YES]; break;
     case TGLRowCall:     [[TGLCalls shared] startCallToPeer:_peer]; break;
     case TGLRowMute:     [self muteTapped]; break;
     case TGLRowAdd:      [self addTapped]; break;
     case TGLRowDelete:   [self deleteTapped]; break;
+    case TGLRowShared:   [self sharedTapped:[r objectForKey:@"c"]]; break;
     default: break;
     }
+}
+
+- (void)sharedTapped:(NSString *)title
+{
+    NSInteger c;
+    for (c = 0; c < TGLSharedCategoryCount; c++)
+        if ([TGLSharedTitle((TGLSharedCategory)c) isEqualToString:title]) {
+            [self.navigationController pushViewController:TGLSharedScreen(_shared, (TGLSharedCategory)c) animated:YES];
+            return;
+        }
 }
 
 - (void)showToast:(NSString *)text
@@ -479,6 +547,13 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     [self showToast:NSLocalizedString(@"profile.copied", nil)];
 }
 
+/* iPad: anchored to the row that was tapped (it is still selected, or just was: _sheetRect). */
+- (void)showSheet:(UIActionSheet *)s
+{
+    if (TGLIsPad()) [s showFromRect:_sheetRect inView:self.tableView animated:YES];
+    else [s showInView:self.view];
+}
+
 - (void)phoneTapped
 {
     NSString *digits = [self isMe] ? [[[TGLClient sharedClient] loginInfo] userPhone] : _profile.phone;
@@ -493,7 +568,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
                                      cancelButtonTitle:NSLocalizedString(@"alert.cancel", nil) destructiveButtonTitle:nil
                                      otherButtonTitles:NSLocalizedString(@"profile.copy", nil), nil];
     s.tag = kSheetPhone;
-    [s showInView:self.view];
+    [self showSheet:s];
 }
 
 - (void)sendTapped
@@ -506,7 +581,19 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
             return;
         }
     }
+    if ([TGLSplitViewController showPeer:_peer]) return;
     [nav pushViewController:[[TGLConversationViewController alloc] initWithPeer:_peer] animated:YES];
+}
+
+/* To the chat, then into its search. */
+- (void)searchTapped
+{
+    TGLPeer *peer = _peer;
+    [self sendTapped];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:TGLSearchInChatNotification object:nil
+                                                          userInfo:[NSDictionary dictionaryWithObject:peer forKey:@"peer"]];
+    });
 }
 
 - (void)muteTapped
@@ -525,7 +612,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
                         [NSNumber numberWithInt:2 * 86400], [NSNumber numberWithInt:-1], nil];
     }
     s.tag = kSheetMute;
-    [s showInView:self.view];
+    [self showSheet:s];
 }
 
 - (void)alertText:(NSString *)text
@@ -555,13 +642,13 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
                                           cancelButtonTitle:NSLocalizedString(@"alert.cancel", nil)
                                      destructiveButtonTitle:NSLocalizedString(@"profile.delete", nil) otherButtonTitles:nil];
     s.tag = kSheetDelete;
-    [s showInView:self.view];
+    [self showSheet:s];
 }
 
 - (void)actionSheet:(UIActionSheet *)sheet clickedButtonAtIndex:(NSInteger)index
 {
     __weak TGLProfileViewController *weak = self;
-    if (index == [sheet cancelButtonIndex]) return;
+    if (index < 0 || index == [sheet cancelButtonIndex]) return;          /* -1: an iPad popover closed by a tap outside */
     if (sheet.tag == kSheetPhone) {
         BOOL hasCall = [sheet numberOfButtons] == 3;
         if (hasCall && index == 0) {

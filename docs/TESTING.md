@@ -2,7 +2,7 @@
 
 Most of the project is testable on a Linux host because the protocol logic is portable C99 and the servers are fakes written
 from Telegram's documentation. Nothing in the test suite talks to Telegram; no phone, no account and no download is needed
-once the toolchain is in place ([BUILD_IOS.md](BUILD_IOS.md): the host tests need the `opus-host` and `webp-host` libraries).
+once the toolchain is in place ([BUILD_IOS.md](BUILD_IOS.md): the host tests need the `opus-host`, `webp-host`, `vpx-host` and `ffmpeg-av-host` libraries).
 
 ```bash
 make all test        # builds host tools + every test with -Wall -Wextra -Werror, ASan and UBSan, then runs all of it
@@ -26,11 +26,12 @@ or undefined behaviour aborts the test. Expect a few minutes (each test binary l
 | `tl`, `schema` | TL buffers, truncation at every length, the dynamic schema parser and codec, gzip bombs, vector and depth limits, randomised fuzzing; expected bytes come from an independent Python script. |
 | `session` | Transport and encrypted session against a fake server in a forked child (socketpair): resend rules, bad salt/time, duplicates, malformed containers, fragmented packets. |
 | `client` | Login state machine, DC migration, storage failure handling, name length limits. |
+| `heic`, `files` | HEIC grids, turns, mirrors, shrinking, hostile input; received file names and risky kinds. |
 | `chats`, `media`, `book`, `voice`, `webp`, `mp4`, `emoji`, `plural`, `call`, `callsig`, `callmgr`, `wakebudget`, `cache` | The chat store (updates, gaps, sending, snapshots), downloads, address book sync, OGG/Opus, sticker decoding, MP4 policy, emoji segmentation, plural rules, call state machine, signalling cipher and messages, call manager scenarios, wake budget decisions, AES-GCM cache (NIST test vector). |
 
 Hostile input is a first-class case: every parser that reads network bytes is run on truncations at every length, random bit flips,
 forged headers and decompression bombs. `tests/test_chats.c` fuzzes the snapshot importer (20000 mutations plus a round trip),
-and the voice, WebP, MP4 and emoji tests have their own fuzz loops.
+and the voice, WebP, MP4, `swdec` (sample tables and H.264 decoding of a clip the test writes itself) and emoji tests have their own fuzz loops.
 
 ## Fake servers and end-to-end scenarios (Python, standard library + libcrypto through ctypes)
 

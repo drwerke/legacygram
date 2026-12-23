@@ -101,7 +101,7 @@ int tgl_conn_open(tgl_conn *c, const char *host, int port, int timeout_ms)
 
     if (!c || !host || port <= 0 || port > 65535)
         return TGL_ERR_ARG;
-    c->fd = -1; c->sent_init = 0; c->last_error = 0;
+    c->fd = -1; c->sent_init = 0; c->last_error = 0; c->stall_ms = 0;
     memset(&ss, 0, sizeof ss);
     {
         struct sockaddr_in *a4 = (struct sockaddr_in *)&ss;
@@ -230,11 +230,13 @@ int tgl_conn_send(tgl_conn *c, const uint8_t *p, size_t n, int timeout_ms)
     free(buf);
     if (r == TGL_OK)
         c->sent_init = 1;
+    else
+        shutdown(c->fd, SHUT_RDWR);     /* part of a packet may be out: anything sent after it would be read as garbage */
     return r;
 }
 
 /* Reads exactly n bytes. first: no byte of the packet has arrived yet. */
-static int recv_all(int fd, uint8_t *p, size_t n, const deadline_t *d, int *first)
+static int recv_all(int fd, uint8_t *p, size_t n, const deadline_t *d, int *first, int stall_ms)
 {
     while (n > 0) {
         ssize_t r = recv(fd, p, n, 0);
@@ -251,6 +253,10 @@ static int recv_all(int fd, uint8_t *p, size_t n, const deadline_t *d, int *firs
         if (errno != EAGAIN && errno != EWOULDBLOCK)
             return TGL_ERR_NET;
         w = wait_fd(fd, POLLIN, d);
+        if (w == 0 && !*first && stall_ms > 0) {
+            deadline_t more = dl_start(stall_ms);
+            w = wait_fd(fd, POLLIN, &more);
+        }
         if (w == 0)
             return *first ? TGL_ERR_TIMEOUT : TGL_ERR_NET;
         if (w < 0)
@@ -271,11 +277,11 @@ int tgl_conn_recv(tgl_conn *c, uint8_t **out, size_t *n, int timeout_ms)
         return TGL_ERR_ARG;
     *out = NULL; *n = 0;
     d = dl_start(timeout_ms);
-    r = recv_all(c->fd, h, 1, &d, &first);
+    r = recv_all(c->fd, h, 1, &d, &first, c->stall_ms);
     if (r != TGL_OK)
         return r;
     if (h[0] == 0x7f) {
-        r = recv_all(c->fd, h + 1, 3, &d, &first);
+        r = recv_all(c->fd, h + 1, 3, &d, &first, c->stall_ms);
         if (r != TGL_OK)
             return r;
         words = (size_t)h[1] | ((size_t)h[2] << 8) | ((size_t)h[3] << 16);
@@ -292,7 +298,7 @@ int tgl_conn_recv(tgl_conn *c, uint8_t **out, size_t *n, int timeout_ms)
     buf = malloc(len);
     if (!buf)
         return TGL_ERR_MEM;
-    r = recv_all(c->fd, buf, len, &d, &first);
+    r = recv_all(c->fd, buf, len, &d, &first, c->stall_ms);
     if (r != TGL_OK) {
         free(buf);
         return r;

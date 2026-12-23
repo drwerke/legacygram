@@ -468,42 +468,137 @@ def chat_bubbles(outdir):
 
 
 def chat_wallpaper(outdir):
-    """TGLWallpaper: seamless 100x100 pt tile, blue-grey with faint doodles (rings, dots, crosses, diamonds)."""
+    """TGLWallpaper: seamless 192x192 pt tile, blue-grey with faint doodles (rings, dots, crosses, diamonds, arcs).
+    The doodles are thrown at random but never closer than GAP, measured across the edges of the tile, and none has the shape of
+    a close neighbour: no rows, no bands, no clumps that the eye would find again in the next tile."""
     import random
+    N, GAP = 192, 16.0
+    rnd = random.Random(20131)
+
+    def dist(a, b):
+        dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
+        return math.hypot(min(dx, N - dx), min(dy, N - dy))
+
+    spots, misses = [], 0
+    while misses < 20000:                         # until there is no room left
+        c = (rnd.uniform(0, N), rnd.uniform(0, N))
+        if all(dist(c, o) >= GAP for o in spots):
+            spots.append(c)
+            misses = 0
+        else:
+            misses += 1
+    doodles = []
+    for c in spots:
+        near = sorted(doodles, key=lambda o: dist(c, o))
+        taken = [o[2] for o in near if dist(c, o) < GAP * 1.7]
+        kinds = [k for k in range(5) if k not in taken] or [k for k in range(5) if k != taken[0]]
+        doodles.append((c[0], c[1], rnd.choice(kinds), rnd.uniform(3.0, 4.8), rnd.uniform(0, 360), rnd.random() < 0.5))
     for scale in (1, 2):
-        K = scale * 2
-        S = 100 * K
+        K = scale * 4
+        S = N * K
+        faint, strong = lmask(S, S), lmask(S, S)
+        lw = int(1.2 * K)
+        for cx, cy, kind, r, turn, pale in doodles:
+            d = ImageDraw.Draw(faint if pale else strong)
+            R = r * K
+            for ox in (-N, 0, N):
+                for oy in (-N, 0, N):
+                    x, y = (cx + ox) * K, (cy + oy) * K
+                    if not (-2 * R < x < S + 2 * R and -2 * R < y < S + 2 * R):
+                        continue
+
+                    def at(deg, rad=R):
+                        a = math.radians(turn + deg)
+                        return (x + rad * math.cos(a), y + rad * math.sin(a))
+                    if kind == 0:
+                        d.ellipse([x - R, y - R, x + R, y + R], outline=255, width=lw)
+                    elif kind == 1:
+                        d.ellipse([x - 1.6 * K, y - 1.6 * K, x + 1.6 * K, y + 1.6 * K], fill=255)
+                    elif kind == 2:
+                        d.line([at(0), at(180)], fill=255, width=lw)
+                        d.line([at(90), at(270)], fill=255, width=lw)
+                    elif kind == 3:
+                        pts = [at(a) for a in (0, 90, 180, 270)]
+                        d.line(pts + pts[:2], fill=255, width=lw, joint='curve')
+                    else:
+                        d.arc([x - R, y - R, x + R, y + R], turn, turn + 150, fill=255, width=lw)
         base = solid(S, S, (197, 212, 229))      # flat: the tile must be seamless
-        rnd = random.Random(20130)
-        layer_l = lmask(S, S)
-        layer_d = lmask(S, S)
-        cell = 20
-        for gy in range(5):
-            for gx in range(5):
-                cx = (gx + 0.5) * cell + rnd.uniform(-4, 4)
-                cy = (gy + 0.5) * cell + rnd.uniform(-4, 4)
-                kind = rnd.randrange(5)
-                tgt = layer_l if rnd.random() < 0.65 else layer_d
-                r = rnd.uniform(3.0, 5.0)
-                for ox in (-100, 0, 100):
-                    for oy in (-100, 0, 100):
-                        x, y = (cx + ox) * K, (cy + oy) * K
-                        d = ImageDraw.Draw(tgt)
-                        lw = max(1, int(1.2 * K))
-                        if kind == 0:
-                            d.ellipse([x - r * K, y - r * K, x + r * K, y + r * K], outline=255, width=lw)
-                        elif kind == 1:
-                            d.ellipse([x - 1.6 * K, y - 1.6 * K, x + 1.6 * K, y + 1.6 * K], fill=255)
-                        elif kind == 2:
-                            d.line([x - r * K, y, x + r * K, y], fill=255, width=lw)
-                            d.line([x, y - r * K, x, y + r * K], fill=255, width=lw)
-                        elif kind == 3:
-                            d.polygon([(x, y - r * K), (x + r * K, y), (x, y + r * K), (x - r * K, y)], outline=255, width=lw)
-                        else:
-                            d.arc([x - r * K, y - r * K, x + r * K, y + r * K], 200, 340, fill=255, width=lw)
-        paint(base, (255, 255, 255), layer_l, 0.26)
-        paint(base, (130, 158, 192), layer_d, 0.11)
-        save(base.resize((100 * scale, 100 * scale), Image.LANCZOS), outdir, 'TGLWallpaper', scale)
+        for mask, alpha in ((faint, 0.20), (strong, 0.36)):
+            layer = solid(S, S, (92, 112, 140))
+            layer.putalpha(mask.point(lambda v: int(v * alpha + 0.5)))
+            base.alpha_composite(layer)
+        save(base.resize((N * scale, N * scale), Image.LANCZOS), outdir, 'TGLWallpaper', scale)
+
+
+def pattern_tiles(outdir):
+    """TGLPattern*: the other built-in chat backgrounds, seamless 96x96 pt tiles drawn here. Their average colours are in
+    core/tgl_wallpaper.c."""
+    import random
+    N = 96
+    for scale in (1, 2):
+        K = scale * 3
+        S = N * K
+
+        def tile(rgb, layers, name):
+            base = solid(S, S, rgb)
+            for mask, color, alpha in layers:            # not paint(): that one darkens a light colour laid thinly
+                layer = solid(S, S, color)
+                layer.putalpha(mask.point(lambda v: int(v * alpha + 0.5)))
+                base.alpha_composite(layer)
+            save(base.resize((N * scale, N * scale), Image.LANCZOS), outdir, name, scale)
+
+        lw = int(1.5 * K)
+
+        # waves: rows of sine lines, one period per 48 pt
+        light, deep = lmask(S, S), lmask(S, S)
+        dl, dd = ImageDraw.Draw(light), ImageDraw.Draw(deep)
+        for row in range(-1, 7):
+            y0 = (row * 16 + 8) * K
+            pts = [(x, y0 + math.sin(x / (48.0 * K) * 2 * math.pi) * 4 * K) for x in range(-lw, S + lw + 1, K)]
+            dd.line([(x, y + 1.5 * K) for x, y in pts], fill=255, width=lw)
+            dl.line(pts, fill=255, width=lw)
+        tile((156, 195, 218), [(deep, (90, 135, 175), 0.22), (light, (255, 255, 255), 0.38)], 'TGLPatternWaves')
+
+        # honey: flat-topped hexagons, two columns of three cells per tile
+        mask = lmask(S, S)
+        d = ImageDraw.Draw(mask)
+        cw, ch = 48.0, 32.0
+        for col in range(-1, 4):
+            for row in range(-1, 5):
+                cx, cy = col * cw * K, (row * ch + (col % 2) * ch / 2) * K
+                r, h = cw * K / 1.5, ch * K / 2
+                d.line([(cx - r, cy), (cx - r / 2, cy - h), (cx + r / 2, cy - h), (cx + r, cy),
+                        (cx + r / 2, cy + h), (cx - r / 2, cy + h), (cx - r, cy)], fill=255, width=lw)
+        tile((235, 215, 164), [(mask, (255, 250, 232), 0.55)], 'TGLPatternHoney')
+
+        # linen: a woven look made of thin threads at random strengths
+        rnd = random.Random(1906)
+        light, deep = lmask(S, S), lmask(S, S)
+        dl, dd = ImageDraw.Draw(light), ImageDraw.Draw(deep)
+        for i in range(0, N, 3):
+            for horizontal in (True, False):
+                d = dl if rnd.random() < 0.5 else dd
+                v = rnd.randrange(90, 256)
+                p = i * K
+                d.rectangle([0, p, S, p + K] if horizontal else [p, 0, p + K, S], fill=v)
+        tile((195, 201, 187), [(light, (255, 255, 255), 0.22), (deep, (110, 120, 98), 0.16)], 'TGLPatternLinen')
+
+        # night: small stars and dots on deep blue
+        rnd = random.Random(4013)
+        mask = lmask(S, S)
+        d = ImageDraw.Draw(mask)
+        for gy in range(4):
+            for gx in range(4):
+                x, y = (gx + rnd.uniform(0.2, 0.8)) * 24 * K, (gy + rnd.uniform(0.2, 0.8)) * 24 * K
+                r = rnd.uniform(0.7, 1.4) * K
+                v = rnd.randrange(130, 256)
+                if rnd.random() < 0.2:
+                    a = 3.2 * K
+                    d.polygon([(x, y - a), (x + a / 4, y - a / 4), (x + a, y), (x + a / 4, y + a / 4), (x, y + a),
+                               (x - a / 4, y + a / 4), (x - a, y), (x - a / 4, y - a / 4)], fill=v)
+                else:
+                    d.ellipse([x - r, y - r, x + r, y + r], fill=v)
+        tile((28, 36, 56), [(mask, (215, 228, 255), 0.55)], 'TGLPatternNight')
 
 
 def chat_input_bar(outdir):
@@ -639,6 +734,7 @@ def chat_glyphs(outdir):
 def chat_assets(outdir):
     chat_bubbles(outdir)
     chat_wallpaper(outdir)
+    pattern_tiles(outdir)
     chat_input_bar(outdir)
     chat_row_images(outdir)
     chat_glyphs(outdir)

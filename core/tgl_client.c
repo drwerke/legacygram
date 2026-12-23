@@ -25,6 +25,8 @@
 #define CONNECT_TIMEOUT_MS  10000
 #define HANDSHAKE_TIMEOUT_MS 30000
 #define PING_INTERVAL_MS    60000
+#define PACKET_STALL_MS     15000
+#define SETTLE_MS           50           /* after the first message, a moment for the rest of a burst */
 #define BG_PING_INTERVAL_MS 600000       /* background: iOS wakes us no more often than every 10 minutes */
 #define BG_DISCONNECT_DELAY 900          /* seconds: longer than the background ping interval plus a late wake-up */
 #define FG_DISCONNECT_DELAY 75
@@ -67,6 +69,12 @@ struct tgl_client {
     char code_hash[160];
     tgl_rpc_error last_rpc;
     int decode_failed;                   /* last call_raw failed while decoding: the session is still fine */
+
+    int strikes;                         /* -404 in a row while logged in, see reject_strikes */
+    int64_t first_strike_ms;
+    int wake_fd;                         /* see tgl_client_set_wake_fd */
+    int connecting;                      /* inside the first request of a new connection */
+    unsigned rejects[TGL_REJECT_COUNT];
 
     /* media connections (tgl_client_new_media): a media client shares the home schema, has no login state of its own and
      * keeps its keys under "media.dc<N>"; the home client knows at most one child to interrupt it. */
@@ -293,6 +301,10 @@ static int st_remove(const tgl_client *c, const char *base)
     return r == 0;
 }
 
+int tgl_client_blob_load(const tgl_client *c, const char *name, uint8_t *buf, size_t cap, size_t *n) { return st_load(c, name, buf, cap, n); }
+int tgl_client_blob_save(const tgl_client *c, const char *name, const uint8_t *buf, size_t n) { return st_save(c, name, buf, n); }
+void tgl_client_blob_remove(const tgl_client *c, const char *name) { (void)st_remove(c, name); }
+
 static void auth_base(const tgl_client *c, int dc, char *out, size_t n)
 {
     snprintf(out, n, "%s.dc%d", c->is_media ? "media" : "auth", dc);
@@ -466,6 +478,7 @@ static void publish_conn(tgl_client *c, const tgl_conn *cn)
 {
     pthread_mutex_lock(&c->mu);
     c->conn = *cn;
+    c->conn.stall_ms = PACKET_STALL_MS;
     if (c->interrupted && c->conn.fd >= 0)
         shutdown(c->conn.fd, SHUT_RDWR);
     pthread_mutex_unlock(&c->mu);
@@ -871,10 +884,43 @@ static int local_logout(tgl_client *c)
     if (forget_media_keys(c) != TGL_OK)
         rc = TGL_ERR_NET;
     c->key_id = 0;
+    c->strikes = 0;
     c->info.state = TGL_LOGIN_PHONE;
     clear_user(c);
     clear_code(c);
     return rc;
+}
+
+static void count_reject(tgl_client *c)
+{
+    if (c->is_media) {
+        if (c->home)
+            c->home->rejects[TGL_REJECT_MEDIA]++;
+    } else {
+        c->rejects[c->connecting ? TGL_REJECT_CONNECT : TGL_REJECT_SESSION]++;
+    }
+}
+
+/* -404 on the key of a logged-in account: pass it off as a network fault until it has lasted (see reject_strikes). */
+static int strike(tgl_client *c)
+{
+    int64_t now = mono_ms();
+    if (c->strikes == 0)
+        c->first_strike_ms = now;
+    c->strikes++;
+    if (c->strikes < c->cfg.reject_strikes || (c->cfg.reject_strikes > 1 && now - c->first_strike_ms < c->cfg.reject_window_ms))
+        return TGL_ERR_TRANSPORT;
+    c->strikes = 0;
+    c->rejects[TGL_REJECT_SHOWN]++;
+    return TGL_ERR_KEY_REJECTED;
+}
+
+void tgl_client_reject_stats_take(tgl_client *c, unsigned out[TGL_REJECT_COUNT])
+{
+    if (!c || !out)
+        return;
+    memcpy(out, c->rejects, sizeof c->rejects);
+    memset(c->rejects, 0, sizeof c->rejects);
 }
 
 /* The transport said -404. Not authenticated: with a login on record the key is kept. */
@@ -882,8 +928,9 @@ static int key_rejected(tgl_client *c)
 {
     int dc = c->conn_dc;
     drop_connection(c, 0);
+    count_reject(c);
     if (c->logged_in)
-        return TGL_ERR_KEY_REJECTED;
+        return strike(c);
     remove_auth(c, dc);                 /* no account on this key: nothing to lose */
     c->key_id = 0;
     clear_code(c);
@@ -1102,9 +1149,13 @@ static int do_connect(tgl_client *c)
         c->connected = 1;
         c->conn_dc = dc;
         c->key_id = tgl_session_auth(c->sess)->key_id;
+        c->connecting = 1;
         rc = init_session(c);
-        if (rc == TGL_OK)
+        c->connecting = 0;
+        if (rc == TGL_OK) {
+            c->strikes = 0;                 /* an authenticated answer: the server knows the key */
             break;
+        }
         if (is_intr(c)) {
             drop_connection(c, 0);
             return TGL_ERR_INTERRUPTED;
@@ -1114,10 +1165,15 @@ static int do_connect(tgl_client *c)
                   (rc == TGL_ERR_RPC && is_session_dead(&c->last_rpc));
         if (key_bad) {
             int forged_404 = rc == TGL_ERR_TRANSPORT;
+            if (forged_404) {
+                c->connecting = 1;
+                count_reject(c);
+                c->connecting = 0;
+            }
             if (c->logged_in) {
                 if (forged_404) {               /* not authenticated: keep every key */
                     drop_connection(c, 0);
-                    return TGL_ERR_KEY_REJECTED;
+                    return strike(c);
                 }
                 local_logout(c);
                 return TGL_ERR_LOGGED_OUT;
@@ -1167,6 +1223,7 @@ tgl_client *tgl_client_new(const tgl_client_config *cfg, const char *schema_text
     pthread_mutex_init(&c->mu, NULL);
     limits_default(&c->limits);
     c->conn.fd = -1;
+    c->wake_fd = -1;
     c->cfg = *cfg;
     c->s_api_hash = dupstr(cfg->api_hash ? cfg->api_hash : "");
     c->s_model = dupstr(cfg->device_model ? cfg->device_model : "iPhone");
@@ -1333,6 +1390,7 @@ tgl_client *tgl_client_new_media(tgl_client *home, int dc)
     pthread_mutex_init(&c->mu, NULL);
     limits_default(&c->limits);
     c->conn.fd = -1;
+    c->wake_fd = -1;
     c->cfg = home->cfg;
     c->cfg.on_status = NULL; c->cfg.on_update = NULL; c->cfg.cb_ctx = NULL; c->cfg.on_socket = NULL;     /* no updates from a media DC */
     c->s_api_hash = dupstr(home->s_api_hash);
@@ -1427,9 +1485,36 @@ int tgl_client_call(tgl_client *c, const tgl_value *q, int timeout_ms, tgl_value
 
 const tgl_rpc_error *tgl_client_last_rpc_error(const tgl_client *c) { return c ? &c->last_rpc : NULL; }
 
+void tgl_client_set_wake_fd(tgl_client *c, int fd)
+{
+    if (c)
+        c->wake_fd = fd;
+}
+
+/* Sleeps until the server or the front end has something, at most ms. */
+static void wait_either(tgl_client *c, int ms, int *data, int *woken)
+{
+    struct pollfd p[2];
+    uint8_t junk[64];
+    *data = *woken = 0;
+    p[0].fd = c->conn.fd; p[0].events = POLLIN; p[0].revents = 0;
+    p[1].fd = c->wake_fd; p[1].events = POLLIN; p[1].revents = 0;
+    if (poll(p, 2, ms) <= 0)
+        return;                         /* time is up, or EINTR: the caller's clock decides */
+    *data = p[0].revents != 0;
+    if (p[1].revents & POLLIN) {
+        *woken = 1;
+        while (read(c->wake_fd, junk, sizeof junk) == (ssize_t)sizeof junk)
+            ;
+    } else if (p[1].revents) {
+        c->wake_fd = -1;                /* closed under our feet: never spin on it */
+    }
+}
+
 int tgl_client_poll(tgl_client *c, int timeout_ms)
 {
     int64_t end;
+    int settling = 0;
     if (!c)
         return TGL_ERR_ARG;
     if (is_intr(c))
@@ -1443,12 +1528,23 @@ int tgl_client_poll(tgl_client *c, int timeout_ms)
     end = timeout_ms < 0 ? INT64_MAX : mono_ms() + timeout_ms;
     for (;;) {
         int64_t now = mono_ms(), left = end - now, until_ping = c->ping_due - now;
-        int slice, rc;
+        int slice, rc = TGL_OK, woken = 0;
         if (left < 0) left = 0;
         if (until_ping < 0) until_ping = 0;
         if (left > until_ping) left = until_ping;
         slice = left > 0x7fffffff ? 0x7fffffff : (int)left;
-        rc = tgl_session_poll(c->sess, slice);
+        if (c->wake_fd < 0) {
+            rc = tgl_session_poll(c->sess, slice);
+        } else {
+            int data;
+            wait_either(c, slice, &data, &woken);
+            if (data) {
+                rc = tgl_session_poll(c->sess, 0);              /* one packet, whole */
+                if (!settling && end > mono_ms() + SETTLE_MS)
+                    end = mono_ms() + SETTLE_MS;
+                settling = 1;
+            }
+        }
         if (rc != TGL_OK)
             return io_fail(c, rc);
         now = mono_ms();
@@ -1460,7 +1556,7 @@ int tgl_client_poll(tgl_client *c, int timeout_ms)
                 return io_fail(c, rc);
             c->ping_due = mono_ms() + ping_every(c);
         }
-        if (mono_ms() >= end)
+        if (woken || mono_ms() >= end)
             break;
     }
     return TGL_OK;
@@ -1523,6 +1619,7 @@ int tgl_client_reset(tgl_client *c)
     c->state_uid = 0;
     c->home_dc = 2;
     c->key_id = 0;
+    c->strikes = 0;
     memset(c->dc_host, 0, sizeof c->dc_host);
     memset(c->dc_port, 0, sizeof c->dc_port);
     memset(&c->info, 0, sizeof c->info);

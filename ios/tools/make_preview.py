@@ -5,8 +5,9 @@
 
 It is NOT a screenshot: layout rules are copied from TGLDialogsViewController.m / TGLChatViews.m by hand, the font is
 Liberation Sans instead of Helvetica, names and messages are invented, and only features that exist in the app are shown.
-Usage: make_preview.py [OUTPUT_PNG]      Needs: Python 3, Pillow."""
+Usage: make_preview.py [OUTPUT_PNG] | --wallpapers OUTPUT_PNG      Needs: Python 3, Pillow."""
 import os
+import re
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
@@ -254,14 +255,14 @@ def bubble(canvas, y, out, sender, body, time, status=None, link=None, failed=Fa
     return y + bh + 2 * k['gap'] * S
 
 
-def pill(canvas, y, s):
+def pill(canvas, y, s, alpha=107):
     f = font(12, True)
     w = int(tw(s, f) + 20 * S)
     h = 15 * S + 8 * S
     layer = Image.new('RGBA', canvas.size, (0, 0, 0, 0))
     ld = ImageDraw.Draw(layer)
     x = (W - w) // 2
-    ld.rounded_rectangle([x, y + 6 * S, x + w, y + 6 * S + h], radius=12 * S, fill=(38, 38, 38, 107))
+    ld.rounded_rectangle([x, y + 6 * S, x + w, y + 6 * S + h], radius=12 * S, fill=(38, 38, 38, alpha))
     canvas.alpha_composite(layer)
     d = ImageDraw.Draw(canvas)
     d.text((x + 10 * S, y + 6 * S + 4 * S + 1), s, font=f, fill=(0, 0, 0, 90))
@@ -296,6 +297,43 @@ def conversation_screen():
     d.text((W - 8 * S - 62 * S + (62 * S - tw('Send', f)) / 2, H - bar_h + 12 * S), 'Send', font=f, fill=(240, 244, 250))
     status_and_nav(c, 'Weekend trip', '4 members', back='Chats', right_avatar=avatar('WT', 1, 30))
     return c
+
+
+# ---------------------------------------------------------------- chat backgrounds
+def wallpapers():
+    """(id, kind, top, bottom, tile) of every built-in background, read from the table the app itself uses."""
+    src = open(os.path.join(HERE, '..', '..', 'core', 'tgl_wallpaper.c')).read()
+    rows = re.findall(r'\{ "(\w+)",\s*TGL_WALL_(\w+),\s*0x(\w{6}), 0x(\w{6}), (?:"(\w+)"|NULL) \}', src)
+    return [(i, k, tuple(bytes.fromhex(a)), tuple(bytes.fromhex(b)), t) for i, k, a, b, t in rows]
+
+
+def wallpaper_sheet(out):
+    """Contact sheet: each built-in background, 320x250 pt, with a date, two bubbles and a service line."""
+    cw, ch, cols = W, 250 * S, 4
+    items = wallpapers()
+    lines = (len(items) + cols - 1) // cols
+    sheet = Image.new('RGB', (cols * (cw + 20) + 20, lines * (ch + 56) + 20), (255, 255, 255))
+    for n, (wid, kind, top, bottom, tile) in enumerate(items):
+        c = Image.new('RGBA', (cw, ch), top + (255,))
+        if kind == 'GRADIENT':
+            d = ImageDraw.Draw(c)
+            for yy in range(ch):
+                t = yy / (ch - 1)
+                d.line([(0, yy), (cw, yy)], fill=tuple(int(top[i] * (1 - t) + bottom[i] * t) for i in range(3)) + (255,))
+        elif tile:
+            t = img(tile)
+            for yy in range(0, ch, t.height):
+                for xx in range(0, cw, t.width):
+                    c.paste(t, (xx, yy))
+        alpha = 107 if wid == 'default' else 158          # tgl_wallpaper_pill_alpha
+        y = pill(c, 4 * S, 'Today', alpha)
+        y = bubble(c, y, False, None, 'How does this look?', '10:31')
+        y = bubble(c, y, True, None, 'I like it!', '10:32', status='read')
+        pill(c, y, 'Luca added Paolo', alpha)
+        x, yy = 20 + (n % cols) * (cw + 20), 20 + (n // cols) * (ch + 56)
+        ImageDraw.Draw(sheet).text((x, yy), wid, font=font(14, True), fill=(0, 0, 0))
+        sheet.paste(c.convert('RGB'), (x, yy + 36))
+    sheet.save(out, optimize=True)
 
 
 # ---------------------------------------------------------------- contacts
@@ -334,6 +372,9 @@ def contacts_screen():
 
 
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == '--wallpapers':       # make_preview.py --wallpapers OUT.png
+        wallpaper_sheet(sys.argv[2])
+        return
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, '..', '..', 'docs', 'preview_chats.png')
     a, b, k = dialogs_screen(), conversation_screen(), contacts_screen()
     sheet = Image.new('RGBA', (W * 3 + 80, H + 40), (232, 234, 238, 255))

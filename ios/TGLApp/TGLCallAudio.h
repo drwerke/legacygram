@@ -26,6 +26,7 @@ extern NSString *const TGLCallAudioDidChangeNotification;
 /* Starts (or keeps) the unit for this engine (a tgl_callaudio *, not retained: -stopAndWait must run before it is freed). Any thread. */
 - (void)startWithEngine:(void *)engine rate:(int)rate;
 - (void)stop;                                        /* asynchronous */
+- (void)setRingback:(BOOL)on;                        /* the ringing tone in the caller's ear, while the other phone rings. Any thread, cheap to repeat */
 - (void)stopAndWait;                                 /* returns when the unit is gone; never from the audio queue */
 - (void)resume;                                      /* after an interruption that allowed it */
 @property (nonatomic, assign) BOOL speakerOn;        /* YES: loudspeaker, NO: earpiece (headphones and Bluetooth win by themselves) */

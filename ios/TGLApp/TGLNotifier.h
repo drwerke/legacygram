@@ -20,6 +20,7 @@
 @property (nonatomic) int64_t peerID;
 @property (nonatomic) NSInteger messageID, count, kind;          /* kind: tgl_msg_kind */
 @property (nonatomic) BOOL summary, silent, group;
+@property (nonatomic) BOOL secret, expired;                  /* disappearing media: the words only */
 @property (nonatomic, copy) NSString *sender, *title, *text;
 @end
 

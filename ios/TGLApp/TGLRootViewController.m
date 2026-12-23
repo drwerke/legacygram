@@ -21,6 +21,7 @@
 #import "TGLTheme.h"
 #import "TGLServerViewController.h"
 #import "TGLConversationViewController.h"
+#import "TGLSplitViewController.h"
 
 enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
 
@@ -29,6 +30,8 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
     TGLLaunchViewController *_launch;
     UINavigationController *_loginNav;
     UITabBarController *_tabs;
+    TGLSplitViewController *_split;       /* iPad only: holds _tabs */
+    UIViewController *_main;              /* the logged-in screen: _split on iPad, else _tabs */
     UINavigationController *_chatsNav, *_callsNav;
     TGLWelcomeViewController *_welcome;
     TGLPhoneViewController *_phone;
@@ -173,6 +176,7 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
     };
     vc.cancelHandler = ^{ [weakSelf dismissKeysModal]; };
     _keysModal = [[UINavigationController alloc] initWithRootViewController:vc];
+    if (TGLIsPad()) _keysModal.modalPresentationStyle = UIModalPresentationFormSheet;
     while (top.presentedViewController) top = top.presentedViewController;
     [top presentViewController:_keysModal animated:YES completion:nil];
 }
@@ -215,7 +219,9 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
     _deleteSheet = nil;
     _keyPromptVisible = NO;
     _keysModal = nil;
+    [_split closeChat];
     [self dismissViewControllerAnimated:NO completion:nil];       /* a photo viewer or other modal screen */
+    _split = nil; _main = nil;
     _loginNav = nil; _tabs = nil; _chatsNav = nil; _welcome = nil; _phone = nil;
     [self showChild:_launch];
     [self startConnect];
@@ -229,14 +235,20 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
     TGLLoginInfo *info = [[TGLClient sharedClient] loginInfo];
     if (!info) return;
     if (info.state == TGLLoginStateReady) {
-        if (_current != _tabs) {
+        if (!_main || _current != _main) {
             _loginNav = nil; _welcome = nil; _phone = nil;
-            [self showChild:[self makeTabs]];
+            [self showChild:[self makeMain]];
         }
         return;
     }
     if (_current != _loginNav) {
         _includeWelcome = (info.state == TGLLoginStatePhone);
+        if (_split) {                                 /* logout: no chat or sheet of the old account stays */
+            [_split closeChat];
+            if (self.presentedViewController && !_keysModal) [self dismissViewControllerAnimated:NO completion:nil];
+        }
+        _split = nil;
+        _main = nil;
         _tabs = nil;
         _chatsNav = nil;
         _welcome = nil;
@@ -302,6 +314,15 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
     [_loginNav setViewControllers:stack animated:YES];
 }
 
+/* iPad: the same tabs, in the left column of the split. */
+- (UIViewController *)makeMain
+{
+    UITabBarController *tabs = [self makeTabs];
+    _split = TGLIsPad() ? [[TGLSplitViewController alloc] initWithMaster:tabs] : nil;
+    _main = _split ? (UIViewController *)_split : tabs;
+    return _main;
+}
+
 - (UITabBarController *)makeTabs
 {
     UINavigationController *contacts, *chats, *calls, *settings;
@@ -346,7 +367,7 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
     _chatsNav.tabBarItem.badgeValue = n > 0 ? [NSString stringWithFormat:@"%ld", (long)n] : nil;
 }
 
-- (BOOL)isMainScreenShown { return _tabs && _current == _tabs; }
+- (BOOL)isMainScreenShown { return _main && _current == _main; }
 
 - (BOOL)canShowBanner
 {
@@ -363,6 +384,7 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
         [_chatsNav popToRootViewControllerAnimated:NO];
         return;
     }
+    if (_split) { [_split showPeer:peer]; return; }
     if ([peer isEqual:[chats openPeer]] && [_chatsNav.topViewController isKindOfClass:[TGLConversationViewController class]]) return;
     [_chatsNav popToRootViewControllerAnimated:NO];
     [_chatsNav pushViewController:[[TGLConversationViewController alloc] initWithPeer:peer] animated:NO];
@@ -432,7 +454,9 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
                           destructiveButtonTitle:NSLocalizedString(@"keyrejected.confirm.delete", nil) otherButtonTitles:nil];
     sheet.tag = kSheetDeleteSession;
     _deleteSheet = sheet;
-    [sheet showInView:self.view];
+    if (TGLIsPad()) [sheet showFromRect:CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1)
+                                inView:self.view animated:YES];
+    else [sheet showInView:self.view];
 }
 
 - (void)actionSheet:(UIActionSheet *)sheet clickedButtonAtIndex:(NSInteger)index

@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,7 +20,11 @@
 #define RX_BUF 2048
 
 struct tgl_callnet {
+    /* for the life of the object. The SSRC is here because the caller sets it before start, again for every call. */
     tgl_callnet_cb cb; tgl_callnet_opts opts;
+    uint32_t ssrc; int have_ssrc;
+    /* EVERYTHING below belongs to one call and is cleared as a whole by net_start: the object is reused for the next call, and a flag
+     * left over (got_setup) once made every call after the first ignore the peer's ICE password and never connect. */
     tgl_callmgr *mgr;
     int started, outgoing, p2p;
     int fd[2]; tgl_addr host[2];
@@ -27,10 +32,18 @@ struct tgl_callnet {
     int sent_setup, got_setup, bad;
     char pend[MAX_PEND][TGL_SIG_CAND_LEN]; int npend;
     char outq[MAX_OUTQ][TGL_SIG_CAND_LEN]; int noutq;
-    uint32_t ssrc; uint16_t seq; int have_ssrc;
+    uint16_t seq;
     int state, ever_connected;
     tgl_callnet_stats st;
 };
+
+/* Only with nothing open (after close_all, or on a new object): descriptors and pointers are forgotten, not released. */
+static void clear_call(tgl_callnet *c)
+{
+    memset((char *)c + offsetof(tgl_callnet, mgr), 0, sizeof *c - offsetof(tgl_callnet, mgr));
+    c->fd[0] = c->fd[1] = -1;
+    c->state = TGL_NET_CONNECTING;
+}
 
 /* ----------------------------------------------------------------- RTP */
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
@@ -168,6 +181,7 @@ static void ice_send_cb(void *ctx, int sock, const tgl_addr *to, const uint8_t *
     struct sockaddr_storage ss;
     socklen_t len;
     if (sock < 0 || sock > 1 || c->fd[sock] < 0 || (to->fam != TGL_ADDR_V4 && to->fam != TGL_ADDR_V6)) return;
+    if (c->opts.test_lose && c->opts.test_lose(c->opts.test_ctx, to->port)) return;
     to_sockaddr(to, &ss, &len);
     (void)sendto(c->fd[sock], p, n, 0, (struct sockaddr *)&ss, len);       /* UDP: a lost datagram is the protocol's business */
 }
@@ -189,7 +203,7 @@ static void ice_data_cb(void *ctx, const uint8_t *p, size_t n)
         if (c->dtls && c->got_setup) (void)tgl_dtls_input(c->dtls, p, n);
         break;
     case TGL_DEMUX_RTP:
-        if (!c->srtp_ready || n > sizeof buf) { c->st.drop_other++; break; }
+        if (!c->srtp_ready || n > sizeof buf) { c->st.drop_early++; break; }
         memcpy(buf, p, n);
         {
             int urc = tgl_srtp_unprotect(&c->rx, buf, n, &out);
@@ -201,7 +215,7 @@ static void ice_data_cb(void *ctx, const uint8_t *p, size_t n)
         }
         break;
     case TGL_DEMUX_RTCP:
-        if (!c->srtp_ready || n > sizeof buf) { c->st.drop_other++; break; }
+        if (!c->srtp_ready || n > sizeof buf) { c->st.drop_early++; break; }
         memcpy(buf, p, n);
         if (tgl_srtp_unprotect_rtcp(&c->rx, buf, n, &out) == TGL_OK) { c->st.rtcp_in++; if (c->cb.on_rtcp) c->cb.on_rtcp(c->cb.ctx, buf, out); }
         else c->st.drop_auth++;
@@ -331,6 +345,8 @@ static int net_start(void *ctx, tgl_callmgr *m, const tgl_callmedia_params *p, i
     tgl_ice_ops ops;
     if (c->started) return TGL_ERR_ARG;
     if (has_alt_transport(p->custom_parameters)) return TGL_ERR_PROTO;
+    close_all(c);
+    clear_call(c);
     c->started = 1; c->mgr = m; c->outgoing = p->outgoing; c->p2p = p->p2p_allowed;
     c->fd[0] = udp_open(4, c->opts.bind_ip, &c->host[0]);
     if (c->fd[0] < 0) memset(&c->host[0], 0, sizeof c->host[0]);
@@ -432,7 +448,7 @@ int tgl_callnet_pump(tgl_callnet *c, int64_t now)
         int prof;
         uint8_t lk[16], ls[14], rk[16], rs[14];
         if (tgl_dtls_srtp_keys(c->dtls, &prof, lk, ls, rk, rs) == TGL_OK && tgl_srtp_init(&c->tx, prof, lk, ls) == TGL_OK && tgl_srtp_init(&c->rx, prof, rk, rs) == TGL_OK)
-            c->srtp_ready = 1;
+            c->srtp_ready = 1, c->st.ready = 1;
         else c->bad = 1;
         tgl_wipe(lk, 16); tgl_wipe(ls, 14); tgl_wipe(rk, 16); tgl_wipe(rs, 14);
     }
@@ -475,7 +491,7 @@ tgl_callnet *tgl_callnet_new(const tgl_callnet_cb *cb, const tgl_callnet_opts *o
     if (!c) return NULL;
     if (cb) c->cb = *cb;
     if (opts) c->opts = *opts;
-    c->fd[0] = c->fd[1] = -1;
+    clear_call(c);
     return c;
 }
 
@@ -496,21 +512,36 @@ void tgl_callnet_media(tgl_callnet *c, tgl_callmedia *out)
 
 void tgl_callnet_set_ssrc(tgl_callnet *c, uint32_t ssrc) { c->ssrc = ssrc; c->have_ssrc = 1; }
 
-int tgl_callnet_send_rtp(tgl_callnet *c, const uint8_t *payload, size_t len, uint8_t pt, uint32_t ts, int marker, const uint8_t *ext, size_t ext_len, int64_t now)
+static int send_packet(tgl_callnet *c, uint32_t ssrc, uint16_t seq, const uint8_t *payload, size_t len, uint8_t pt, uint32_t ts, int marker,
+                       const uint8_t *ext, size_t ext_len, int64_t now)
 {
     uint8_t buf[1500 + 16];
     tgl_rtp_packet p;
     size_t n = 0, outn = 0;
-    if (!c || !c->srtp_ready || !c->have_ssrc || !c->ice) return TGL_ERR_NET;
     memset(&p, 0, sizeof p);
-    p.pt = pt; p.marker = marker; p.seq = c->seq; p.ts = ts; p.ssrc = c->ssrc; p.payload = payload; p.payload_n = len;
+    p.pt = pt; p.marker = marker; p.seq = seq; p.ts = ts; p.ssrc = ssrc; p.payload = payload; p.payload_n = len;
     if (ext && ext_len) { p.ext = ext; p.ext_n = ext_len; p.ext_profile = 0xBEDE; }
     if (tgl_rtp_build(&p, buf, 1500, &n) != TGL_OK) return TGL_ERR_ARG;
     if (tgl_srtp_protect(&c->tx, buf, n, sizeof buf, &outn) != TGL_OK) return TGL_ERR_CRYPTO;
-    c->seq++;
     if (tgl_ice_send(c->ice, buf, outn, now) != TGL_OK) return TGL_ERR_NET;
     c->st.rtp_out++;
     return TGL_OK;
+}
+
+int tgl_callnet_send_rtp(tgl_callnet *c, const uint8_t *payload, size_t len, uint8_t pt, uint32_t ts, int marker, const uint8_t *ext, size_t ext_len, int64_t now)
+{
+    int rc;
+    if (!c || !c->srtp_ready || !c->have_ssrc || !c->ice) return TGL_ERR_NET;
+    rc = send_packet(c, c->ssrc, c->seq, payload, len, pt, ts, marker, ext, ext_len, now);
+    if (rc == TGL_OK || rc == TGL_ERR_NET) c->seq++;       /* a number that was protected is never used again */
+    return rc;
+}
+
+int tgl_callnet_send_rtp_as(tgl_callnet *c, uint32_t ssrc, uint16_t seq, const uint8_t *payload, size_t len, uint8_t pt, uint32_t ts, int marker,
+                            const uint8_t *ext, size_t ext_len, int64_t now)
+{
+    if (!c || !c->srtp_ready || !c->ice) return TGL_ERR_NET;
+    return send_packet(c, ssrc, seq, payload, len, pt, ts, marker, ext, ext_len, now);
 }
 
 int tgl_callnet_send_rtcp(tgl_callnet *c, const uint8_t *rtcp, size_t len, int64_t now)
@@ -533,6 +564,7 @@ int tgl_callnet_fds(const tgl_callnet *c, int *fds, int max)
 }
 
 void tgl_callnet_stats_get(const tgl_callnet *c, tgl_callnet_stats *out) { *out = c->st; }
+void tgl_callnet_media_hint(tgl_callnet *c, const tgl_ice_media *m) { if (c && c->ice) tgl_ice_media_hint(c->ice, m); }
 void tgl_callnet_ice_stats(const tgl_callnet *c, tgl_ice_stats *out) { tgl_ice_stats_get(c ? c->ice : NULL, out); }
 
 int tgl_callnet_selected(const tgl_callnet *c, int *lt, int *rt, int *refl)

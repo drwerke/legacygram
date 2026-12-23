@@ -18,6 +18,21 @@
 		<string>fr</string>
 		<string>es</string>
 	</array>
+	<!-- "Open in Legacygram" for any file: it is sent to a chat the user picks. Alternate: never the default app for a type. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>File</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleName</key>
 	<string>Legacygram</string>
 	<key>CFBundleDisplayName</key>
@@ -57,7 +72,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.0</string>
+	<string>0.3.0</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleSupportedPlatforms</key>
@@ -65,7 +80,7 @@
 		<string>iPhoneOS</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>0.2.0</string>
+	<string>0.3.0</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
@@ -93,7 +108,7 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Legacygram reads a picture from your library only when you choose one to send, and saves a photo to it only when you choose Save to Photos.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Legacygram uses the camera only when you choose Take Photo to send a picture. The photo is not saved to your library.</string>
+	<string>Legacygram uses the camera only when you choose Take Photo to send a picture, or turn video on in a call. Nothing is saved to your library.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Legacygram uses the microphone only while you hold the microphone button to record a voice message, or during a call.</string>
 	<key>NSContactsUsageDescription</key>

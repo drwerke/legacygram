@@ -29,13 +29,15 @@ between the device and Telegram. Telegram's official clients are used as protoco
 | TL | `tgl_tl.c`, `tgl_schema.c`, `schema/api.tl` | Read/write buffers with sticky errors; a **dynamic schema**: `api.tl` (layer 237, reduced) is parsed at run time and values are encoded/decoded from it, so a new layer needs no generated code. Hostile-input limits: depth 64, node budget, gzip expansion caps. |
 | Client | `tgl_client.c` | DC selection and migration (`*_MIGRATE_X`), login (code, 2FA, sign-up), named secret storage through a callback (`tgl_storage`), media connections, `help.getConfig` limits. |
 | Chats | `tgl_chats.c` | In-memory store: dialogs, archive (folder 1), history, sending, pending/failed messages, updates and gap recovery, contacts, edit/delete/forward, profiles, notification decisions, snapshot export/import. |
-| Media | `tgl_media.c`, `tgl_jpeg.c`, `tgl_webp.c`, `tgl_mp4.c` | Bounded download queue (photos, profile pictures, voice, video, stickers; other DCs through `auth.importAuthorization`), JPEG metadata stripper for outgoing photos, WebP sticker decoder wrapper with limits (animation refused), MP4 box reader that decides whether this device class can play a video (no decoding). |
+| Chat extras | `tgl_chats_more.inc`, `tgl_chats_search.inc`, `tgl_typing.c` | Included into the store: typing, drafts, pinned chats and messages, unread mark, search in messages and the window of history around one of them. The app reads them through `TGLMore`. |
+| Media | `tgl_media.c`, `tgl_jpeg.c`, `tgl_webp.c`, `tgl_mp4.c`, `tgl_heif.c`, `tgl_heic.c`, `tgl_filename.c`, `tgl_swdec.c`, `tgl_gif.c` | Bounded download queue (photos, profile pictures, voice, video, stickers, and any file straight to disk; HEIC container reader and tile-by-tile HEVC decode; received file names; other DCs through `auth.importAuthorization`), JPEG metadata stripper for outgoing photos, WebP sticker decoder wrapper with limits (animation refused), MP4 box reader that decides whether this device class can play a video (no decoding). |
 | Voice | `tgl_voice.c` | OGG/Opus muxer and hardened demuxer, streaming encoder, decoder with seek, Telegram waveform packing (libopus, fixed point). |
 | Emoji | `tgl_emoji.c`, `tgl_emoji_data.c` | UTS #51 cluster segmentation; says which clusters iOS 6 cannot draw so the app can use Twemoji pictures. See [EMOJI.md](EMOJI.md). |
 | Calls (signalling, network and audio; experimental) | `tgl_call.c`, `tgl_callsig.c`, `tgl_callmgr.c`, `tgl_call_emoji.c` | `phone.*` state machine, DH for the call key, encrypted signalling packets (tgcalls 7.0.0), the call manager (one call, busy, timeouts, media plug point), key-verification emoji. Network layer: `tgl_stun.c`, `tgl_ice.c` (ICE, TURN, reflector framing), `tgl_dtls.c` (DTLS 1.2, OpenSSL memory BIOs, needs libssl.a), `tgl_srtp.c`, `tgl_callnet.c` (UDP sockets, demux, RTP interface). Audio: `tgl_callaudio.c` (negotiation, Opus, RTP, owns the callnet), `tgl_jitter.c`, `tgl_resample.c`, `tgl_rtcp.c`, `tgl_ring.h` (lock-free ring); the app side is `TGLCallAudio.m` (voice-processing unit, session) and `TGLCalls.m`. See [CALLS.md](CALLS.md). |
 | Address book | `tgl_book.c` | Opt-in contact sync in bounded batches; sealed local state. |
 | Cache | `tgl_cache.c` | AES-256-GCM sealed files (`LGC1`: nonce, ciphertext, tag; magic and context authenticated). |
 | Wake budget | `tgl_wakebudget.c` | Pure decision logic for background wakeups (below). |
+| Chat background | `tgl_wallpaper.c` | Table of built-in backgrounds, fallback, pill opacity, aspect-fill and picture size arithmetic (the app side is `TGLWallpaper.m`: one stored JPEG, one decoded copy, never redrawn while scrolling). |
 | Plurals | `tgl_plural.c` | CLDR plural categories for about 40 languages (iOS 6 has no stringsdict). |
 
 Every core header starts with a comment stating purpose, ownership and thread rules. The core never logs keys, codes or message
@@ -48,7 +50,7 @@ content, never touches the disk by itself (the app passes a storage callback), a
 - Commands from the UI are queued; each has a completion block called on the main thread **exactly once** (with an error if the
   connection drops or the command is cancelled). *Local* commands (open/close a chat, begin a send, delete a pending message)
   never wait for the network and also run in the background. Network commands without a connection fail at once.
-- Between commands the thread runs `tgl_client_poll` in slices, then in this order: one step of a pending send, chat sync if
+- Between commands the thread runs `tgl_client_poll` (a long slice that a pipe or incoming messages end early), then in this order: one step of a pending send, chat sync if
   needed, one media step, one address-book step. Anything big (uploads, downloads, book sync) advances **one step per loop turn**
   so that messages and updates are never starved.
 - The UI never sees mutable core data: after each turn the thread compares revision counters and publishes **immutable
@@ -56,7 +58,8 @@ content, never touches the disk by itself (the app passes a storage callback), a
   Each chat open has a generation number; late snapshots and completions of a closed chat are dropped.
 - Foreground / background and "I want a connection" are plain state variables read on every turn, so a start request during a
   stop cannot be lost. Network errors reconnect with backoff 1, 2, 4 ... 30 s, never in the background.
-- A transport-level `-404` is not authenticated, so the app never deletes a key because of it; it asks the user.
+- A transport-level `-404` is not authenticated, so the app never deletes a key because of it. A lone one is usually a passing server
+  fault: it is retried on a new connection with the usual backoff (`reject_strikes`), and the user is asked only when it lasts.
 - `TGLImages` (main thread API) does ImageIO and file work on **one serial queue** (decrypt, decode, resize, write).
 
 ## Snapshots (the chat cache)
@@ -64,7 +67,7 @@ content, never touches the disk by itself (the app passes a storage callback), a
 `tgl_chats_export` / `tgl_chats_import` serialise the whole store: magic `LGS1`, then a version, bound to the user id and the
 environment (test or production). The import is strict (hostile until proven otherwise; any malformed byte leaves the store
 empty) and is fuzzed in `tests/test_chats.c`. The app seals the result with `tgl_cache` and writes it to
-`Library/Caches/org.legacygram/chats.lgc` (`test-chats.lgc` on the test servers). Current version: **8**. Versions 1 to 8 are all
+`Library/Caches/org.legacygram/chats.lgc` (`test-chats.lgc` on the test servers). It is rewritten at most once a minute while the account is busy (15 s when unsent messages are involved), and on going to background. Current version: **8**. Versions 1 to 8 are all
 read.
 
 | Version | Adds |
@@ -77,11 +80,19 @@ read.
 | 6 | video and round-video fields |
 | 7 | sticker document (kind, set, thumbnails) |
 | 8 | archive: a flag per dialog, archive loaded, row present, unread counters |
+| 14 | formatting of messages and unsent messages, reactions |
 
 Older files import with the missing parts empty and fetched again after the first sync. The key (32 bytes from the system
 random source) lives in the Keychain as blob `cache.key`; losing it or failing to open the file just means "no cache".
 Saves happen 5 s after the last change (at most 15 s after the first), never more often than every 15 s, and always when the app is
 suspended. Logout, reset and "logged out by the server" delete the files and the key.
+
+## Storage rules (Settings > Storage)
+`TGLStorage` with `core/tgl_diskuse.c`. The media cache has a size chosen by the user (20, 40 default, 100, 250, 500 MB), trimmed
+to 80 % of it, least recently used first; with less than 200 MB free on the device it does not grow. "Clear cache" removes the
+media folder of the server in use, the pictures in memory and the temporary files listed as removable and held by no player or
+opener. It never touches keys, chats, drafts, files being sent, call files, wallpapers or the other server's folder. A new kind
+of temporary file must be added to `tgl_du_temp_kind`, or it is neither counted nor removed.
 
 ## iOS app structure (`ios/TGLApp/`)
 
@@ -91,10 +102,11 @@ suspended. Logout, reset and "logged out by the server" delete the files and the
 - **Chats:** `TGLDialogsViewController` (one custom-drawn view per row, 73 pt, cheap on 400 MHz CPUs; archive row revealed by
   pulling down), `TGLConversationViewController` (bubbles in `TGLChatViews`, CoreText layout in `TGLTextLayout`, row heights computed
   once per width, scroll anchoring, selection mode), `TGLForwardPickerViewController`, `TGLProfileViewController`.
-- **Media:** `TGLImages` (memory `NSCache`, then the sealed disk cache `Library/Caches/org.legacygram/img/`, LRU about 40 MB, then the
+- **Media:** `TGLImages` (memory `NSCache`, then the sealed disk cache `Library/Caches/org.legacygram/img/`, LRU, size chosen by the user, then the
   network; requests are merged and cancellable), `TGLPhotoViewerController`, `TGLPhotoPrep` + `TGLPhotoPreviewViewController` (send),
   `TGLVoiceRecorder` / `TGLVoicePlayer` / `TGLAudio` (Audio Queue Services, AVAudioSession), `TGLVideoPlayer` /
-  `TGLVideoViewController` (AVPlayer; the MP4 policy of `tgl_mp4` decides before playing), sticker bubbles (static WebP only).
+  `TGLVideoViewController` (AVPlayer; the MP4 policy of `tgl_mp4` decides before playing; what the hardware refuses goes to `TGLSoftVideo`: `tgl_swdec` over libavcodec's H.264 decoder on a low priority thread, OpenGL ES 2, AAC through an Audio Queue that leads the clock; both shown by `TGLVideoSurface`), sticker bubbles (static WebP only), `TGLGifPlayer` / `TGLGifView` (GIFs: one at a time, silent MP4 through AVPlayer or image/gif frame by
+  frame with ImageIO; bounds and timing in `tgl_gif`).
 - **Emoji:** `TGLEmojiText` draws what iOS 6 cannot, from Twemoji atlases (`ios/Resources/emoji`), through CoreText run delegates.
 - **Storage:** `TGLKeychain` implements `tgl_storage` (service `org.legacygram.app`, accessible after first unlock, this device only),
   `TGLCache`, `TGLBook` (+ consent screen).
@@ -103,6 +115,21 @@ suspended. Logout, reset and "logged out by the server" delete the files and the
   [TRANSLATING.md](TRANSLATING.md). No user-visible literal is hard-coded in Objective-C; the core returns codes only.
 - **Privacy details:** the only things written to disk are the sealed cache files and the app's preferences; when the app leaves
   the foreground an opaque view covers the window so the app-switcher snapshot shows no text; nothing is logged.
+
+## Formatting and reactions
+`tgl_fmt` keeps the entities of a text as one validated flat blob (UTF-16 offsets, never outside the text or inside a surrogate
+pair). Markers typed in the composer become entities when sending; an edit moves the old entities along with the text
+(`tgl_fmt_adjust`); copying a message remembers its formatting in memory (the pasteboard stays plain text). `TGLTextLayout` draws
+them and answers taps: only http, https, mailto and tel are opened, and an address that differs from what is shown is confirmed.
+`tgl_react` and `tgl_chats_react` hold the reactions: a choice is shown at once and undone if the server refuses it; counts of
+groups and channels are also asked for while the chat is open.
+
+## Shared media of a chat
+The profile's photos, videos, files, voice messages, music and links come from `messages.search` with a media filter and
+`messages.getSearchCounters`. They sit in the chat store but apart from the open history: one peer at a time, a bounded list per
+category, in memory only, not in the snapshot, freed when the profile closes. A message there is addressed by an index from
+`TGL_SHARED_BASE` up, so the media getters and the file-reference refresh work on it unchanged. Self-destructing media is not
+listed. Short updates carry no media object, so such a new message appears at the next load.
 
 ## Background connection and the wake budget
 

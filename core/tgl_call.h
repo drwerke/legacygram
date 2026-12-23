@@ -42,6 +42,9 @@ enum {                         /* *act bit mask returned by handle/tick */
 };
 
 /* Timeouts from phone.getCallConfig (DataJSON). Default values are ASSUMPTIONS taken from official clients. */
+/* A 7.0.0 peer never repeats a signalling message, so the queue is deep: a burst of candidates must not push its offer out. */
+#define TGL_CALL_SIG_QUEUE 96
+
 typedef struct { int receive_timeout_ms, ring_timeout_ms, connect_timeout_ms, packet_timeout_ms; } tgl_call_config;
 void tgl_call_config_default(tgl_call_config *cfg);
 /* Reads call_receive_timeout_ms, call_ring_timeout_ms, call_connect_timeout_ms, call_packet_timeout_ms from the JSON
@@ -96,7 +99,8 @@ typedef struct {
     uint64_t key_fingerprint;
     int have_key;
     tgl_call_conn conn[TGL_CALL_MAX_CONN]; int nconn;
-    uint8_t *sig[16]; size_t sig_n[16]; int sig_head, sig_count;
+    uint8_t *sig[TGL_CALL_SIG_QUEUE]; size_t sig_n[TGL_CALL_SIG_QUEUE]; int sig_head, sig_count;
+    unsigned sig_dropped;                /* packets lost to a full queue: the peer never repeats them */
 } tgl_call;
 
 void tgl_call_init(tgl_call *c, const tgl_schema *s, const tgl_call_config *cfg, const tgl_call_dh *dh);

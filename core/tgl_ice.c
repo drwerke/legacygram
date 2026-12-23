@@ -10,11 +10,33 @@ enum { P_WAITING = 0, P_INPROGRESS, P_SUCCEEDED, P_FAILED };
 enum { TX_ALLOC = 1, TX_REFRESH };
 #define CHECK_PACE_MS 20
 #define CHECK_TRIES 6
-#define CONSENT_MS 1500
+#define PROBE_MS 500                /* selected pair: often enough to judge it within seconds, about 2 small datagrams a second */
+#define BACKUP_MS 2000              /* other pairs kept known to work; while the selected one is suspect they are probed every PROBE_MS */
+#define PROBE_LOST_MS 800           /* longer than the round trip through a far relay; a later answer still counts */
+#define PROBES 8                    /* history of one pair */
+#define BACKUP_DIRECT 2
+#define BACKUP_RELAY 2
+#define DEAD_PROBES 5               /* this many unanswered in a row is over 3 s of nothing: a burst of 2 s or less does not get there */
+#define DEAD_MS 3000
+#define HEAVY_MISSES 5              /* of the last PROBES: bad whatever the media says (30 % each way leaves about 4) */
+#define DEGRADED_MISSES 2           /* bad only if the media agrees */
+#define GOOD_MISSES 1               /* a target with at most this many is a good one */
+#define FRESH_MS 4500               /* a backup must have answered this recently (two BACKUP_MS and a margin) */
+#define QUALITY_HOLD_MS 3000        /* after a move, the new path gets this long; doubled from the third quality switch on */
+#define QUALITY_HOLD_MAX_MS 24000   /* when nothing helps, moves become rare instead of cycling */
+#define PENALTY_MS 15000            /* a pair left for being bad is not used for this long, doubling each time */
+#define PENALTY_MAX_MS 120000
+#define QUIET_LOOK_MS 300           /* the voice stops for this long: the other paths are asked at once whether they live */
+#define QUIET_MOVE_MS 800           /* and after this long the call moves to one that answered since, if the selected one did not */
+#define QUIET_PROBE_MS 300          /* a check this old without an answer counts here (PROBE_LOST_MS is for a path nobody doubts) */
+#define SHUN_MS 120000              /* controlled side: a pair that went mute gets no answers for this long, so the peer does not come back to it */
+#define FOLLOW_MS 300               /* controlled side: the peer's media has moved to another nominated pair for this long */
 #define STALE_MS 6000
 #define DISCONNECT_MS 5000          /* nothing at all (media or check answers) for this long: DISCONNECTED, shown as reconnecting */
 #define CONSENT_EXPIRY_MS 30000     /* RFC 7675: consent expires only after this long without any response */
 #define SETTLE_MS 150
+#define SWITCH_HOLD_MS 3000         /* a working pair is kept at least this long before a better one takes over */
+#define NOMINATION_MS 6000          /* the controlled side: a pair the peer named this recently is still one it may mean */
 #define FAILED_RETRY_MS 3000
 #define PERM_LIFE_MS 300000
 #define PERM_RENEW_MS 60000
@@ -31,9 +53,12 @@ typedef struct {
     uint8_t id, tag12[12], tag[4]; int ready; int64_t hello_at;     /* reflector */
 } relay;
 typedef struct { tgl_addr server; int sock; uint8_t tx[12]; int tries; int64_t next; int done; } stunq;
+typedef struct { uint8_t tx[12]; int64_t at; int state; } probe;     /* state: 0 none, 1 waiting, 2 answered, 3 lost */
 typedef struct {
+    probe pb[PROBES]; int pbn, run;                                     /* next slot; lost in a row */
+    int64_t probe_at, probe_ok, data_at, pen_until, shun_until; int penalties;
     int l, r, state, inflight, tries, kind, use_cand, triggered, rx_ok, nominated, was_nom_req;
-    uint8_t tx[12]; int64_t next_at, last_rx, ok_at, nom_at, failed_at, consent_at;
+    uint8_t tx[12]; int64_t next_at, last_rx, ok_at, nom_at, uc_at, failed_at;
 } pair;
 
 struct tgl_ice {
@@ -45,7 +70,9 @@ struct tgl_ice {
     relay rl[2 * TGL_ICE_MAX_RELAYS]; int nrl;
     stunq sq[TGL_ICE_MAX_STUN]; int nsq;
     pair pr[TGL_ICE_MAX_PAIRS]; int npr;
-    int selected; tgl_ice_state state;
+    int selected, naming; tgl_ice_state state;
+    int64_t switched_ms;
+    tgl_ice_media media;
     int64_t start_ms, lost_ms, next_check; int ever_connected; tgl_ice_stats st;
 };
 
@@ -268,22 +295,38 @@ static void start_check(tgl_ice *ice, pair *p, int kind, int64_t now)
     if (p->state == P_WAITING || p->state == P_FAILED) p->state = P_INPROGRESS;
 }
 
-static void send_check(tgl_ice *ice, pair *p, int64_t now)
+static void send_binding(tgl_ice *ice, const pair *p, const uint8_t *tx, int nominate, int64_t now)
 {
     uint8_t buf[TGL_STUN_MAX];
     char user[140];
     tgl_stun_w w;
     int n;
     snprintf(user, sizeof user, "%s:%s", ice->rufrag, ice->ufrag);
-    tgl_stun_w_init(&w, buf, sizeof buf, tgl_stun_type(TGL_STUN_BINDING, TGL_STUN_REQUEST), p->tx);
+    tgl_stun_w_init(&w, buf, sizeof buf, tgl_stun_type(TGL_STUN_BINDING, TGL_STUN_REQUEST), tx);
     tgl_stun_w_str(&w, TGL_STUN_A_USERNAME, user);
     tgl_stun_w_u32(&w, TGL_STUN_A_PRIORITY, (ice->loc[p->l].prio & 0x00FFFFFFu) | ((uint32_t)110 << 24));
     tgl_stun_w_u64(&w, ice->controlling ? TGL_STUN_A_CONTROLLING : TGL_STUN_A_CONTROLLED, ice->tiebreak);
-    if (ice->controlling && p->was_nom_req) tgl_stun_w_attr(&w, TGL_STUN_A_USE_CANDIDATE, NULL, 0);
+    if (ice->controlling && nominate) tgl_stun_w_attr(&w, TGL_STUN_A_USE_CANDIDATE, NULL, 0);
     n = tgl_stun_w_end(&w, (const uint8_t *)ice->rpwd, strlen(ice->rpwd), 1);
     if (n > 0) path_send(ice, p->l, &ice->rem[p->r].addr, buf, (size_t)n, now);
+}
+
+static void send_check(tgl_ice *ice, pair *p, int64_t now)
+{
+    send_binding(ice, p, p->tx, p->was_nom_req, now);
     p->tries++;
     p->next_at = p->kind == 1 && p->state == P_SUCCEEDED ? now + 500 : now + 200 * (1 << (p->tries > 5 ? 4 : p->tries - 1));   /* consent: steady 500 ms (RFC 7675) */
+}
+
+/* A check of a pair that already works, one datagram with its own transaction id: what is not answered was lost on the way. */
+static void send_probe(tgl_ice *ice, pair *p, int nominate, int64_t now)
+{
+    probe *pb = &p->pb[p->pbn];
+    if (!rnd(pb->tx, 12)) return;
+    p->pbn = (p->pbn + 1) % PROBES;
+    pb->at = now; pb->state = 1;
+    p->probe_at = now;
+    send_binding(ice, p, pb->tx, nominate, now);
 }
 
 static void reply_binding(tgl_ice *ice, int l, const tgl_addr *remote, const uint8_t *txid, int err, int64_t now)
@@ -310,7 +353,7 @@ static void set_role(tgl_ice *ice, int controlling)
     int i;
     ice->controlling = controlling;
     for (i = 0; i < ice->npr; i++) { ice->pr[i].use_cand = 0; ice->pr[i].nominated = 0; }
-    ice->selected = -1;
+    ice->selected = -1; ice->naming = -1;
 }
 
 static void handle_request(tgl_ice *ice, int l, const tgl_addr *remote, const uint8_t *p, size_t n, const tgl_stun_msg *m, int64_t now)
@@ -336,32 +379,42 @@ static void handle_request(tgl_ice *ice, int l, const tgl_addr *remote, const ui
     pi = make_pair(ice, l, ri, now);
     if (pi < 0) return;
     pp = &ice->pr[pi];
+    if (!ice->controlling && now < pp->shun_until && ice->selected >= 0 && ice->selected != pi && now - ice->pr[ice->selected].last_rx < 1500) return;
     pp->rx_ok = 1; pp->last_rx = now;
     reply_binding(ice, l, remote, m->txid, 0, now);
-    if (m->use_candidate && !ice->controlling && !pp->nominated) { pp->nominated = 1; pp->nom_at = now; }
+    if (m->use_candidate && !ice->controlling) {
+        pp->uc_at = now;
+        if (!pp->nominated) { pp->nominated = 1; pp->nom_at = now; }
+    }
     if (ice->have_remote && pp->state != P_SUCCEEDED) { pp->triggered = 1; if (pp->state == P_FAILED) pp->state = P_WAITING; }
 }
 
 static void handle_response(tgl_ice *ice, int l, const tgl_addr *remote, const uint8_t *p, size_t n, const tgl_stun_msg *m, int64_t now)
 {
-    int i;
+    int i, k;
     pair *pp = NULL;
+    probe *pb = NULL;
     for (i = 0; i < ice->npr; i++) if (ice->pr[i].inflight && memcmp(ice->pr[i].tx, m->txid, 12) == 0) { pp = &ice->pr[i]; break; }
+    for (i = 0; !pp && i < ice->npr; i++)
+        for (k = 0; k < PROBES; k++)
+            if ((ice->pr[i].pb[k].state == 1 || ice->pr[i].pb[k].state == 3) && memcmp(ice->pr[i].pb[k].tx, m->txid, 12) == 0) { pp = &ice->pr[i]; pb = &pp->pb[k]; break; }
     if (!pp || !ice->have_remote) return;
     if (pp->l != l || !tgl_addr_eq(&ice->rem[pp->r].addr, remote)) return;        /* the answer must come back the way the request went */
     if (tgl_stun_check_integrity(p, n, m, (const uint8_t *)ice->rpwd, strlen(ice->rpwd)) != TGL_OK) return;
     if (tgl_stun_class(m->type) == TGL_STUN_ERROR) {
         if (m->has_error && m->error_code == 487) { set_role(ice, !ice->controlling); pp->triggered = 1; pp->inflight = 0; pp->state = P_WAITING; return; }
+        if (pb) return;
         pp->inflight = 0;
         if (pp->state == P_INPROGRESS) { pp->state = P_FAILED; pp->failed_at = now; }
         return;
     }
-    pp->inflight = 0;
+    if (pb) { pb->state = 2; pp->run = 0; }
+    else pp->inflight = 0;
     pp->last_rx = now;
+    pp->probe_ok = now;
     ice->st.answers++;
     if (pp->state != P_SUCCEEDED) { pp->state = P_SUCCEEDED; pp->ok_at = now; }
-    if (pp->was_nom_req && ice->controlling) { pp->nominated = 1; pp->nom_at = now; }
-    (void)pp->kind;
+    if ((pb ? pp->use_cand : pp->was_nom_req) && ice->controlling && !pp->nominated) { pp->nominated = 1; pp->nom_at = now; }
 }
 
 static void stun_in(tgl_ice *ice, int l, const tgl_addr *remote, const uint8_t *p, size_t n, int64_t now)
@@ -382,10 +435,11 @@ static void remote_in(tgl_ice *ice, int l, const tgl_addr *remote, const uint8_t
     if (l < 0 || n == 0) return;
     if (tgl_stun_looks_like(p, n)) { stun_in(ice, l, remote, p, n, now); return; }
     for (ri = 0; ri < ice->nrem; ri++) if (tgl_addr_eq(&ice->rem[ri].addr, remote)) break;
-    if (ri == ice->nrem) return;
+    if (ri == ice->nrem) { ice->st.data_unknown++; return; }
     pi = find_pair(ice, l, ri);
-    if (pi < 0 || (ice->pr[pi].state != P_SUCCEEDED && !ice->pr[pi].rx_ok)) return;   /* nobody proved this path yet: not forwarded */
+    if (pi < 0 || (ice->pr[pi].state != P_SUCCEEDED && !ice->pr[pi].rx_ok)) { ice->st.data_unknown++; return; }   /* nobody proved this path yet: not forwarded */
     ice->pr[pi].last_rx = now;
+    ice->pr[pi].data_at = now;
     if (ice->ops.on_data) ice->ops.on_data(ice->ops.ctx, p, n);
 }
 
@@ -563,7 +617,7 @@ tgl_ice *tgl_ice_new(const tgl_ice_config *cfg, const tgl_ice_ops *ops)
     gen_cred(ice->ufrag, 8); gen_cred(ice->pwd, 24);
     if (!rnd(&ice->tiebreak, sizeof ice->tiebreak)) { free(ice); return NULL; }
     ice->controlling = cfg->controlling != 0;
-    ice->selected = -1;
+    ice->selected = -1; ice->naming = -1;
     for (i = 0; i < cfg->nrefl && ice->nrl < 2 * TGL_ICE_MAX_RELAYS; i++) {
         relay *r = &ice->rl[ice->nrl];
         sock = cfg->refl[i].server.fam == TGL_ADDR_V6 ? 1 : 0;
@@ -709,38 +763,226 @@ int tgl_ice_can_send(tgl_ice *ice, int64_t now)
 }
 
 /* ----------------------------------------------------------------- tick */
-static void select_pair(tgl_ice *ice, int i)
+static void select_pair(tgl_ice *ice, int i, int64_t now)
 {
-    if (ice->selected >= 0 && ice->selected != i) ice->st.pair_switches++;
+    if (ice->selected >= 0 && ice->selected != i) { ice->st.pair_switches++; ice->st.last_switch_ms = (unsigned)(now - ice->start_ms); }
+    if (ice->selected != i) ice->switched_ms = now;
     ice->selected = i;
+}
+
+/* How direct a pair is: both ends' candidate type, the worse one counting. Two pairs of one class are not worth a move. */
+static int pair_class(const tgl_ice *ice, const pair *p)
+{
+    static const int rank[4] = { 3, 2, 2, 1 };          /* host, srflx, prflx, relay */
+    int l = rank[ice->loc[p->l].type], r = rank[ice->rem[p->r].type];
+    return l < r ? l : r;
+}
+
+/* Lost among the last PROBES, over the probes that have an outcome. */
+static int misses(const pair *p)
+{
+    int k, n = 0;
+    for (k = 0; k < PROBES; k++) n += p->pb[k].state == 3;
+    return n;
+}
+
+static int answered(const pair *p)
+{
+    int k, n = 0;
+    for (k = 0; k < PROBES; k++) n += p->pb[k].state >= 2;
+    return n;
+}
+
+static void probes_expire(pair *p, int64_t now, tgl_ice_stats *st, int selected)
+{
+    int k;
+    for (k = 0; k < PROBES; k++) {
+        probe *pb = &p->pb[(p->pbn + k) % PROBES];                    /* oldest first */
+        if (pb->state != 1 || now - pb->at < PROBE_LOST_MS) continue;
+        pb->state = 3;
+        if (++p->run == CHECK_TRIES && selected) st->consent_fail++;
+    }
+}
+
+/* Why the selected pair is bad, TGL_ICE_BAD_NONE when it is not. One sign is not enough unless it is a strong one. */
+static int bad_reason(const tgl_ice *ice, const pair *s, int64_t now)
+{
+    const tgl_ice_media *m = &ice->media;
+    int lost = misses(s), silent = m->in_silent || m->rtcp_silent;
+    if (s->run >= DEAD_PROBES && now - s->probe_ok >= DEAD_MS) return TGL_ICE_BAD_CHECKS;
+    if (m->peer_loss_pct) return TGL_ICE_BAD_PEER_LOSS;
+    if (m->in_loss_pct) return TGL_ICE_BAD_IN_LOSS;
+    if (answered(s) >= PROBES - 2 && lost >= HEAVY_MISSES) return TGL_ICE_BAD_CHECKS;
+    if ((silent && lost >= DEGRADED_MISSES) || (m->in_silent && m->rtcp_silent)) return TGL_ICE_BAD_SILENT;
+    return TGL_ICE_BAD_NONE;
+}
+
+/* A quick way out, on stronger evidence than a figure: since the peer's voice stopped, the selected pair has left a check unanswered
+ * and another pair has answered one. Three seconds of silence are not needed to see which of the two is alive. */
+static int mute_target(const tgl_ice *ice, int64_t now)
+{
+    const pair *s = &ice->pr[ice->selected];
+    int64_t since = now - ice->media.in_quiet_ms;
+    int i, k, asked = 0, best = -1;
+    if (ice->media.in_quiet_ms < QUIET_MOVE_MS || s->probe_ok >= since) return -1;
+    for (k = 0; k < PROBES; k++) asked |= s->pb[k].state && s->pb[k].state != 2 && s->pb[k].at >= since && now - s->pb[k].at >= QUIET_PROBE_MS;
+    if (!asked) return -1;
+    for (i = 0; i < ice->npr; i++) {
+        const pair *q = &ice->pr[i];
+        if (i == ice->selected || q->state != P_SUCCEEDED || q->run || q->probe_ok < since + QUIET_LOOK_MS || now < q->pen_until) continue;
+        if (best < 0 || pair_class(ice, q) > pair_class(ice, &ice->pr[best]) ||
+            (pair_class(ice, q) == pair_class(ice, &ice->pr[best]) && pair_prio(ice, q) > pair_prio(ice, &ice->pr[best]))) best = i;
+    }
+    return best;
+}
+
+/* The best pair to move to from a bad one: good before not, direct before relay, then fewer losses, then the ICE priority.
+ * any: also the ones left earlier (when the selected path carries nothing at all, anything that answers is better). */
+static int quality_target(tgl_ice *ice, int64_t now, int any)
+{
+    const pair *s = &ice->pr[ice->selected];
+    int i, best = -1, bk = 0;
+    for (i = 0; i < ice->npr; i++) {
+        pair *q = &ice->pr[i];
+        int key;
+        if (i == ice->selected || q->state != P_SUCCEEDED || !q->probe_ok || now - q->probe_ok >= FRESH_MS || !can_send(ice, q, now)) continue;
+        if (!any && now < q->pen_until) continue;
+        if (q->run >= 2) continue;
+        key = (misses(q) <= GOOD_MISSES ? 1000 : 0) + 100 * pair_class(ice, q) + PROBES - misses(q);
+        if (best < 0 || key > bk || (key == bk && pair_prio(ice, q) > pair_prio(ice, &ice->pr[best]))) { best = i; bk = key; }
+    }
+    if (best >= 0 && s->run < DEAD_PROBES) {          /* a path that still carries something is only left for a clearly better one */
+        int mine = misses(s), theirs = misses(&ice->pr[best]);
+        if (theirs > GOOD_MISSES && theirs + 2 > mine) return -1;
+    }
+    return best;
+}
+
+static int quality_switch(tgl_ice *ice, int64_t now)
+{
+    pair *s = &ice->pr[ice->selected], *t;
+    unsigned n = ice->st.quality_switches;
+    int64_t hold = QUALITY_HOLD_MS, pen;
+    int why, to, loss;
+    while (n-- > 1 && hold < QUALITY_HOLD_MAX_MS) hold *= 2;
+    if (now - ice->switched_ms < hold) return 0;
+    why = bad_reason(ice, s, now);
+    to = mute_target(ice, now);
+    if (to >= 0) why = TGL_ICE_BAD_MUTE;
+    else if (why == TGL_ICE_BAD_NONE) return 0;
+    else to = quality_target(ice, now, 0);
+    if (to < 0 && s->run >= DEAD_PROBES) to = quality_target(ice, now, 1);
+    if (to < 0) return 0;
+    loss = answered(s) ? misses(s) * 100 / answered(s) : 0;
+    if (ice->media.loss_now_pct > loss) loss = ice->media.loss_now_pct;
+    for (pen = PENALTY_MS, n = 0; n < (unsigned)s->penalties && pen < PENALTY_MAX_MS; n++) pen *= 2;
+    s->penalties++; s->pen_until = now + pen; s->nominated = 0; s->use_cand = 0; s->inflight = 0;
+    ice->st.quality_switches++; ice->st.quality_reason = (unsigned)why; ice->st.quality_loss_pct = (unsigned)loss;
+    memset(&ice->media, 0, sizeof ice->media);                 /* it described the path that is left */
+    /* The media moves at once (the pair has been answering); the peer follows the nomination carried by this and every later check. */
+    t = &ice->pr[to];
+    t->use_cand = 1; t->nominated = 0;
+    ice->naming = -1;
+    select_pair(ice, to, now);
+    ice->st.consent_sent++;
+    send_probe(ice, t, 1, now);
+    return 1;
+}
+
+/* Controlled side. The peer decides where it sends, and going back to a direct pair as soon as it answers again is how libwebrtc works: a
+ * pair that goes mute again and again costs seconds each time. When nothing at all has come over the selected pair since the peer's voice
+ * stopped, and the peer's checks do arrive over another one, the mute pair is remembered; once the call lives elsewhere its checks are
+ * left without an answer, which is what a dead path looks like. They are answered again as soon as the path in use is not well. */
+static void shun_mute(tgl_ice *ice, int64_t now)
+{
+    pair *s = &ice->pr[ice->selected];
+    int64_t since = now - ice->media.in_quiet_ms;
+    int i;
+    if (ice->media.in_quiet_ms < QUIET_MOVE_MS || s->last_rx > since + 100 || now < s->shun_until) return;
+    for (i = 0; i < ice->npr; i++) {
+        const pair *q = &ice->pr[i];
+        if (i == ice->selected || q->state != P_SUCCEEDED || q->last_rx < since + QUIET_LOOK_MS || now < q->shun_until) continue;
+        s->shun_until = now + SHUN_MS; ice->st.shunned++;
+        return;
+    }
 }
 
 static void update_selection(tgl_ice *ice, int64_t now)
 {
-    int i, best = -1;
+    int i, best = -1, any = -1;
     pair *sel = ice->selected >= 0 ? &ice->pr[ice->selected] : NULL;
-    if (!ice->controlling) {                                  /* the controlling side decides: follow its newest nomination */
+    if (!ice->controlling) {
+        /* The controlling side decides, we may not. Its media shows its choice at once (it sends on the pair it selected). Without
+         * media: it may name several pairs in turn (and go back to an earlier one), so among those named lately the best is used. */
+        int64_t newest = 0;
+        if (sel) shun_mute(ice, now);
         for (i = 0; i < ice->npr; i++) {
             pair *q = &ice->pr[i];
-            if (q->nominated && q->state == P_SUCCEEDED && (best < 0 || q->nom_at >= ice->pr[best].nom_at)) best = i;
+            if (q->nominated && q->state == P_SUCCEEDED && q->data_at && now - q->data_at < 1000 && (best < 0 || q->data_at > ice->pr[best].data_at)) best = i;
         }
-        if (best >= 0) select_pair(ice, best);
+        if (best >= 0) {
+            if (!sel || (best != ice->selected && ice->pr[best].data_at - sel->data_at >= FOLLOW_MS)) select_pair(ice, best, now);
+            return;
+        }
+        for (i = 0; i < ice->npr; i++)
+            if (ice->pr[i].nominated && ice->pr[i].state == P_SUCCEEDED && ice->pr[i].uc_at > newest) newest = ice->pr[i].uc_at;
+        for (i = 0; i < ice->npr; i++) {
+            pair *q = &ice->pr[i];
+            if (q->nominated && q->state == P_SUCCEEDED && q->uc_at + NOMINATION_MS > newest && (best < 0 || pair_prio(ice, q) > pair_prio(ice, &ice->pr[best]))) best = i;
+        }
+        if (best >= 0) select_pair(ice, best, now);
         return;
     }
+    if (sel && quality_switch(ice, now)) return;
+    if (ice->naming >= 0) {                          /* the nomination we asked for */
+        pair *q = &ice->pr[ice->naming];
+        if (q->nominated && q->state == P_SUCCEEDED) { select_pair(ice, ice->naming, now); ice->naming = -1; return; }
+        if (q->inflight) return;
+        ice->naming = -1;
+    }
     for (i = 0; i < ice->npr; i++) {
         pair *q = &ice->pr[i];
-        if (q->state == P_SUCCEEDED && now - q->last_rx < STALE_MS && (best < 0 || pair_prio(ice, q) > pair_prio(ice, &ice->pr[best]))) best = i;
+        if (q->state != P_SUCCEEDED || now - q->last_rx >= STALE_MS) continue;
+        if (any < 0 || pair_prio(ice, q) > pair_prio(ice, &ice->pr[any])) any = i;
+        if (now >= q->pen_until && misses(q) <= GOOD_MISSES && (best < 0 || pair_prio(ice, q) > pair_prio(ice, &ice->pr[best]))) best = i;
     }
-    if (best < 0) return;
-    if (!sel || (sel->last_rx + STALE_MS <= now && best != ice->selected) || (best != ice->selected && pair_prio(ice, &ice->pr[best]) > pair_prio(ice, sel))) {
+    if (best < 0 && (!sel || sel->last_rx + STALE_MS <= now)) best = any;
+    if (best < 0 || best == ice->selected) return;
+    if (!sel || sel->last_rx + STALE_MS <= now ||
+        /* From a relay to a direct pair only. One direct pair is as good as another, and the "more direct" one may be the very pair the
+         * call left for being mute: going back to it every time its penalty ended cost seconds of voice. */
+        (now - ice->switched_ms >= SWITCH_HOLD_MS && pair_class(ice, sel) == 1 && pair_class(ice, &ice->pr[best]) > 1)) {
         pair *b = &ice->pr[best];
-        if (b->nominated) select_pair(ice, best);
-        else if (now - b->ok_at >= SETTLE_MS && !b->inflight) { b->use_cand = 1; start_check(ice, b, 1, now); }
+        if (now - b->ok_at >= SETTLE_MS && !b->inflight) { b->use_cand = 1; b->nominated = 0; ice->naming = best; start_check(ice, b, 1, now); }
     }
-    /* a nomination answered: the response handler marked the pair */
-    for (i = 0; i < ice->npr; i++) {
-        pair *q = &ice->pr[i];
-        if (q->nominated && q->state == P_SUCCEEDED && ice->selected != i && (ice->selected < 0 || q->nom_at >= ice->pr[ice->selected].nom_at)) select_pair(ice, i);
+}
+
+/* Keeps the other pairs worth having known to work before they are needed: the best direct ones and the best relayed ones. */
+static void probe_backups(tgl_ice *ice, int64_t now)
+{
+    const pair *s = &ice->pr[ice->selected];
+    int every = s->run || misses(s) >= DEGRADED_MISSES || ice->media.peer_loss_pct || ice->media.in_loss_pct || ice->media.in_silent || ice->media.rtcp_silent || ice->media.in_quiet_ms >= QUIET_LOOK_MS ? PROBE_MS : BACKUP_MS;
+    int kept[BACKUP_DIRECT + BACKUP_RELAY], n = 0, k, i, relay;
+    for (relay = 0; relay < 2; relay++) {
+        int want = relay ? BACKUP_RELAY : BACKUP_DIRECT;
+        for (k = 0; k < want; k++) {
+            int best = -1, bk = 0, j;
+            for (i = 0; i < ice->npr; i++) {
+                pair *q = &ice->pr[i];
+                int key;
+                if (i == ice->selected || q->state != P_SUCCEEDED || (pair_class(ice, q) == 1) != relay || !can_send(ice, q, now)) continue;
+                for (j = 0; j < n; j++) if (kept[j] == i) break;
+                if (j < n) continue;
+                key = (q->run < DEAD_PROBES ? 2 : 0) + (now >= q->pen_until ? 1 : 0);
+                if (best < 0 || key > bk || (key == bk && pair_prio(ice, q) > pair_prio(ice, &ice->pr[best]))) { best = i; bk = key; }
+            }
+            if (best < 0) break;
+            kept[n++] = best;
+        }
+    }
+    for (k = 0; k < n; k++) {
+        pair *q = &ice->pr[kept[k]];
+        if (!q->inflight && now - q->probe_at >= every) send_probe(ice, q, 0, now);
     }
 }
 
@@ -765,7 +1007,6 @@ void tgl_ice_tick(tgl_ice *ice, int64_t now)
             if (q->inflight && now >= q->next_at && sent < 4) {
                 if (q->tries >= CHECK_TRIES) {
                     q->inflight = 0;
-                    if (q->kind == 1 && q->state == P_SUCCEEDED) ice->st.consent_fail++;     /* a consent check nobody answered */
                     if (q->state == P_INPROGRESS) { q->state = P_FAILED; q->failed_at = now; }
                 } else if (can_send(ice, q, now)) { send_check(ice, q, now); sent++; }
             }
@@ -781,10 +1022,16 @@ void tgl_ice_tick(tgl_ice *ice, int64_t now)
         }
         for (i = 0; i < ice->npr; i++)                        /* triggered checks on pairs that are already valid still need the answer */
             if (ice->pr[i].triggered && ice->pr[i].state == P_SUCCEEDED) ice->pr[i].triggered = 0;
+        for (i = 0; i < ice->npr; i++) probes_expire(&ice->pr[i], now, &ice->st, i == ice->selected);
         update_selection(ice, now);
         if (ice->selected >= 0) {
             pair *s = &ice->pr[ice->selected];
-            if ((!s->inflight || s->kind == 1) && now - s->consent_at >= CONSENT_MS && can_send(ice, s, now)) { s->consent_at = now; ice->st.consent_sent++; s->use_cand = ice->controlling && s->nominated; start_check(ice, s, 1, now); send_check(ice, s, now); }
+            if (now - s->probe_at >= PROBE_MS && can_send(ice, s, now)) {          /* consent (RFC 7675) and path measurement in one */
+                ice->st.consent_sent++;
+                if (ice->controlling && s->nominated) s->use_cand = 1;
+                send_probe(ice, s, ice->controlling && s->use_cand, now);
+            }
+            if (ice->controlling) probe_backups(ice, now);
             if (now - s->last_rx >= DISCONNECT_MS) {
                 if (ice->state == TGL_ICE_CONNECTED) { ice->state = TGL_ICE_DISCONNECTED; ice->lost_ms = s->last_rx; }
             } else {
@@ -797,6 +1044,8 @@ void tgl_ice_tick(tgl_ice *ice, int64_t now)
     if (ice->state == TGL_ICE_DISCONNECTED && now - ice->lost_ms > CONSENT_EXPIRY_MS) ice->state = TGL_ICE_FAILED;
     if (!ice->ever_connected && ice->state != TGL_ICE_FAILED && now - ice->start_ms > ice->cfg.fail_ms) ice->state = TGL_ICE_FAILED;
 }
+
+void tgl_ice_media_hint(tgl_ice *ice, const tgl_ice_media *m) { if (ice && m) ice->media = *m; }
 
 tgl_ice_state tgl_ice_get_state(const tgl_ice *ice) { return ice ? ice->state : TGL_ICE_FAILED; }
 
@@ -820,4 +1069,9 @@ int tgl_ice_local_text(const tgl_ice *ice, int i, char *out, size_t cap)
     return TGL_OK;
 }
 
-void tgl_ice_stats_get(const tgl_ice *ice, tgl_ice_stats *out) { if (out) { if (ice) *out = ice->st; else memset(out, 0, sizeof *out); } }
+void tgl_ice_stats_get(const tgl_ice *ice, tgl_ice_stats *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (ice) { *out = ice->st; out->pairs = (unsigned)ice->npr; }
+}

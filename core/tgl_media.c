@@ -3,12 +3,15 @@
 /* Photo downloads: see tgl_media.h for the contract. One network action per step, one queue, one media connection. */
 #include "tgl_media.h"
 #include "tgl_webp.h"
+#include "tgl_heif.h"
 #include "tgl_chats.h"
 #include "tgl_voice.h"
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define CALL_MS        20000
 #define BUF_TOTAL_MAX  (16 << 20)         /* partial data kept for all files together */
@@ -28,6 +31,7 @@ typedef struct {
     req_t req[TGL_MEDIA_MAX_MERGED]; int nreq, emitted;
     uint8_t *buf; size_t len, cap;
     int result; char detail[48];
+    char *path; int fd;                  /* a transfer to disk: its file, open until complete (buf stays NULL) */
     int net_fail, migrates, refreshed, authed, floods;
     unsigned seq;
 } xfer_t;
@@ -154,11 +158,35 @@ static int xprio(const xfer_t *x)
     return p;
 }
 
+/* Closes the file of a transfer to disk; an unfinished or failed one is removed. */
+static void drop_file(xfer_t *x, int keep)
+{
+    if (!x->path)
+        return;
+    if (x->fd >= 0) {
+        close(x->fd);
+        x->fd = -1;
+        if (!keep)
+            unlink(x->path);
+    }
+}
+
+/* Drops the bytes received so far; a disappearing picture's are overwritten first. */
+static void x_drop(xfer_t *x)
+{
+    if (x->buf && x->ref.secret)
+        tgl_wipe(x->buf, x->cap);
+    free(x->buf);
+    x->buf = NULL;
+}
+
 static void x_free(xfer_t *x)
 {
     if (!x)
         return;
-    free(x->buf);
+    drop_file(x, 0);
+    free(x->path);
+    x_drop(x);
     memset(x, 0, sizeof *x);
     free(x);
 }
@@ -172,9 +200,12 @@ static void x_remove(tgl_media *m, int i)
 
 static int same_pic(const tgl_media_ref *a, const tgl_media_ref *b)
 {
-    if (a->kind != b->kind || a->id != b->id)
+    if (a->secret || b->secret)
         return 0;
-    if (a->kind == TGL_MREF_VOICE || a->kind == TGL_MREF_VIDEO || a->kind == TGL_MREF_STICKER)
+    if (a->kind != b->kind || a->id != b->id || a->kind == TGL_MREF_DOC)       /* each request for a file has its own */
+        return 0;
+    if (a->kind == TGL_MREF_VOICE || a->kind == TGL_MREF_VIDEO || a->kind == TGL_MREF_STICKER || a->kind == TGL_MREF_IMAGE ||
+        a->kind == TGL_MREF_SET_THUMB)
         return 1;
     if (a->kind == TGL_MREF_VIDEO_THUMB || a->kind == TGL_MREF_STICKER_THUMB)
         return strncmp(a->thumb_type, b->thumb_type, sizeof a->thumb_type) == 0;
@@ -224,6 +255,24 @@ void tgl_media_free(tgl_media *m)
     free(m);
 }
 
+int tgl_image_max_bytes(int kind)
+{
+    return kind == TGL_IMAGE_WEBP ? TGL_WEBP_MAX_BYTES : TGL_MEDIA_MAX_IMAGE;
+}
+
+int tgl_image_decode_ok(int kind, int w, int h, int progressive)
+{
+    int64_t px = (int64_t)w * h, max;
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || kind <= TGL_IMAGE_NONE || kind == TGL_IMAGE_OTHER || kind > TGL_IMAGE_BMP)
+        return 0;
+    if (kind == TGL_IMAGE_HEIC)                       /* read tile by tile (tgl_heic) */
+        return px <= TGL_HEIF_MAX_PIXELS;
+    if (kind == TGL_IMAGE_WEBP)
+        return w <= TGL_WEBP_MAX_DIM && h <= TGL_WEBP_MAX_DIM;
+    max = kind != TGL_IMAGE_JPEG ? 4096 * 3072 : progressive ? 16 * 1000 * 1000 : 40 * 1000 * 1000;
+    return px <= max;
+}
+
 static int ref_ok(const tgl_media_ref *r)
 {
     if (!r || r->id == 0 || r->dc_id < 0 || r->dc_id > 15 || r->size_hint < 0)
@@ -231,11 +280,14 @@ static int ref_ok(const tgl_media_ref *r)
     if (r->kind == TGL_MREF_PHOTO)
         return r->file_ref_len >= 0 && r->file_ref_len <= TGL_MEDIA_MAX_FILEREF && r->thumb_type[0] &&
                memchr(r->thumb_type, 0, sizeof r->thumb_type) != NULL;
-    if (r->kind == TGL_MREF_VOICE || r->kind == TGL_MREF_VIDEO || r->kind == TGL_MREF_STICKER)
+    if (r->kind == TGL_MREF_VOICE || r->kind == TGL_MREF_VIDEO || r->kind == TGL_MREF_STICKER || r->kind == TGL_MREF_IMAGE ||
+        r->kind == TGL_MREF_DOC)
         return r->file_ref_len >= 0 && r->file_ref_len <= TGL_MEDIA_MAX_FILEREF;
     if (r->kind == TGL_MREF_VIDEO_THUMB || r->kind == TGL_MREF_STICKER_THUMB)
         return r->file_ref_len >= 0 && r->file_ref_len <= TGL_MEDIA_MAX_FILEREF && r->thumb_type[0] &&
                memchr(r->thumb_type, 0, sizeof r->thumb_type) != NULL;
+    if (r->kind == TGL_MREF_SET_THUMB)
+        return 1;
     if (r->kind == TGL_MREF_AVATAR)
         return r->peer_type >= -1 && r->peer_type <= TGL_PEER_CHANNEL && (r->peer_type == -1 || r->peer_id > 0);
     return 0;
@@ -263,13 +315,16 @@ int64_t tgl_media_request(tgl_media *m, const tgl_media_ref *ref, int prio)
     if (!x)
         return TGL_ERR_MEM;
     x->ref = *ref;
+    x->fd = -1;
     x->dc = ref->dc_id;
     x->cap_bytes = ref->kind == TGL_MREF_AVATAR ? TGL_MEDIA_MAX_AVATAR :
                    ref->kind == TGL_MREF_VOICE ? TGL_MEDIA_MAX_VOICE :
                    ref->kind == TGL_MREF_VIDEO ? (ref->round ? TGL_MEDIA_MAX_ROUND : TGL_MEDIA_MAX_VIDEO) :
                    ref->kind == TGL_MREF_VIDEO_THUMB ? TGL_MEDIA_MAX_VTHUMB :
                    ref->kind == TGL_MREF_STICKER ? TGL_MEDIA_MAX_STICKER :
-                   ref->kind == TGL_MREF_STICKER_THUMB ? TGL_MEDIA_MAX_STHUMB : TGL_MEDIA_MAX_PHOTO;
+                   ref->kind == TGL_MREF_IMAGE ? TGL_MEDIA_MAX_IMAGE :
+                   ref->kind == TGL_MREF_DOC ? TGL_MEDIA_MAX_DOC :
+                   ref->kind == TGL_MREF_STICKER_THUMB || ref->kind == TGL_MREF_SET_THUMB ? TGL_MEDIA_MAX_STHUMB : TGL_MEDIA_MAX_PHOTO;
     x->req[0].id = m->next_id++; x->req[0].prio = prio; x->nreq = 1;
     x->seq = m->seq++;
     if (ref->size_hint > x->cap_bytes) {          /* refused at once, delivered by the next step */
@@ -277,6 +332,38 @@ int64_t tgl_media_request(tgl_media *m, const tgl_media_ref *ref, int prio)
     }
     m->x[m->nx++] = x;
     return x->req[0].id;
+}
+
+int64_t tgl_media_request_file(tgl_media *m, const tgl_media_ref *ref, int prio, const char *path)
+{
+    xfer_t *x;
+    char *copy;
+    int64_t id;
+    int fd;
+    if (!m || !ref || ref->kind != TGL_MREF_DOC || !path || !*path)
+        return TGL_ERR_ARG;
+    copy = (char *)malloc(strlen(path) + 1);
+    if (!copy)
+        return TGL_ERR_MEM;
+    strcpy(copy, path);
+    fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        free(copy);
+        return TGL_MEDIA_ERR_DISK;
+    }
+    id = tgl_media_request(m, ref, prio);
+    if (id <= 0) {
+        close(fd);
+        unlink(path);
+        free(copy);
+        return id;
+    }
+    x = m->x[m->nx - 1];                       /* never merged: the new one is last */
+    x->path = copy;
+    x->fd = fd;
+    if (x->state == X_DONE)                    /* refused at once: nothing to keep */
+        drop_file(x, 0);
+    return id;
 }
 
 static xfer_t *find_req(const tgl_media *m, int64_t id, int *xi, int *ri)
@@ -410,8 +497,9 @@ static void finish(xfer_t *x, int result, const char *detail)
     if (detail)
         snprintf(x->detail, sizeof x->detail, "%s", detail);
     if (result != TGL_OK) {
-        free(x->buf);
-        x->buf = NULL; x->len = x->cap = 0;
+        drop_file(x, 0);
+        x_drop(x);
+        x->len = x->cap = 0;
     }
 }
 
@@ -435,7 +523,9 @@ static int emit(tgl_media *m, tgl_media_result *res)
         res->id = x->req[x->emitted].id;
         res->result = x->result;
         snprintf(res->detail, sizeof res->detail, "%s", x->detail);
-        if (x->result == TGL_OK) {
+        if (x->result == TGL_OK && x->path) {
+            res->data = NULL; res->len = x->len;           /* it is in the file */
+        } else if (x->result == TGL_OK) {
             if (last) {
                 res->data = x->buf; res->len = x->len;
                 x->buf = NULL;
@@ -483,7 +573,8 @@ static tgl_value *vobj(tgl_client *c, const char *name, ...)
 static tgl_value *location(tgl_client *c, const tgl_media_ref *r)
 {
     char tt[8];
-    if (r->kind == TGL_MREF_VOICE || r->kind == TGL_MREF_VIDEO || r->kind == TGL_MREF_STICKER)   /* the document itself: an empty thumb_size means the file, not a thumbnail */
+    if (r->kind == TGL_MREF_VOICE || r->kind == TGL_MREF_VIDEO || r->kind == TGL_MREF_STICKER ||
+        r->kind == TGL_MREF_IMAGE || r->kind == TGL_MREF_DOC)                                        /* the document itself: an empty thumb_size means the file, not a thumbnail */
         return vobj(c, "inputDocumentFileLocation", "id", tgl_v_int(r->id), "access_hash", tgl_v_int(r->access_hash),
                     "file_reference", tgl_v_bytes(r->file_ref, (size_t)r->file_ref_len), "thumb_size", tgl_v_str(""), END);
     if (r->kind == TGL_MREF_VIDEO_THUMB || r->kind == TGL_MREF_STICKER_THUMB) {
@@ -492,6 +583,9 @@ static tgl_value *location(tgl_client *c, const tgl_media_ref *r)
         return vobj(c, "inputDocumentFileLocation", "id", tgl_v_int(r->id), "access_hash", tgl_v_int(r->access_hash),
                     "file_reference", tgl_v_bytes(r->file_ref, (size_t)r->file_ref_len), "thumb_size", tgl_v_str(tt), END);
     }
+    if (r->kind == TGL_MREF_SET_THUMB)
+        return vobj(c, "inputStickerSetThumb", "stickerset", vobj(c, "inputStickerSetID", "id", tgl_v_int(r->id), "access_hash",
+                    tgl_v_int(r->access_hash), END), "thumb_version", tgl_v_int(r->thumb_version), END);
     if (r->kind == TGL_MREF_PHOTO) {
         memcpy(tt, r->thumb_type, sizeof tt);
         tt[sizeof tt - 1] = 0;
@@ -571,7 +665,8 @@ static int total_buffered(const tgl_media *m)
     size_t t = 0;
     int i;
     for (i = 0; i < m->nx; i++)
-        t += m->x[i]->len;
+        if (!m->x[i]->path)
+            t += m->x[i]->len;
     return t > 0x7fffffff ? 0x7fffffff : (int)t;
 }
 
@@ -582,14 +677,28 @@ static void make_room(tgl_media *m, const xfer_t *keep)
         int i;
         for (i = 0; i < m->nx; i++) {
             xfer_t *x = m->x[i];
-            if (x != keep && x->state == X_ACTIVE && x->len > 0 && (!v || xprio(x) < xprio(v)))
+            if (x != keep && !x->path && x->state == X_ACTIVE && x->len > 0 && (!v || xprio(x) < xprio(v)))
                 v = x;
         }
         if (!v)
             return;
-        free(v->buf);                                   /* restarts from the beginning later */
-        v->buf = NULL; v->len = v->cap = 0;
+        x_drop(v);                                      /* restarts from the beginning later */
+        v->len = v->cap = 0;
     }
+}
+
+/* Writes a chunk of a transfer to disk at its place; 0 when it cannot (disk full). */
+static int write_chunk(xfer_t *x, const uint8_t *p, size_t n)
+{
+    size_t done = 0;
+    while (done < n) {
+        ssize_t w = pwrite(x->fd, p + done, n - done, (off_t)(x->len + done));
+        if (w <= 0)
+            return 0;
+        done += (size_t)w;
+    }
+    x->len += n;
+    return 1;
 }
 
 static int append(xfer_t *x, const uint8_t *p, size_t n)
@@ -599,9 +708,18 @@ static int append(xfer_t *x, const uint8_t *p, size_t n)
         uint8_t *nb;
         while (nc < x->len + n) nc *= 2;
         if (nc > (size_t)x->cap_bytes + TGL_MEDIA_CHUNK) nc = (size_t)x->cap_bytes + TGL_MEDIA_CHUNK;
-        nb = (uint8_t *)realloc(x->buf, nc);
-        if (!nb)
-            return 0;
+        if (x->ref.secret) {                        /* realloc would leave a copy behind */
+            nb = (uint8_t *)malloc(nc);
+            if (!nb)
+                return 0;
+            if (x->len)
+                memcpy(nb, x->buf, x->len);
+            x_drop(x);
+        } else {
+            nb = (uint8_t *)realloc(x->buf, nc);
+            if (!nb)
+                return 0;
+        }
         x->buf = nb; x->cap = nc;
     }
     if (n)
@@ -614,6 +732,18 @@ static int append(xfer_t *x, const uint8_t *p, size_t n)
  * with its end marker is accepted with another size, and one without the marker when the size matches or is unknown. */
 static void complete(xfer_t *x)
 {
+    if (x->ref.kind == TGL_MREF_DOC) {
+        /* Any file at all: only its size can be checked. */
+        if (x->ref.size_hint > 0 && x->len != (size_t)x->ref.size_hint) {
+            finish(x, TGL_MEDIA_ERR_BAD_DATA, "wrong file size");
+        } else if (ftruncate(x->fd, (off_t)x->len) != 0) {      /* a restarted transfer may have written further */
+            finish(x, TGL_MEDIA_ERR_DISK, NULL);
+        } else {
+            drop_file(x, 1);
+            finish(x, TGL_OK, NULL);
+        }
+        return;
+    }
     if (x->ref.kind == TGL_MREF_VOICE) {
         /* A voice file must be a whole, well formed OGG/Opus stream (every CRC checked), and have the announced size when the
          * server announced one. This is also what keeps a truncated or hostile file away from the player. */
@@ -638,11 +768,24 @@ static void complete(xfer_t *x)
             finish(x, TGL_OK, NULL);
         return;
     }
-    if (x->ref.kind == TGL_MREF_STICKER || x->ref.kind == TGL_MREF_STICKER_THUMB) {
+    if (x->ref.kind == TGL_MREF_IMAGE) {
+        /* An original: it must start like one of the pictures we read and have the announced size. Which one it really is, and
+         * whether its dimensions are safe, is for the decoder to check before decoding. */
+        const uint8_t *b = x->buf;
+        int known = x->len > 16 && ((b[0] == 0xff && b[1] == 0xd8) || memcmp(b, "\x89PNG\r\n\x1a\n", 8) == 0 ||
+                                    memcmp(b, "GIF8", 4) == 0 || tgl_webp_sniff(b, x->len) || tgl_heif_sniff(b, x->len) ||
+                                    memcmp(b, "II*\0", 4) == 0 || memcmp(b, "MM\0*", 4) == 0 || memcmp(b, "BM", 2) == 0);
+        if (!known || (x->ref.size_hint > 0 && x->len != (size_t)x->ref.size_hint))
+            finish(x, TGL_MEDIA_ERR_BAD_DATA, x->len ? "not a complete picture" : "empty file");
+        else
+            finish(x, TGL_OK, NULL);
+        return;
+    }
+    if (x->ref.kind == TGL_MREF_STICKER || x->ref.kind == TGL_MREF_STICKER_THUMB || x->ref.kind == TGL_MREF_SET_THUMB) {
         /* A sticker must be a WebP container; the size must match when announced. A thumbnail may also be a complete JPEG (older
          * sets). Whether it decodes within the picture limits is decided by tgl_webp_decode before anything is drawn. */
         int webp = tgl_webp_sniff(x->buf, x->len);
-        int jpg = x->ref.kind == TGL_MREF_STICKER_THUMB && x->len > 4 && x->buf[0] == 0xff && x->buf[1] == 0xd8 && jpeg_complete(x->buf, x->len);
+        int jpg = x->ref.kind != TGL_MREF_STICKER && x->len > 4 && x->buf[0] == 0xff && x->buf[1] == 0xd8 && jpeg_complete(x->buf, x->len);
         if ((!webp && !jpg) || (webp && x->ref.size_hint > 0 && x->len != (size_t)x->ref.size_hint))
             finish(x, TGL_MEDIA_ERR_BAD_DATA, x->len ? "not a WebP sticker" : "empty file");
         else
@@ -730,7 +873,9 @@ static int step_fetch(tgl_media *m, xfer_t *x, tgl_client *cl)
         if (strncmp(e->message, "FILE_REFERENCE_", 15) == 0) {
             if (!x->refreshed && (x->ref.kind == TGL_MREF_PHOTO || x->ref.kind == TGL_MREF_VOICE || x->ref.kind == TGL_MREF_VIDEO ||
                                 x->ref.kind == TGL_MREF_VIDEO_THUMB ||
-                                x->ref.kind == TGL_MREF_STICKER || x->ref.kind == TGL_MREF_STICKER_THUMB) && m->chats && x->ref.msg_id > 0)
+                                x->ref.kind == TGL_MREF_STICKER || x->ref.kind == TGL_MREF_STICKER_THUMB ||
+                                x->ref.kind == TGL_MREF_IMAGE || x->ref.kind == TGL_MREF_DOC) && m->chats &&
+                (x->ref.msg_id > 0 || x->ref.kind == TGL_MREF_STICKER || x->ref.kind == TGL_MREF_STICKER_THUMB))
                 x->need = N_REFRESH;
             else
                 finish(x, TGL_MEDIA_ERR_EXPIRED, e->message);
@@ -773,7 +918,20 @@ static int step_fetch(tgl_media *m, xfer_t *x, tgl_client *cl)
         finish(x, TGL_MEDIA_ERR_TOO_BIG, NULL);
         return 0;
     }
-    if (!append(x, b->bytes, got)) {
+    if (x->path) {
+        rc = 1;
+        if (!write_chunk(x, b->bytes, got)) {
+            tgl_value_free(res);
+            finish(x, TGL_MEDIA_ERR_DISK, NULL);
+            return 0;
+        }
+        x->refreshed = x->floods = 0;           /* a long download may meet each of these more than once */
+    } else {
+        rc = append(x, b->bytes, got);
+    }
+    if (x->ref.secret && got)
+        tgl_wipe((void *)b->bytes, got);
+    if (!rc) {
         tgl_value_free(res);
         return TGL_ERR_MEM;
     }
@@ -842,7 +1000,8 @@ static int step_refresh(tgl_media *m, xfer_t *x)
     rc = tgl_chats_photo_refresh(m->chats, &x->ref);
     if (rc == TGL_OK) {
         x->need = N_FETCH;
-        x->len = 0;
+        if (!x->path)
+            x->len = 0;                      /* the same document: a file on disk goes on where it was */
         return 0;
     }
     if (rc == TGL_ERR_RPC || rc == TGL_ERR_ARG || rc == TGL_ERR_PROTO) {

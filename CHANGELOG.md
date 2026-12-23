@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.3.0 (2026-12-23)
+
+- iPad: two columns, chats on the left and the conversation on the right, in every orientation.
+- One-to-one video calls (experimental), VP8 in software; calls after the first one connect again; calls on devices without an earpiece use the loudspeaker.
+- Sticker picker.
+- Change the chat background: built-in colours, gradients and patterns, or a photo from your library.
+- Profiles show shared photos and videos, files, voice and video messages, music and links.
+- Photos sent as files are shown as pictures; larger videos and round videos are tried instead of refused.
+- A passing key error (-404) is retried silently instead of stopping the app; fewer wake-ups and disk writes.
+- Diagnostics screen: the numbers of the last call, and a button that turns the record off and erases it. Nothing is ever sent by itself.
+- The list of active sessions shows the real model (iPhone 3GS, iPad 4, ...).
+- Calls: fixed cases where a call connected but one or both sides heard nothing.
+- Videos and round video messages that the hardware decoder cannot play are decoded on the CPU when small enough (FFmpeg H.264 decoder, LGPL).
+- GIFs play in chats (animated MP4 and GIF files): by themselves on iPhone 4S / iPad 2 and later, with a tap on older devices; a setting turns this on or off.
+- Long press on your own message: "Seen by" and "Listened by" in small groups, "Read at" in private chats.
+- Disappearing and view-once photos, videos, voice and round messages can be opened once, as the sender chose; nothing is saved.
+- Video calls: our picture is encoded by the device's hardware (H.264) where iOS allows it, received H.264 is decoded with much less CPU than VP8, and on a weak network the video pauses and comes back by itself.
+- Received files can be downloaded, previewed and opened in other apps; HEIC photos sent as files are shown, TIFF and BMP too.
+- Record and send round video messages: tap the microphone to switch, hold to record.
+- Send videos from the library or the camera, compressed, without location or other metadata.
+- Formatted text is shown, and kept when editing, forwarding and copying; write it with **bold**, __italic__, `code` or the selection menu.
+- Reactions: see them, add or remove yours, and see who reacted in groups.
+- Create groups and channels, with photo and public or private link; manage them: details, members, admins, leave, delete.
+- Invite links: copy, share, revoke; preview before joining; Join and Mute in public chats and channels.
+- Unread mentions: @ badge and jump button.
+- Typing indicators.
+- Drafts synced with your other devices.
+- Pin chats and messages, mark chats read or unread.
+- Search messages in all chats or in one, and jump to them.
+- Send any file: from other apps with Open in, or a library original with place and date removed.
+- Albums: send up to ten photos and videos together; received albums show as one mosaic you can swipe through.
+- Settings > Storage shows what the app keeps on the device, lets you choose the size of the media cache and clear it.
+- Calls: a path that goes mute is left in under a second when another one answers, and the call does not go back to it by itself.
+- Calls: a busy moment of the phone no longer turns the picture off for the rest of the call; the voice gets its quality back.
+- Calls: all the security emoji are drawn as pictures.
+- Calls: when the connection path turns bad, the call now moves within a few seconds to another one, relays included.
+- Calls tab: names with emoji and accents are right, times and durations line up on the right.
+- Calls: the voice runs on its own thread, so a busy app no longer interrupts it; when the other side placed the call, a path that went mute is not used again for two minutes; the diagnostics keep a short diary of the call and how busy the processor was.
+- Video calls on the iPhone 3GS: sending is no longer starved by the rest of the app, and sending and receiving together ask less of the processor.
+- Calls: the caller hears the ringing tone while the other phone rings.
+
 ## 0.2.0
 
 **Voice calls (experimental).** One-to-one calls with protocol version 7.0.0: ringing, accept and decline, four key emoji, Opus audio over ICE /

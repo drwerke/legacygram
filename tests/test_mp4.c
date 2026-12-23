@@ -96,6 +96,74 @@ static void unit(void)
     CHECK(tgl_mp4_probe(NULL, 0, &i) == TGL_ERR_PROTO && tgl_mp4_probe(x.b, 3, &i) == TGL_ERR_PROTO);
 }
 
+/* The three outcomes and the per-device memory of the middle one. */
+static void three_way(void)
+{
+    static const struct { const char *codec; int profile, level, w, h; tgl_vtry gs, a4, a5; } t[] = {
+        { "avc1", 66, 30, 640, 480, TGL_VTRY_SURE, TGL_VTRY_SURE, TGL_VTRY_SURE },
+        { "avc1", 66, 30, 640, 640, TGL_VTRY_MAYBE, TGL_VTRY_SURE, TGL_VTRY_SURE },      /* the large round video */
+        { "avc1", 77, 31, 640, 480, TGL_VTRY_MAYBE, TGL_VTRY_SURE, TGL_VTRY_SURE },
+        { "avc1", 100, 40, 1280, 720, TGL_VTRY_MAYBE, TGL_VTRY_MAYBE, TGL_VTRY_SURE },
+        { "avc1", 100, 51, 1920, 1080, TGL_VTRY_MAYBE, TGL_VTRY_MAYBE, TGL_VTRY_MAYBE },
+        { "avc1", 66, 30, 2560, 1440, TGL_VTRY_NEVER, TGL_VTRY_NEVER, TGL_VTRY_NEVER },
+        { "avc1", 110, 30, 640, 480, TGL_VTRY_NEVER, TGL_VTRY_NEVER, TGL_VTRY_NEVER },   /* 10-bit */
+        { "avc1", 122, 30, 640, 480, TGL_VTRY_NEVER, TGL_VTRY_NEVER, TGL_VTRY_NEVER },
+        { "hvc1", 66, 30, 640, 480, TGL_VTRY_NEVER, TGL_VTRY_NEVER, TGL_VTRY_NEVER },
+        { "vp09", 66, 30, 640, 480, TGL_VTRY_NEVER, TGL_VTRY_NEVER, TGL_VTRY_NEVER },
+        { "av01", 66, 30, 640, 480, TGL_VTRY_NEVER, TGL_VTRY_NEVER, TGL_VTRY_NEVER },
+        { "mp4v", 66, 30, 640, 480, TGL_VTRY_MAYBE, TGL_VTRY_MAYBE, TGL_VTRY_MAYBE },
+    };
+    static tgl_vmem m, r;
+    uint8_t blob[TGL_VMEM_BYTES];
+    tgl_mp4_info i;
+    buf_t x;
+    size_t k, n;
+    int works, fails;
+    uint32_t key;
+    for (k = 0; k < sizeof t / sizeof t[0]; k++) {
+        build(&x, t[k].codec, t[k].profile, t[k].level, t[k].w, t[k].h, 1, 0);
+        CHECK(tgl_mp4_probe(x.b, x.n, &i) == TGL_OK);
+        CHECK(tgl_video_verdict(&i, TGL_VDEV_3GS) == t[k].gs && tgl_video_verdict(&i, TGL_VDEV_A4) == t[k].a4 &&
+              tgl_video_verdict(&i, TGL_VDEV_A5) == t[k].a5);
+    }
+    CHECK(tgl_video_verdict(NULL, TGL_VDEV_3GS) == TGL_VTRY_NEVER);
+    CHECK(tgl_video_size_verdict(0, 0, TGL_VDEV_3GS) == TGL_VTRY_SURE && tgl_video_size_verdict(640, 640, TGL_VDEV_3GS) == TGL_VTRY_MAYBE &&
+          tgl_video_size_verdict(3840, 2160, TGL_VDEV_A5) == TGL_VTRY_NEVER);
+    build(&x, "avc1", 77, 30, 640, 640, 1, 0);
+    CHECK(tgl_mp4_probe(x.b, x.n, &i) == TGL_OK);
+    key = tgl_video_class(&i);
+    CHECK(key && tgl_vmem_recall(&m, key) == 0 && tgl_video_decide(&i, TGL_VDEV_3GS, &m) == TGL_VTRY_MAYBE);
+    tgl_vmem_record(&m, key, 0);                                                  /* one failure is not a verdict */
+    CHECK(tgl_video_decide(&i, TGL_VDEV_3GS, &m) == TGL_VTRY_MAYBE);
+    tgl_vmem_record(&m, key, 0);
+    CHECK(tgl_video_decide(&i, TGL_VDEV_3GS, &m) == TGL_VTRY_NEVER);
+    tgl_vmem_record(&m, key, 1);
+    CHECK(tgl_video_decide(&i, TGL_VDEV_3GS, &m) == TGL_VTRY_SURE);
+    tgl_vmem_record(&m, key, 0);
+    CHECK(tgl_vmem_recall(&m, key) == 1);                                          /* it works here: one bad file changes nothing */
+    tgl_vmem_record(&m, key + 1, 0);
+    tgl_vmem_record(&m, key + 1, 0);
+    tgl_vmem_counts(&m, &works, &fails);
+    CHECK(works == 1 && fails == 1);
+    for (k = 0; k < TGL_VMEM_MAX + 5; k++)
+        tgl_vmem_record(&m, (uint32_t)(1000 + k), 1);
+    CHECK(m.n == TGL_VMEM_MAX && tgl_vmem_recall(&m, key) == 0 && tgl_vmem_recall(&m, 1000 + TGL_VMEM_MAX + 4) == 1);
+    n = tgl_vmem_save(&m, TGL_VDEV_3GS, blob);
+    CHECK(n == TGL_VMEM_BYTES && tgl_vmem_load(&r, TGL_VDEV_3GS, blob, n) == TGL_OK && r.n == m.n && tgl_vmem_recall(&r, 1000 + 10) == 1);
+    CHECK(tgl_vmem_load(&r, TGL_VDEV_A4, blob, n) == TGL_ERR_PROTO && r.n == 0);
+    CHECK(tgl_vmem_load(&r, TGL_VDEV_3GS, blob, n - 1) == TGL_ERR_PROTO && tgl_vmem_load(&r, TGL_VDEV_3GS, NULL, 0) == TGL_ERR_PROTO);
+    for (k = 0; k < 20000; k++) {                                                 /* damaged blobs: refused or harmless */
+        uint8_t *tight = (uint8_t *)malloc(n);
+        size_t len = rnd() % (n + 1);
+        CHECK(tight);
+        memcpy(tight, blob, n);
+        tight[rnd() % n] = (uint8_t)rnd();
+        (void)tgl_vmem_load(&r, TGL_VDEV_3GS, tight, (rnd() & 1) ? n : len);
+        CHECK(r.n <= TGL_VMEM_MAX);
+        free(tight);
+    }
+}
+
 static void hostile(void)
 {
     buf_t x, y;
@@ -158,9 +226,115 @@ static void hostile(void)
     CHECK(tgl_mp4_probe(x.b, x.n, &i) == TGL_OK);
 }
 
+/* ---- what we send carries no tag of the original ---- */
+#define GPS "+12.3456+065.4321/"
+
+static void putstr(buf_t *x, const char *t) { memcpy(x->b + x->n, t, strlen(t)); x->n += strlen(t); }
+
+static void tag(buf_t *x, const char *name) { size_t b = open_box(x, name); putstr(x, GPS); close_box(x, b); }
+
+static void track(buf_t *x, const char *handler, uint32_t off, uint32_t len)
+{
+    size_t trak, tkhd, mdia, hdlr, minf, stbl, b;
+    trak = open_box(x, "trak");
+    tkhd = open_box(x, "tkhd"); put32(x, 0); put32(x, 3000000000u); put32(x, 3000000001u); zeros(x, 72); close_box(x, tkhd);
+    tag(x, "udta");
+    mdia = open_box(x, "mdia");
+    hdlr = open_box(x, "hdlr"); put32(x, 0); put32(x, 0); putcc(x, handler); zeros(x, 12); close_box(x, hdlr);
+    minf = open_box(x, "minf"); stbl = open_box(x, "stbl");
+    b = open_box(x, "stsd"); put32(x, 0); put32(x, 1);
+    {
+        size_t e = open_box(x, strcmp(handler, "vide") ? "mebx" : "avc1");
+        zeros(x, 6); put16(x, 1); zeros(x, 16); put16(x, 400); put16(x, 400); zeros(x, 50);
+        close_box(x, e);
+    }
+    close_box(x, b);
+    b = open_box(x, "stsz"); put32(x, 0); put32(x, len); put32(x, 1); close_box(x, b);
+    b = open_box(x, "stsc"); put32(x, 0); put32(x, 1); put32(x, 1); put32(x, 1); put32(x, 1); close_box(x, b);
+    b = open_box(x, "stco"); put32(x, 0); put32(x, 1); put32(x, off); close_box(x, b);
+    close_box(x, stbl); close_box(x, minf); close_box(x, mdia); close_box(x, trak);
+}
+
+static void write_file(const char *path, const void *p, size_t n)
+{
+    FILE *f = fopen(path, "wb");
+    CHECK(f && fwrite(p, 1, n, f) == n && fclose(f) == 0);
+}
+
+static size_t read_back(const char *path, uint8_t *p, size_t cap)
+{
+    FILE *f = fopen(path, "rb");
+    size_t n;
+    CHECK(f != NULL);
+    n = fread(p, 1, cap, f);
+    fclose(f);
+    return n;
+}
+
+static int has(const uint8_t *p, size_t n, const char *what)
+{
+    size_t i, k = strlen(what);
+    for (i = 0; i + k <= n; i++)
+        if (!memcmp(p + i, what, k))
+            return 1;
+    return 0;
+}
+
+static void scrubbing(void)
+{
+    static buf_t x;
+    static uint8_t back[sizeof x.b];
+    const char *path = "build/test_scrub.mp4";
+    size_t b, moov, mvhd, data, n;
+    tgl_mp4_info info;
+    int first = 0, i, k;
+    memset(&x, 0, sizeof x);
+    b = open_box(&x, "ftyp"); putcc(&x, "isom"); put32(&x, 0); close_box(&x, b);
+    b = open_box(&x, "mdat"); data = x.n; putstr(&x, "PICTUREDATA-KEPT"); putstr(&x, GPS); close_box(&x, b);
+    moov = open_box(&x, "moov");
+    mvhd = open_box(&x, "mvhd"); put32(&x, 0); put32(&x, 3000000000u); put32(&x, 3000000001u); put32(&x, 1000); put32(&x, 4000);
+    zeros(&x, 80); close_box(&x, mvhd);
+    track(&x, "vide", (uint32_t)data, 16);
+    track(&x, "meta", (uint32_t)data + 16, (uint32_t)strlen(GPS));
+    b = open_box(&x, "udta"); tag(&x, "\251xyz"); tag(&x, "\251mak"); close_box(&x, b);
+    tag(&x, "meta");
+    tag(&x, "XMP_");
+    close_box(&x, moov);
+    tag(&x, "uuid");
+    tag(&x, "udta");
+
+    write_file(path, x.b, x.n);
+    CHECK(tgl_mp4_file_clean(path, &first) == 1 && first == 0);
+    CHECK(read_back(path, back, sizeof back) == x.n && !memcmp(back, x.b, x.n));      /* looking changes nothing */
+    CHECK(tgl_mp4_scrub_file(path) == TGL_OK);
+    CHECK(tgl_mp4_file_clean(path, NULL) == 0);
+    n = read_back(path, back, sizeof back);
+    CHECK(n == x.n && !has(back, n, "+12.34") && !has(back, n, "udta") && !has(back, n, "uuid") && !has(back, n, "XMP_"));
+    CHECK(has(back, n, "PICTUREDATA-KEPT"));
+    CHECK(tgl_mp4_probe(back, n, &info) == TGL_OK && info.has_video && info.width == 400 && info.duration_ms == 4000);
+
+    /* damaged input is refused or handled, never read outside */
+    for (i = 0; i < 3000; i++) {
+        static uint8_t d[sizeof x.b];
+        size_t len = x.n;
+        memcpy(d, x.b, len);
+        if (i % 3 == 0)
+            len = rnd() % x.n;
+        for (k = 0; k < 1 + (int)(rnd() % 6); k++)
+            if (len)
+                d[rnd() % len] = (uint8_t)rnd();
+        write_file(path, d, len);
+        if (tgl_mp4_scrub_file(path) == TGL_OK)
+            CHECK(tgl_mp4_file_clean(path, NULL) == 0);
+    }
+    remove(path);
+}
+
 int main(void)
 {
+    scrubbing();
     unit();
+    three_way();
     hostile();
     puts("mp4 tests passed");
     return 0;

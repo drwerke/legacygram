@@ -16,7 +16,9 @@ typedef NS_ENUM(NSInteger, TGLImageKind) { TGLImageKindPhoto = 0, TGLImageKindAv
                                       TGLImageKindVideoThumb /* the real thumbnail of video message messageID of the open chat peerID (photoID unused) */,
                                       TGLImageKindSticker /* a static WebP sticker: photoID = the document id (the cache key, so one sticker sent ten times is fetched once);
                                                            * messageID / peerID say where to download it from; Fit mode, transparent result */,
-                                      TGLImageKindStickerThumb /* the real thumbnail (WebP or JPEG) of a sticker document, same keys; for Lottie and video stickers */ };
+                                      TGLImageKindStickerThumb /* the real thumbnail (WebP or JPEG) of a sticker document, same keys; for Lottie and video stickers */,
+                                      TGLImageKindStickerSet /* the icon of a sticker set: photoID = the set id. Sticker kinds with messageID 0
+                                                              * are looked up in the sticker library */ };
 /* Fill: the result is exactly `pixels` big (centre crop, optional rounded corners). Fit: the whole picture, longest side
  * at most max(pixels.width, pixels.height), never enlarged. */
 typedef NS_ENUM(NSInteger, TGLImageMode) { TGLImageModeFill = 0, TGLImageModeFit };
@@ -37,6 +39,9 @@ extern NSString *const TGLImagesRetryNotification;
 @property (nonatomic) CGSize pixels;
 @property (nonatomic) CGFloat corner;                  /* Fill: radius in pixels */
 @property (nonatomic, strong) NSData *inlineData;      /* kind Inline: a small JPEG, decoded and blurred, never stored */
+@property (nonatomic) BOOL privateCache;               /* the caller keeps the picture itself: not put into the shared memory cache */
+@property (nonatomic) BOOL thumbnail;                  /* photos: a small grid tile; its own file, the bubble keeps the bigger one */
+@property (nonatomic) BOOL prefetch;                   /* not on screen yet: downloads after everything else */
 - (NSString *)memoryKey;
 @end
 

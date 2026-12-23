@@ -7,7 +7,8 @@ typedef NS_ENUM(NSInteger, TGLMediaStatus) {
     TGLMediaStatusOK = 0,
     TGLMediaStatusNet,          /* network problem: try again when the connection is back */
     TGLMediaStatusFailed,       /* this picture cannot be had (rejected, gone, bad data, too big, stale reference) */
-    TGLMediaStatusAborted       /* logout, reset */
+    TGLMediaStatusAborted,      /* logout, reset */
+    TGLMediaStatusDisk          /* a file could not be written (disk full) */
 };
 
 /* One file to download. Created on the main thread, owned by TGLClient afterwards; completion runs on the CLIENT thread. */
@@ -16,9 +17,13 @@ typedef NS_ENUM(NSInteger, TGLMediaStatus) {
 @property (nonatomic) BOOL avatar;
 @property (nonatomic) BOOL voice;                        /* a voice message of the open chat (peerType/peerID/messageID): the OGG file comes back */
 @property (nonatomic) BOOL video;                        /* a video or round video of the open chat (peerType/peerID/messageID): the file comes back */
+@property (nonatomic) BOOL imageFile;                    /* a photo sent as a file (peerType/peerID/messageID): the original comes back */
+@property (nonatomic, copy) NSString *path;              /* any file of a message, written there as it arrives (completion: data nil) */
 @property (nonatomic) BOOL videoRound;                   /* video: a round video message (lower size limit) */
+@property (nonatomic) BOOL secret;                       /* disappearing media (peerType/peerID/messageID): fetched from the server at once, never cached */
 @property (nonatomic) BOOL sticker;                      /* a static WebP sticker of the open chat (peerType/peerID/messageID) */
 @property (nonatomic) BOOL stickerThumb;                 /* the real thumbnail of a sticker message of the open chat */
+@property (nonatomic) BOOL setThumb;                     /* the icon of sticker set photoID */
 @property (nonatomic) BOOL videoThumb;                   /* the real thumbnail (JPEG) of a video message of the open chat */
 @property (nonatomic, copy) void (^progress)(float);     /* video: 0..1 when the announced size is known; runs on the CLIENT thread, throttled */
 @property (nonatomic) BOOL profile;                      /* one picture of the profile list of peerType/peerID */
@@ -39,12 +44,20 @@ typedef NS_ENUM(NSInteger, TGLMediaStatus) {
 - (void)submitMediaJob:(TGLMediaJob *)job;
 /* Any thread. After it the job's completion is not called (unless it already ran). */
 - (void)cancelMediaJobKey:(NSString *)key;
+/* Any thread. The content of a disappearing message is on screen: recorded at once (also offline), the sender is told when possible. */
+- (void)secretShownPeerType:(NSInteger)peerType peerID:(int64_t)peerID messageID:(int32_t)messageID;
 @end
 
 #import "TGLImages.h"
 @interface TGLImages (Folders)
 /* Picture folder of one server (Caches/org.legacygram/img or img-test). */
 + (NSString *)directoryForTest:(BOOL)test;
+@end
+
+/* Settings > Storage (TGLStorage). Main thread; `done` on the main thread. */
+@interface TGLImages (Storage)
+- (void)clearCache:(void (^)(void))done;
+- (void)trimDiskCache:(void (^)(void))done;
 @end
 
 /* Voice messages: the same sealed cache and the same client-thread loader as the pictures. Main thread. */
@@ -73,6 +86,9 @@ typedef NS_ENUM(NSInteger, TGLMediaStatus) {
  * switch). The bytes are NOT checked here: the caller runs tgl_mp4_probe on them before any player sees them. */
 - (TGLVideoToken *)fetchVideoPeerType:(NSInteger)peerType peerID:(int64_t)peerID messageID:(int32_t)messageID round:(BOOL)round
                              progress:(void (^)(float fraction))progress completion:(void (^)(NSData *file, TGLMediaStatus status))completion;
+/* The original of a photo sent as a file: same contract, same cache rules, same -cancelVideo:. */
+- (TGLVideoToken *)fetchImageFilePeerType:(NSInteger)peerType peerID:(int64_t)peerID messageID:(int32_t)messageID
+                                 progress:(void (^)(float fraction))progress completion:(void (^)(NSData *file, TGLMediaStatus status))completion;
 /* Stops the transfer when nobody else waits for it. */
 - (void)cancelVideo:(TGLVideoToken *)token;
 @end

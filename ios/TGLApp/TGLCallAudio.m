@@ -6,6 +6,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #include "tgl_callaudio.h"
 #include "tgl_resample.h"
+#include "tgl_tone.h"
 
 NSString *const TGLCallAudioDidChangeNotification = @"TGLCallAudioDidChange";
 
@@ -21,6 +22,9 @@ typedef struct {
     int16_t mic[IO_MAX], conv[IO_MAX * 2], pull[IO_MAX], fifo[FIFO_CAP];
     int fifo_n;
     volatile int32_t frames_seen, nonzero_seen;
+    int32_t ringback;             /* atomic */
+    int tone_on;                  /* render callback only */
+    tgl_tone tone;
 } TGLCallIO;
 
 static OSStatus TGLInputCallback(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *unused)
@@ -58,6 +62,12 @@ static OSStatus TGLRenderCallback(void *ref, AudioUnitRenderActionFlags *flags, 
         if (flags) *flags |= kAudioUnitRenderAction_OutputIsSilence;
         return noErr;
     }
+    if (__atomic_load_n(&io->ringback, __ATOMIC_ACQUIRE)) {         /* nobody has answered: there is no voice to play yet */
+        if (!io->tone_on || io->tone.rate != io->hw_rate) { tgl_tone_init(&io->tone, io->hw_rate); io->tone_on = 1; }
+        tgl_tone_render(&io->tone, out, (int)frames);
+        return noErr;
+    }
+    io->tone_on = 0;
     if (!io->rs_out) {
         tgl_callaudio_render((tgl_callaudio *)engine, out, (int)frames);
     } else {                                                        /* pull 10 ms chunks of engine audio until a whole callback is there */
@@ -145,8 +155,15 @@ static OSStatus TGLRenderCallback(void *ref, AudioUnitRenderActionFlags *flags, 
 {
     AVAudioSession *s = [AVAudioSession sharedInstance];
     NSError *e = nil;
-    if ([s respondsToSelector:@selector(overrideOutputAudioPort:error:)])
-        [s overrideOutputAudioPort:_speaker ? AVAudioSessionPortOverrideSpeaker : AVAudioSessionPortOverrideNone error:&e];
+    BOOL loud = _speaker;
+    if (![s respondsToSelector:@selector(overrideOutputAudioPort:error:)]) return;
+    if (!TGLAudioHasEarpiece()) {
+        /* Nothing to choose here, but the route must be said: left alone, voice chat mode looks for an earpiece that is not there.
+         * The override also beats headphones, so it is lifted first to see whether any are connected. */
+        [s overrideOutputAudioPort:AVAudioSessionPortOverrideNone error:&e];
+        loud = !TGLAudioRouteIsExternal();
+    }
+    [s overrideOutputAudioPort:loud ? AVAudioSessionPortOverrideSpeaker : AVAudioSessionPortOverrideNone error:&e];
 }
 
 - (void)setSpeakerOn:(BOOL)on
@@ -240,6 +257,7 @@ static OSStatus TGLRenderCallback(void *ref, AudioUnitRenderActionFlags *flags, 
     [self configureSession];
     if ([self buildUnit]) { _running = YES; _interrupted = NO; }
     else { _running = NO; [self post:TGLCallAudioEventFailed]; }
+    if (_running && !TGLAudioHasEarpiece()) [self applySpeaker];       /* starting the unit may have moved the route */
 }
 
 - (void)startWithEngine:(void *)engine rate:(int)rate
@@ -253,9 +271,12 @@ static OSStatus TGLRenderCallback(void *ref, AudioUnitRenderActionFlags *flags, 
     });
 }
 
+- (void)setRingback:(BOOL)on { __atomic_store_n(&_io->ringback, on ? 1 : 0, __ATOMIC_RELEASE); }
+
 - (void)teardownOnQueue
 {
     TGLCallIO *io = _io;
+    [self setRingback:NO];
     io->engine = NULL;                                    /* the callbacks go quiet first */
     [self disposeUnit];
     if (_running || _interrupted) {

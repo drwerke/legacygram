@@ -41,6 +41,13 @@ typedef enum {
     TGL_CM_END_NO_MEDIA        /* signalling worked but this build has no media layer yet */
 } tgl_cm_end;
 
+/* Numbers only: how the signalling of the current (or last) call fared. A 7.0.0 peer never repeats a message. */
+typedef struct {
+    unsigned received, rejected, dropped, send_failed;   /* dropped: a queue of ours was full; send_failed: failed attempts */
+    unsigned sent, resent, acked;                        /* messages given to the server, further attempts, confirmed by it */
+    unsigned duplicate, unparsed, gave_up;               /* a repeated packet, an unknown message, a send abandoned */
+} tgl_callmgr_sig_stats;
+
 typedef struct {
     tgl_cm_phase phase;
     int outgoing, video;
@@ -48,6 +55,7 @@ typedef struct {
     int have_emoji; uint16_t emoji[4];     /* key verification emoji, valid from CONNECTING on */
     int muted, peer_muted;
     int low_battery, peer_low_battery;     /* MediaState both ways */
+    int camera, peer_camera;               /* our camera is on; the peer said its camera is on */
     int net_state;                         /* TGL_NET_*, meaningful in CONNECTING and ACTIVE */
     tgl_cm_end cause;                      /* ENDED */
     int duration_s;                        /* ACTIVE / ENDED: seconds of talking time */
@@ -82,6 +90,8 @@ typedef struct {
     /* Optional: the network state for the call screen, TGL_NET_* below (a call that was connected and lost its path reports RECONNECTING while
      * tick() keeps answering CONNECTED: the talking clock does not restart). NULL = derived from tick(). */
     int (*net_state)(void *ctx);
+    /* Optional: the user turned the camera on or off (before start() too, for a call that begins with video). */
+    void (*set_video)(void *ctx, int on);
 } tgl_callmedia;
 enum { TGL_NET_CONNECTING = 0, TGL_NET_CONNECTED = 1, TGL_NET_RECONNECTING = 2, TGL_NET_FAILED = 3, TGL_NET_WEAK = 4 /* connected, but a sixth or more of the audio is lost or concealed */ };
 enum { TGL_CALLMEDIA_CONNECTING = 0, TGL_CALLMEDIA_CONNECTED = 1, TGL_CALLMEDIA_FAILED = -1 };
@@ -105,10 +115,14 @@ int tgl_callmgr_start(tgl_callmgr *m, int64_t user_id, int64_t access_hash, int 
 int tgl_callmgr_accept(tgl_callmgr *m, int64_t now_ms);          /* TGL_ERR_CALL_STATE unless RINGING_IN */
 int tgl_callmgr_hangup(tgl_callmgr *m, int64_t now_ms);          /* decline when RINGING_IN, cancel when outgoing, hang up otherwise */
 int tgl_callmgr_set_muted(tgl_callmgr *m, int muted, int64_t now_ms);
+/* Camera on or off (kept and told to the peer in MediaState, with the rotation in degrees it has to apply). Also for the call that
+ * is just being placed or answered. */
+int tgl_callmgr_set_video(tgl_callmgr *m, int on, int rotation, int64_t now_ms);
 int tgl_callmgr_set_low_battery(tgl_callmgr *m, int low, int64_t now_ms);   /* told to the peer in MediaState (the peer shows "battery is low") */
 
 /* For the media layer */
 int tgl_callmgr_send_message(tgl_callmgr *m, const tgl_sig_msg *msg);                 /* build + seal + phone.sendSignalingData (queued) */
 void tgl_callmgr_get(const tgl_callmgr *m, int64_t now_ms, tgl_callmgr_info *out);
+void tgl_callmgr_sig_stats_get(const tgl_callmgr *m, tgl_callmgr_sig_stats *out);
 const char *tgl_cm_end_name(tgl_cm_end e);                       /* short English identifier, for tests and diagnostics (never shown) */
 #endif

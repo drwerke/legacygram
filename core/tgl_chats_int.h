@@ -6,10 +6,50 @@
 #ifndef TGL_CHATS_INT_H
 #define TGL_CHATS_INT_H
 #include "tgl_chats.h"
+#include "tgl_seen.h"
 tgl_client *tgl_chats_x_client(const tgl_chats *s);
 /* Like tgl_client_call (consumes q) but without the flood timer; TGL_ERR_LOGGED_OUT clears the store. */
 int tgl_chats_x_call(tgl_chats *s, tgl_value *q, tgl_value **out);
 void tgl_chats_x_merge_users(tgl_chats *s, const tgl_value *users);      /* Vector<User> from a server answer */
 int tgl_chats_x_is_contact(const tgl_chats *s, int64_t user_id);          /* as the store knows it now */
 void tgl_chats_x_set_contact(tgl_chats *s, int64_t user_id, int on);
+/* For tgl_seen.c: InputPeer / InputChannel of a known chat (NULL: unknown or no access_hash) and its cached app configuration. */
+tgl_value *tgl_chats_x_input_peer(const tgl_chats *s, tgl_peer p);
+tgl_value *tgl_chats_x_input_channel(const tgl_chats *s, tgl_peer p);
+tgl_seen_limits *tgl_chats_x_seen_limits(tgl_chats *s);
+/* For tgl_chats_react.c: the reactions of a stored message (history, remembered chats, dialog row). */
+const tgl_react *tgl_chats_x_reactions(const tgl_chats *s, tgl_peer p, int msg_id);
+void tgl_chats_x_set_reactions(tgl_chats *s, tgl_peer p, int msg_id, const tgl_react *rx);
+/* The sticker library (tgl_stickers.c) hooks into the store: a sticker's expired file reference, a sticker that was sent (it
+ * becomes recent) and the wipe on logout. NULL removes them. */
+typedef struct {
+    void *ctx;
+    int (*refresh)(void *ctx, tgl_sticker_doc *doc);
+    void (*sent)(void *ctx, const tgl_sticker_doc *doc);
+    void (*clear)(void *ctx);
+} tgl_sticker_hooks;
+void tgl_chats_x_set_sticker_hooks(tgl_chats *s, const tgl_sticker_hooks *h);
+/* A Document with a sticker attribute -> doc. 0: not a sticker document. */
+int tgl_chats_x_sticker_doc(const tgl_value *document, tgl_sticker_doc *out);
+/* For tgl_groups.c. A group or channel as the store knows it (0: unknown or not a group). Strings valid until the next call. */
+#define TGL_ADM_NAMES "change_info", "post_messages", "edit_messages", "delete_messages", "ban_users", "invite_users", \
+                      "pin_messages", "add_admins"
+typedef struct {
+    const char *title, *username, *invite;
+    int creator, admin, broadcast, megagroup, left, forbidden, deactivated, def_no_info, def_no_invite;
+    uint32_t adm;                              /* bits in the order of TGL_ADM_NAMES */
+    int64_t migrated;
+} tgl_x_group;
+int tgl_chats_x_group(const tgl_chats *s, tgl_peer p, tgl_x_group *out);
+const char *tgl_chats_x_title(const tgl_chats *s, tgl_peer p);
+tgl_value *tgl_chats_x_input_user(const tgl_chats *s, int64_t id);
+int64_t tgl_chats_x_self(const tgl_chats *s);
+void tgl_chats_x_merge(tgl_chats *s, const tgl_value *users, const tgl_value *chats);
+void tgl_chats_x_merge_chat(tgl_chats *s, const tgl_value *chat);
+void tgl_chats_x_apply(tgl_chats *s, const tgl_value *updates);          /* an Updates object answered by the server */
+void tgl_chats_x_reload(tgl_chats *s, tgl_peer p);                       /* the list (and p's history, if open) must be read again */
+void tgl_chats_x_forget_dialog(tgl_chats *s, tgl_peer p, int left);      /* we left or deleted it: the row goes */
+void tgl_chats_x_set_profile(tgl_chats *s, tgl_peer p, const char *about, const char *invite);   /* NULL: keep */
+void tgl_chats_x_preview_photo(tgl_chats *s, tgl_peer key, const tgl_value *photo);   /* makes it downloadable like a profile picture */
+void tgl_chats_x_add_mentions(tgl_chats *s, tgl_peer p, int delta, int msg_id);
 #endif

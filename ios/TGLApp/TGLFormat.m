@@ -58,6 +58,21 @@ static void TGLFormatReset(void)
     return [gShortDate stringFromDate:d];
 }
 
++ (NSString *)readDate:(NSTimeInterval)ts
+{
+    NSInteger today = [self dayNumber:[[NSDate date] timeIntervalSince1970]];
+    NSInteger day = [self dayNumber:ts];
+    if (day == today) return [NSString stringWithFormat:NSLocalizedString(@"seen.time.today", nil), [self messageTime:ts]];
+    if (day == today - 1) return [NSString stringWithFormat:NSLocalizedString(@"seen.time.yesterday", nil), [self messageTime:ts]];
+    if (!gShortDate) {
+        gShortDate = [[NSDateFormatter alloc] init];
+        [gShortDate setLocale:[NSLocale currentLocale]];
+        [gShortDate setDateStyle:NSDateFormatterShortStyle];
+        [gShortDate setTimeStyle:NSDateFormatterNoStyle];
+    }
+    return [NSString stringWithFormat:@"%@ %@", [gShortDate stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts]], [self messageTime:ts]];
+}
+
 + (NSString *)messageTime:(NSTimeInterval)ts
 {
     if (!gTime) {

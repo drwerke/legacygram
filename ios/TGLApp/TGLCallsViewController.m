@@ -95,13 +95,16 @@ static void TGLDrawDirection(CGContextRef c, CGPoint o, BOOL outgoing, UIColor *
     TGLDrawDirection(UIGraphicsGetCurrentContext(), CGPointMake(x, 33), entry.outgoing, hi ? [UIColor whiteColor] : (entry.missed ? red : grey));
     [TGLEmojiText drawText:what inRect:CGRectMake(x + 17, 32, avail - 17, 18) font:small color:hi ? [UIColor whiteColor] : (entry.missed ? red : grey) maxLines:1];
     date = [TGLFormat dialogDate:[entry.date timeIntervalSince1970]];
-    [TGLEmojiText drawText:date inRect:CGRectMake(b.size.width - dateW - 8, 10, dateW, 18) font:small
-                     color:hi ? [UIColor whiteColor] : (entry.missed ? red : [TGLTheme accentColor]) maxLines:1];
+    /* time and duration end at the same right edge, on the baselines of the name and of the line below it */
+    [hi ? [UIColor whiteColor] : (entry.missed ? red : [TGLTheme accentColor]) set];
+    [date drawInRect:CGRectMake(b.size.width - dateW - 10, 9 + nameFont.ascender - small.ascender, dateW, 18) withFont:small
+       lineBreakMode:NSLineBreakByTruncatingTail alignment:NSTextAlignmentRight];
     if (entry.duration > 0) {
         NSInteger t = entry.duration;
         NSString *d = t >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", (long)(t / 3600), (long)(t / 60 % 60), (long)(t % 60)]
                                 : [NSString stringWithFormat:@"%ld:%02ld", (long)(t / 60), (long)(t % 60)];
-        [TGLEmojiText drawText:d inRect:CGRectMake(b.size.width - dateW - 8, 32, dateW, 18) font:small color:hi ? [UIColor whiteColor] : grey maxLines:1];
+        [hi ? [UIColor whiteColor] : grey set];
+        [d drawInRect:CGRectMake(b.size.width - dateW - 10, 32, dateW, 18) withFont:small lineBreakMode:NSLineBreakByTruncatingTail alignment:NSTextAlignmentRight];
     }
 }
 @end

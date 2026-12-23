@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Legacygram contributors */
 #import "TGLVideoPlayer.h"
+#import "TGLShared.h"
 #import "TGLVideoViewController.h"
 #import "TGLVoicePlayer.h"
+#import "TGLSoftVideo.h"
 #import "TGLImages.h"
 #import "TGLImagesInternal.h"
 #import "TGLAudio.h"
@@ -10,6 +12,7 @@
 #include "tgl_common.h"
 #include "tgl_mp4.h"
 #include <sys/sysctl.h>
+#import "TGLDiagnostics.h"
 
 NSString *const TGLVideoPlayerDidChangeNotification = @"TGLVideoPlayerDidChange";
 NSString *const TGLVideoPlayerTickNotification = @"TGLVideoPlayerTick";
@@ -18,10 +21,21 @@ NSString *const TGLVideoPlayerFailedNotification = @"TGLVideoPlayerFailed";
 static NSString *const kScheme = @"tglvideo";
 static NSString *const kTmpPrefix = @"tglvideo-";
 static void *kStatusContext = &kStatusContext;
+static NSString *const kClasses = @"org.legacygram.video.classes";   /* tgl_vmem: codec classes only, nothing about messages */
+
+/* How long the player may take to become ready, and then to show the first picture of a file that is only worth a try.
+ * In quarters of a second (the timer). */
+enum { kReadyTicks = 48, kFrameTicks = 24 };
+
+static void TGLLoadClasses(tgl_vmem *m)
+{
+    NSData *d = [[NSUserDefaults standardUserDefaults] dataForKey:kClasses];
+    (void)tgl_vmem_load(m, TGLVideoDevice(), (const uint8_t *)[d bytes], [d length]);      /* damaged or none: empty */
+}
 
 /* The decoder class of this device, from the hardware name: 3GS and iPod touch 3 decode Baseline 3.0 up to 640x480, the A4 devices
  * (iPhone 4, iPod touch 4, iPad) Main 3.1 up to 720p, everything newer (and the simulator) High 4.1 up to 1080p. */
-static tgl_vdev TGLVideoDevice(void)
+tgl_vdev TGLVideoDevice(void)
 {
     static tgl_vdev d = TGL_VDEV_A5;
     static dispatch_once_t once;
@@ -125,11 +139,18 @@ static tgl_vdev TGLVideoDevice(void)
     NSString *_lastKey;
     NSMutableSet *_unplayable;
     NSTimer *_timer;
+    NSTimer *_watchTimer;                    /* while preparing, and while a file worth a try has not shown a picture */
+    NSInteger _watchTicks;
+    uint32_t _class;                         /* != 0: the file being played is only worth a try; its class */
+    TGLSoftVideo *_soft;                     /* the CPU path */
+    BOOL _awake;                             /* the screen is being kept on for the CPU path */
+    uint32_t _refused;                       /* class the hardware just refused: recorded again if the CPU plays the file */
+    NSHashTable *_layers;                    /* weak: the layers that show the player */
     __weak UIViewController *_presenter;
     TGLVideoViewController *_viewer;
     BOOL _sessionActive;                     /* audio queue only */
 }
-@synthesize currentKey = _key, player = _player;
+@synthesize currentKey = _key, player = _player, softVideo = _soft;
 
 + (TGLVideoPlayer *)sharedPlayer
 {
@@ -174,6 +195,8 @@ static tgl_vdev TGLVideoDevice(void)
 }
 
 - (BOOL)currentIsRound { return _round; }
+- (BOOL)holdsTemporaryFile { return _key != nil; }
+- (BOOL)hasPicture { return _player != nil || _soft != nil; }
 - (TGLVideoState)stateForKey:(NSString *)key { return (key && _key && [key isEqualToString:_key]) ? _state : TGLVideoStateIdle; }
 - (float)downloadFractionForKey:(NSString *)key { return [self stateForKey:key] == TGLVideoStateDownloading ? _dl : -1; }
 - (BOOL)isUnplayableKey:(NSString *)key { return key && [_unplayable containsObject:key]; }
@@ -182,15 +205,15 @@ static tgl_vdev TGLVideoDevice(void)
 {
     double d;
     if (!key || !_key || ![key isEqualToString:_key]) return 0;
-    d = _item ? CMTimeGetSeconds(_item.duration) : 0;
+    d = _soft ? _soft.duration : _item ? CMTimeGetSeconds(_item.duration) : 0;
     return (d > 0 && d < 86400) ? d : (NSTimeInterval)_message.videoDuration;
 }
 
 - (NSTimeInterval)positionForKey:(NSString *)key
 {
     double p;
-    if (!key || !_key || ![key isEqualToString:_key] || !_player) return 0;
-    p = CMTimeGetSeconds(_player.currentTime);
+    if (!key || !_key || ![key isEqualToString:_key] || ![self hasPicture]) return 0;
+    p = _soft ? _soft.position : CMTimeGetSeconds(_player.currentTime);
     return p > 0 && p < 86400 ? p : 0;
 }
 
@@ -199,6 +222,11 @@ static tgl_vdev TGLVideoDevice(void)
 - (void)updateTimer
 {
     BOOL want = _state == TGLVideoStatePlaying;
+    BOOL awake = want && _soft != nil;               /* AVPlayer keeps the screen on by itself, the CPU path has to ask */
+    if (awake != _awake) {
+        _awake = awake;
+        [UIApplication sharedApplication].idleTimerDisabled = awake;
+    }
     if (want && !_timer) _timer = [NSTimer scheduledTimerWithTimeInterval:0.25 target:self selector:@selector(timerFired:) userInfo:nil repeats:YES];
     if (!want && _timer) { [_timer invalidate]; _timer = nil; }
 }
@@ -228,7 +256,7 @@ static tgl_vdev TGLVideoDevice(void)
 
 - (void)stop
 {
-    BOOL had = _key != nil || _player != nil;
+    BOOL had = _key != nil || [self hasPicture];
     TGLVideoViewController *v = _viewer;
     _gen++;
     [[TGLImages sharedImages] cancelVideo:_fetch];
@@ -237,6 +265,8 @@ static tgl_vdev TGLVideoDevice(void)
     _viewer = nil;
     if (v) [v dismissViewControllerAnimated:YES completion:nil];
     _key = nil; _peer = nil; _message = nil; _data = nil;
+    _class = 0;
+    _refused = 0;
     _state = TGLVideoStateIdle;
     _dl = -1;
     [self updateTimer];
@@ -250,6 +280,9 @@ static tgl_vdev TGLVideoDevice(void)
 
 - (void)dropPlayer
 {
+    [_watchTimer invalidate];
+    _watchTimer = nil;
+    [_layers removeAllObjects];
     if (_item) {
         [_item removeObserver:self forKeyPath:@"status" context:kStatusContext];
         _item = nil;
@@ -257,6 +290,8 @@ static tgl_vdev TGLVideoDevice(void)
     [_player pause];
     _player = nil;
     _source = nil;
+    [_soft stop];
+    _soft = nil;
     if (_tmpPath) {
         [[NSFileManager defaultManager] removeItemAtPath:_tmpPath error:NULL];
         _tmpPath = nil;
@@ -271,6 +306,158 @@ static tgl_vdev TGLVideoDevice(void)
     if ([text length])
         [[NSNotificationCenter defaultCenter] postNotificationName:TGLVideoPlayerFailedNotification object:self
                                                           userInfo:[NSDictionary dictionaryWithObject:text forKey:@"text"]];
+}
+
+/* ---- is it really playing? ---- */
+
++ (void)knownClassesWorking:(int *)works failing:(int *)fails
+{
+    tgl_vmem m;
+    TGLLoadClasses(&m);
+    tgl_vmem_counts(&m, works, fails);
+}
+
++ (void)forgetClasses { [[NSUserDefaults standardUserDefaults] removeObjectForKey:kClasses]; }
+
+/* What the device did with a file that was only worth a try: decides the next one of its class at once. */
+- (void)recordClass:(BOOL)worked
+{
+    if (!_class) return;
+    [self remember:_class worked:worked];
+    [[TGLDiagnostics shared] count:worked ? @"video.ok" : @"video.fail"];
+    _class = 0;
+}
+
+- (void)remember:(uint32_t)cls worked:(BOOL)worked
+{
+    tgl_vmem m;
+    uint8_t blob[TGL_VMEM_BYTES];
+    size_t n;
+    TGLLoadClasses(&m);
+    tgl_vmem_record(&m, cls, worked);
+    n = tgl_vmem_save(&m, TGLVideoDevice(), blob);
+    [[NSUserDefaults standardUserDefaults] setObject:[NSData dataWithBytes:blob length:n] forKey:kClasses];
+}
+
+- (void)startWatch
+{
+    [_watchTimer invalidate];
+    _watchTicks = 0;
+    _watchTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 target:self selector:@selector(watchFired:) userInfo:nil repeats:YES];
+}
+
+- (void)stopWatch
+{
+    [_watchTimer invalidate];
+    _watchTimer = nil;
+}
+
+- (void)watchLayer:(AVPlayerLayer *)layer
+{
+    if (!_layers) _layers = [NSHashTable weakObjectsHashTable];
+    if (layer) [_layers addObject:layer];
+}
+
+/* A layer taken off screen (the cell was reused) says nothing either way. */
+- (BOOL)shownLayers
+{
+    for (AVPlayerLayer *l in [_layers allObjects])
+        if (l.superlayer) return YES;
+    return NO;
+}
+
+- (BOOL)frameShown
+{
+    for (AVPlayerLayer *l in [_layers allObjects])
+        if (l.readyForDisplay) return YES;
+    return NO;
+}
+
+/* The hardware said no to this file: the CPU decoder gets it, once, when it is small enough; else the user is told. */
+- (void)unplayable
+{
+    uint32_t cls = _class;
+    [self recordClass:NO];
+    if (!_soft && [self startSoftware]) {
+        _refused = cls;
+        return;
+    }
+    [self failWithText:NSLocalizedString(@"video.err.device", nil) unplayable:YES];
+}
+
+/* NO when the CPU cannot take the file either; nothing has changed then. */
+- (BOOL)startSoftware
+{
+    TGLSoftVideo *v = _data ? [[TGLSoftVideo alloc] initWithData:_data device:TGLVideoDevice()] : nil;
+    __weak TGLVideoPlayer *weak = self;
+    NSUInteger gen = _gen;
+    if (!v) return NO;
+    [self dropPlayer];
+    _soft = v;
+    _class = 0;
+    _state = TGLVideoStatePreparing;
+    v.ready = ^{ TGLVideoPlayer *s = weak; if (s && s->_gen == gen) [s softReady]; };
+    v.ended = ^{ TGLVideoPlayer *s = weak; if (s && s->_gen == gen) [s softEnded]; };
+    v.failed = ^{
+        TGLVideoPlayer *s = weak;
+        if (s && s->_gen == gen) [s failWithText:NSLocalizedString(@"video.err.device", nil) unplayable:YES];
+    };
+    [self activateSession];
+    [v start];
+    [self updateTimer];
+    [self postChange];
+    return YES;
+}
+
+- (void)softReady
+{
+    if (!_soft || _state != TGLVideoStatePreparing) return;
+    [[TGLDiagnostics shared] count:@"video.sw"];
+    if (_refused) {                          /* the file is good, so the refusal was about its class: that is the second strike */
+        [self remember:_refused worked:NO];
+        _refused = 0;
+    }
+    _state = TGLVideoStatePlaying;
+    [_soft play];
+    [self updateTimer];
+    [self postChange];
+    [self presentViewer];
+}
+
+- (void)softEnded
+{
+    if (!_soft) return;
+    if (_round) { [self stop]; return; }
+    [_soft pause];
+    [_soft seek:0];
+    _state = TGLVideoStatePaused;
+    [self updateTimer];
+    [self postChange];
+}
+
+- (void)presentViewer
+{
+    UIViewController *p = _presenter;
+    if (_round || _viewer) return;
+    if (!p) { [self stop]; return; }
+    _viewer = [[TGLVideoViewController alloc] init];
+    [p presentViewController:_viewer animated:YES completion:nil];
+}
+
+- (void)watchFired:(NSTimer *)t
+{
+    if (_state == TGLVideoStatePreparing) {
+        if (++_watchTicks >= kReadyTicks) [self unplayable];          /* never ready: no endless spinner */
+        return;
+    }
+    if ([self frameShown]) {
+        [self stopWatch];
+        [self recordClass:YES];
+        return;
+    }
+    if (_state != TGLVideoStatePlaying || ++_watchTicks < kFrameTicks) return;       /* a pause does not count */
+    if ([self shownLayers]) [self unplayable];                      /* sound maybe, but no picture */
+    else [self stopWatch];                                           /* nothing on screen: nothing learnt */
 }
 
 - (void)tapMessage:(TGLMessage *)m peer:(TGLPeer *)peer presenter:(UIViewController *)presenter
@@ -292,7 +479,7 @@ static tgl_vdev TGLVideoDevice(void)
     [[TGLVoicePlayer sharedPlayer] stop];                                   /* one sound at a time */
     [self stop];
     if ([_unplayable containsObject:key] || m.videoMime == 3 ||
-        tgl_video_size_ok((int)m.videoWidth, (int)m.videoHeight, TGLVideoDevice()) != TGL_VPLAY_OK) {
+        tgl_video_size_verdict((int)m.videoWidth, (int)m.videoHeight, TGLVideoDevice()) == TGL_VTRY_NEVER) {
         _key = [key copy];                                                   /* fail() needs it to remember the verdict */
         [self failWithText:NSLocalizedString(@"video.err.device", nil) unplayable:YES];
         return;
@@ -339,15 +526,23 @@ static tgl_vdev TGLVideoDevice(void)
 - (void)prepareData:(NSData *)file
 {
     tgl_mp4_info info;
+    tgl_vmem mem;
+    tgl_vtry verdict = TGL_VTRY_NEVER;
     BOOL mov;
-    if (tgl_mp4_probe([file bytes], [file length], &info) != TGL_OK || tgl_video_can_play(&info, TGLVideoDevice()) != TGL_VPLAY_OK) {
-        [self failWithText:NSLocalizedString(@"video.err.device", nil) unplayable:YES];
-        return;
+    if (tgl_mp4_probe([file bytes], [file length], &info) == TGL_OK) {
+        TGLLoadClasses(&mem);
+        verdict = tgl_video_decide(&info, TGLVideoDevice(), &mem);
     }
-    mov = info.brand == TGL_MP4_FOURCC('q', 't', ' ', ' ');
     _data = file;
     _lastData = file;
     _lastKey = [_key copy];
+    if (verdict == TGL_VTRY_NEVER) {                     /* never handed to AVFoundation */
+        if (![self startSoftware]) [self failWithText:NSLocalizedString(@"video.err.device", nil) unplayable:YES];
+        return;
+    }
+    _class = verdict == TGL_VTRY_MAYBE ? tgl_video_class(&info) : 0;
+    if (_class) [[TGLDiagnostics shared] count:@"video.try"];
+    mov = info.brand == TGL_MP4_FOURCC('q', 't', ' ', ' ');
     _source = [[TGLVideoSource alloc] initWithData:file mov:mov];
     [self activateSession];
     [self makeItemFromAsset:nil];
@@ -368,6 +563,7 @@ static tgl_vdev TGLVideoDevice(void)
     [_item addObserver:self forKeyPath:@"status" options:0 context:kStatusContext];
     _player = [AVPlayer playerWithPlayerItem:_item];
     _player.actionAtItemEnd = AVPlayerActionAtItemEndPause;
+    [self startWatch];
     [self postChange];
 }
 
@@ -377,6 +573,7 @@ static tgl_vdev TGLVideoDevice(void)
     NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
                       [NSString stringWithFormat:@"%@%08x.mp4", kTmpPrefix, arc4random()]];
     if (_triedFile || ![_data writeToFile:path options:NSDataWritingFileProtectionComplete error:NULL]) {
+        _class = 0;                                    /* not the decoder's fault */
         [self failWithText:NSLocalizedString(@"video.err.device", nil) unplayable:YES];
         return;
     }
@@ -400,17 +597,11 @@ static tgl_vdev TGLVideoDevice(void)
     if (item.status == AVPlayerItemStatusReadyToPlay) {
         _state = TGLVideoStatePlaying;
         [_player play];
+        if (_class) _watchTicks = 0; else [self stopWatch];
+        [[TGLDiagnostics shared] count:@"video.hw"];
         [self updateTimer];
         [self postChange];
-        if (!_round) {
-            UIViewController *p = _presenter;
-            if (p) {
-                _viewer = [[TGLVideoViewController alloc] init];
-                [p presentViewController:_viewer animated:YES completion:nil];
-            } else {
-                [self stop];
-            }
-        }
+        [self presentViewer];
     } else if (item.status == AVPlayerItemStatusFailed) {
         if (!_triedFile && _data) {                       /* memory source refused: the temporary file, once */
             AVPlayerItem *old = _item;
@@ -420,7 +611,7 @@ static tgl_vdev TGLVideoDevice(void)
             _player = nil;
             [self makeItemFromTemporaryFile];
         } else {
-            [self failWithText:NSLocalizedString(@"video.err.device", nil) unplayable:YES];
+            [self unplayable];
         }
     }
 }
@@ -428,6 +619,9 @@ static tgl_vdev TGLVideoDevice(void)
 - (void)itemEnded:(NSNotification *)n
 {
     if (!_item || [n object] != _item) return;
+    if (_class && [self frameShown]) [self recordClass:YES];     /* shorter than the watch */
+    else if (_class && [self shownLayers]) { [self unplayable]; return; }     /* sound only, over before the watch */
+    [self stopWatch];
     if (_round) { [self stop]; return; }                  /* back to the thumbnail */
     [_player seekToTime:kCMTimeZero];
     _state = TGLVideoStatePaused;
@@ -437,20 +631,24 @@ static tgl_vdev TGLVideoDevice(void)
 
 - (void)itemFailedToEnd:(NSNotification *)n
 {
-    if (_item && [n object] == _item) [self failWithText:NSLocalizedString(@"video.err.fail", nil) unplayable:NO];
+    if (!_item || [n object] != _item) return;
+    if (![self frameShown]) [self unplayable];
+    else [self failWithText:NSLocalizedString(@"video.err.fail", nil) unplayable:NO];
 }
 
 /* ---- controls ---- */
 
 - (void)togglePause
 {
-    if (!_player) return;
+    if (![self hasPicture]) return;
     if (_state == TGLVideoStatePlaying) {
         [_player pause];
+        [_soft pause];
         _state = TGLVideoStatePaused;
     } else if (_state == TGLVideoStatePaused) {
         [self activateSession];
         [_player play];
+        [_soft play];
         _state = TGLVideoStatePlaying;
     } else {
         return;
@@ -462,9 +660,10 @@ static tgl_vdev TGLVideoDevice(void)
 - (void)seekToFraction:(float)f
 {
     double d = [self durationForKey:_key];
-    if (!_player || d <= 0) return;
+    if (![self hasPicture] || d <= 0) return;
     f = f < 0 ? 0 : (f > 1 ? 1 : f);
     [_player seekToTime:CMTimeMakeWithSeconds(d * f, 600)];
+    [_soft seek:d * f];
     [[NSNotificationCenter defaultCenter] postNotificationName:TGLVideoPlayerTickNotification object:self];
 }
 
@@ -512,12 +711,13 @@ static tgl_vdev TGLVideoDevice(void)
 - (void)memoryWarning:(NSNotification *)n
 {
     if (_state == TGLVideoStateIdle) { _lastData = nil; _lastKey = nil; }
+    [_soft memoryWarning];
 }
 
 - (void)chatChanged:(NSNotification *)n
 {
     TGLPeer *open = [TGLChats sharedChats].openPeer;
-    if (_peer && (!open || ![open isEqual:_peer])) [self stop];
+    if (_peer && (!open || ![open isEqual:_peer]) && ![TGLSharedSession isShowingPeer:_peer]) [self stop];
 }
 
 - (void)worldChanged:(NSNotification *)n { [self stop]; _lastData = nil; _lastKey = nil; [_unplayable removeAllObjects]; }

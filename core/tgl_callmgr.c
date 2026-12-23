@@ -5,13 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define IN_N 16
+#define IN_N 96              /* the peer's candidates arrive one per update, all while one of our own requests is waiting */
 #define OUT_N 16
 #define RECENT_N 8
 #define RPC_MS 8000
+#define SIG_TRIES 4                  /* one signalling message: the peer cannot ask for it again */
+#define SIG_RETRY_MS 500             /* then 1 s, 2 s: a connection being made anew needs a moment */
+#define AGAIN_N 8
 
 typedef enum { K_RECEIVED = 1, K_REQUEST, K_ACCEPT, K_CONFIRM, K_DISCARD, K_SIGNAL } req_kind;
-typedef struct { tgl_wbuf w; int kind; } outreq;
+typedef struct { tgl_wbuf w; int kind, tries; int64_t due; } outreq;
 
 struct tgl_callmgr {
     const tgl_schema *s;
@@ -24,10 +27,13 @@ struct tgl_callmgr {
     tgl_callsig sig; int sig_ready;
     tgl_callmedia media; int has_media, media_started, media_connected, net_state;
     tgl_value *inbox[IN_N]; int in_head, in_count;
+    tgl_callmgr_sig_stats sig_st;        /* of the current call */
     outreq out[OUT_N]; int out_head, out_count;
+    outreq again[AGAIN_N]; int nagain;   /* signalling that did not get through, waiting for another attempt */
     int64_t recent[RECENT_N]; int nrecent;     /* ids of calls that ended (or were refused): duplicates of their updates are ignored */
     int ended; tgl_cm_end cause;
     int muted, peer_muted, low_battery, peer_low_battery;
+    int camera, rotation, peer_camera;
     int64_t t_begin_ms, t_talk_ms, t_end_ms;
     int duration_s;
     unsigned rev;
@@ -97,7 +103,7 @@ static int push_out(tgl_callmgr *m, tgl_wbuf *w, int kind)
     outreq *o;
     if (m->out_count >= OUT_N) { tgl_w_free(w); return TGL_ERR_MEM; }
     o = &m->out[(m->out_head + m->out_count) % OUT_N];
-    o->w = *w; o->kind = kind;                 /* the buffer moves */
+    o->w = *w; o->kind = kind; o->tries = 0; o->due = 0;       /* the buffer moves */
     memset(w, 0, sizeof *w);
     m->out_count++;
     return TGL_OK;
@@ -116,6 +122,8 @@ tgl_callmgr *tgl_callmgr_new(const tgl_schema *schema, tgl_callmgr_rpc_fn rpc, v
     return m;
 }
 
+static void drop_again(tgl_callmgr *m);
+
 static void media_stop(tgl_callmgr *m)
 {
     if (m->media_started && m->has_media && m->media.stop) m->media.stop(m->media.ctx);
@@ -132,9 +140,12 @@ static void drop_queues(tgl_callmgr *m)
 void tgl_callmgr_free(tgl_callmgr *m)
 {
     if (!m) return;
+    drop_again(m);
     media_stop(m);
     drop_queues(m);
     if (m->have_call) tgl_call_free(&m->call);
+    memset(&m->sig_st, 0, sizeof m->sig_st);
+    drop_again(m);
     tgl_callsig_wipe(&m->sig);
     tgl_wipe(&m->call, sizeof m->call);
     tgl_wipe(&m->dh, sizeof m->dh);
@@ -260,7 +271,8 @@ static void new_call_object(tgl_callmgr *m)
     for (i = 0; i < m->nvers; i++) vp[i] = m->versions[i];
     tgl_call_set_protocol(&m->call, 65, 92, vp, m->nvers);
     m->have_call = 1; m->ended = 0; m->cause = TGL_CM_END_NONE;
-    m->muted = m->peer_muted = m->peer_low_battery = 0; m->duration_s = 0;
+    m->muted = m->peer_muted = m->low_battery = m->peer_low_battery = 0; m->duration_s = 0;
+    m->camera = m->rotation = m->peer_camera = 0;   /* the app reports the battery again for each call */
     m->t_begin_ms = m->t_talk_ms = m->t_end_ms = 0;
 }
 
@@ -288,6 +300,7 @@ static void on_key(tgl_callmgr *m, int64_t now)
     p.call_id = m->call.id; p.outgoing = m->call.outgoing; p.video = m->call.video; p.p2p_allowed = m->call.p2p_allowed;
     p.key = key; p.version = m->call.sel_version; p.custom_parameters = m->call.custom; p.conn = m->call.conn; p.nconn = m->call.nconn;
     m->media_started = 1;            /* stop() is owed from here on, even if start fails half way */
+    if (m->media.set_video) m->media.set_video(m->media.ctx, m->camera);
     if (m->media.start(m->media.ctx, m, &p, now) != TGL_OK) {
         tgl_wbuf w;
         int act = 0;
@@ -381,7 +394,7 @@ static void consider(tgl_callmgr *m, const tgl_value *u)
 {
     tgl_value *c;
     if (!is(u, "updatePhoneCall") && !is(u, "updatePhoneCallSignalingData")) return;
-    if (m->in_count >= IN_N) return;
+    if (m->in_count >= IN_N) { m->sig_st.dropped++; return; }
     c = vclone(u, 0);
     if (!c) return;
     m->inbox[(m->in_head + m->in_count) % IN_N] = c;
@@ -423,6 +436,20 @@ static void run_one(tgl_callmgr *m, int64_t now)
     m->out_count--;
     if (r.kind != K_DISCARD && (!active(m))) { tgl_w_free(&r.w); return; }     /* the call ended while this waited */
     rc = do_rpc(m, &r.w, r.kind == K_SIGNAL ? 3000 : RPC_MS, &v, err, sizeof err);
+    if (r.kind == K_SIGNAL) {
+        if (rc == TGL_OK) m->sig_st.acked++;
+        else {
+            m->sig_st.send_failed++;
+            /* The same packet again: the peer drops a counter it has seen, so a double is harmless and a loss is not. */
+            if (++r.tries < SIG_TRIES && active(m) && m->nagain < AGAIN_N) {
+                tgl_value_free(v);
+                r.due = now + (SIG_RETRY_MS << (r.tries - 1));
+                m->again[m->nagain++] = r;
+                return;
+            }
+            m->sig_st.gave_up++;
+        }
+    }
     tgl_w_free(&r.w);
     switch (r.kind) {
     case K_REQUEST:
@@ -446,6 +473,25 @@ static void run_one(tgl_callmgr *m, int64_t now)
     tgl_value_free(v);
 }
 
+static void drop_again(tgl_callmgr *m)
+{
+    while (m->nagain > 0) tgl_w_free(&m->again[--m->nagain].w);
+}
+
+static void retry_signals(tgl_callmgr *m, int64_t now)
+{
+    int i = 0;
+    while (i < m->nagain) {
+        outreq r = m->again[i];
+        if (!active(m)) { drop_again(m); return; }
+        if (now < r.due || m->out_count >= OUT_N) { i++; continue; }
+        memmove(&m->again[i], &m->again[i + 1], (size_t)(--m->nagain - i) * sizeof r);
+        m->out[(m->out_head + m->out_count) % OUT_N] = r;
+        m->out_count++;
+        m->sig_st.resent++;
+    }
+}
+
 static void flush(tgl_callmgr *m, int64_t now)
 {
     int guard = 0;
@@ -463,12 +509,19 @@ static void drain_signals(tgl_callmgr *m)
         size_t pn = 0;
         int rc = plain && n <= TGL_CALLSIG_MAX_PACKET ? tgl_callsig_open(&m->sig, pkt, n, plain, n, &pn) : TGL_ERR_PROTO;
         free(pkt);
-        if (rc != TGL_OK) { free(plain); continue; }             /* forged, repeated or malformed: dropped without a word */
+        if (rc != TGL_OK) {                                              /* repeated, forged or malformed */
+            if (rc == TGL_ERR_REPLAY) m->sig_st.duplicate++; else m->sig_st.rejected++;
+            free(plain);
+            continue;
+        }
+        m->sig_st.received++;
         {
             tgl_sig_msg msg;
             int parsed = tgl_sig_parse(plain, pn, &msg) == TGL_OK;
-            if (parsed && msg.type == TGL_SIG_MEDIA_STATE && (msg.muted != m->peer_muted || msg.low_battery != m->peer_low_battery)) {
-                m->peer_muted = msg.muted; m->peer_low_battery = msg.low_battery; touch(m);
+            if (parsed) msg.seq = m->sig.last_open; else m->sig_st.unparsed++;
+            if (parsed && msg.type == TGL_SIG_MEDIA_STATE && (msg.muted != m->peer_muted || msg.low_battery != m->peer_low_battery ||
+                                                              (msg.video_state == TGL_SIG_VIDEO_ACTIVE) != m->peer_camera)) {
+                m->peer_muted = msg.muted; m->peer_low_battery = msg.low_battery; m->peer_camera = msg.video_state == TGL_SIG_VIDEO_ACTIVE; touch(m);
             }
             if (m->media_started && m->media.on_signal) m->media.on_signal(m->media.ctx, m, parsed ? &msg : NULL, plain, pn);
             if (parsed) tgl_sig_free(&msg);
@@ -496,8 +549,15 @@ int tgl_callmgr_send_message(tgl_callmgr *m, const tgl_sig_msg *msg)
     if (rc == TGL_OK) rc = tgl_call_build_signal(&m->call, pkt, kn, &w);
     free(pkt);
     if (rc == TGL_OK) rc = push_out(m, &w, K_SIGNAL);
+    if (rc == TGL_OK) m->sig_st.sent++;
     tgl_w_free(&w);
     return rc;
+}
+
+void tgl_callmgr_sig_stats_get(const tgl_callmgr *m, tgl_callmgr_sig_stats *out)
+{
+    *out = m->sig_st;
+    if (m->have_call) out->dropped += m->call.sig_dropped;
 }
 
 /* ---------- the loop ---------- */
@@ -505,6 +565,7 @@ int tgl_callmgr_step(tgl_callmgr *m, int64_t now)
 {
     int round;
     if (!m) return 0;
+    retry_signals(m, now);
     for (round = 0; round < 8; round++) {
         int did = 0;
         while (m->in_count) {
@@ -514,6 +575,7 @@ int tgl_callmgr_step(tgl_callmgr *m, int64_t now)
             m->in_count--;
             handle_update(m, u, now);
             tgl_value_free(u);
+            drain_signals(m);            /* one at a time, so the call's own queue never fills behind a burst */
             did = 1;
             flush(m, now);               /* receivedCall must go out before anything slow happens */
         }
@@ -629,6 +691,7 @@ static void send_media_state(tgl_callmgr *m)
     tgl_sig_msg msg;
     tgl_sig_init(&msg, TGL_SIG_MEDIA_STATE);
     msg.muted = m->muted; msg.low_battery = m->low_battery;
+    msg.video_state = m->camera ? TGL_SIG_VIDEO_ACTIVE : TGL_SIG_VIDEO_INACTIVE; msg.video_rotation = m->camera ? m->rotation : 0;
     (void)tgl_callmgr_send_message(m, &msg);      /* best effort: the next state change repeats it */
 }
 
@@ -643,6 +706,22 @@ int tgl_callmgr_set_muted(tgl_callmgr *m, int muted, int64_t now)
     if (m->has_media && m->media_started) {
         if (m->media.set_muted) m->media.set_muted(m->media.ctx, muted);
         send_media_state(m);
+    }
+    return TGL_OK;
+}
+
+int tgl_callmgr_set_video(tgl_callmgr *m, int on, int rotation, int64_t now)
+{
+    int changed;
+    (void)now;
+    if (!m || !active(m)) return TGL_ERR_CALL_STATE;
+    on = on ? 1 : 0;
+    changed = on != m->camera || rotation != m->rotation;
+    m->rotation = rotation;
+    if (on != m->camera) { m->camera = on; touch(m); }
+    if (m->has_media && m->media_started) {
+        if (m->media.set_video) m->media.set_video(m->media.ctx, on);    /* also when unchanged: a retry after the governor gave up */
+        if (changed) send_media_state(m);
     }
     return TGL_OK;
 }
@@ -666,7 +745,7 @@ void tgl_callmgr_get(const tgl_callmgr *m, int64_t now, tgl_callmgr_info *o)
     o->rev = m->rev;
     if (!m->have_call) return;
     o->outgoing = m->call.outgoing; o->video = m->call.video; o->peer_id = m->call.peer_id; o->call_id = m->call.bound ? m->call.id : 0;
-    o->muted = m->muted; o->peer_muted = m->peer_muted; o->low_battery = m->low_battery; o->peer_low_battery = m->peer_low_battery; o->net_state = m->net_state;
+    o->muted = m->muted; o->peer_muted = m->peer_muted; o->camera = m->camera; o->peer_camera = m->peer_camera; o->low_battery = m->low_battery; o->peer_low_battery = m->peer_low_battery; o->net_state = m->net_state;
     if (m->ended) {
         o->phase = TGL_CM_ENDED; o->cause = m->cause; o->duration_s = m->duration_s;
         o->elapsed_s = m->t_begin_ms ? (int)((m->t_end_ms - m->t_begin_ms) / 1000) : 0;

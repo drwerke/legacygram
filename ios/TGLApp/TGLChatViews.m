@@ -2,14 +2,22 @@
  * Copyright (C) 2026 Legacygram contributors */
 /* TGLChatViews.m */
 #import "TGLChatViews.h"
+#include "tgl_album.h"
+#import "TGLSecretMedia.h"
 #import "TGLChatsExtras.h"
 #import "TGLImages.h"
 #import "TGLFormat.h"
 #import "TGLTextLayout.h"
 #import "TGLEmojiText.h"
 #import "TGLTheme.h"
+#import "TGLWallpaper.h"
 #import "TGLVoicePlayer.h"
 #import "TGLVideoPlayer.h"
+#import "TGLVideoSurface.h"
+#import "TGLGifView.h"
+#import "TGLGifPlayer.h"
+#import "TGLImageFile.h"
+#import "TGLFileOpener.h"
 #import <QuartzCore/QuartzCore.h>
 #include "tgl_voice.h"
 
@@ -22,6 +30,8 @@ static UIFont *TGLPillFont(void) { return [UIFont boldSystemFontOfSize:12]; }
 static UIFont *TGLFwdTitleFont(void) { return [UIFont systemFontOfSize:12]; }
 static UIFont *TGLFwdNameFont(void) { return [UIFont boldSystemFontOfSize:13]; }
 static const CGFloat kFwdH = 30;                    /* "Forwarded from" + the origin's name */
+static const CGFloat kReactionH = 24;
+static UIFont *TGLReactionFont(void) { return [UIFont systemFontOfSize:15]; }
 
 static UIImage *TGLBubbleImage(BOOL outgoing)
 {
@@ -42,10 +52,15 @@ static UIImage *TGLBubbleImage(BOOL outgoing)
     CGRect _bubbleRect, _pillRect, _nameRect, _failedRect, _fwdRect, _quoteRect;
     CGPoint _textOrigin, _timeOrigin, _statusOrigin;
     UIImage *_statusImage;
-    BOOL _hasPhoto, _timeOnPhoto, _hasVoice, _hasVideo, _bubbleless, _hasSticker;
+    BOOL _hasPhoto, _timeOnPhoto, _hasVoice, _hasVideo, _bubbleless, _hasSticker, _hasImageFile, _hasGif, _hasSecret;
     CGRect _photoRect, _timePillRect, _voiceRect;
+    NSArray *_album, *_tiles;
     NSData *_voiceBars;
+    NSArray *_reactionRects;
+    BOOL _spoilersRevealed;
 }
+@synthesize reactionRects = _reactionRects, spoilersRevealed = _spoilersRevealed;
+@synthesize hasImageFile = _hasImageFile, hasGif = _hasGif, hasSecret = _hasSecret;
 @synthesize hasVideo = _hasVideo, bubbleless = _bubbleless, hasSticker = _hasSticker;
 @synthesize quoteRect = _quoteRect;
 @synthesize fwdRect = _fwdRect, hasVoice = _hasVoice, voiceRect = _voiceRect, voiceBars = _voiceBars;
@@ -64,6 +79,76 @@ static UIImage *TGLBubbleImage(BOOL outgoing)
     r->_showSender = showSender;
     r->_day = day;
     return r;
+}
+
+@synthesize album = _album, tiles = _tiles;
+
++ (TGLChatRow *)albumRowWithMessages:(NSArray *)messages key:(NSString *)key showSender:(BOOL)showSender day:(NSInteger)day
+{
+    TGLMessage *main = [messages objectAtIndex:0];
+    TGLChatRow *r;
+    for (TGLMessage *m in messages)
+        if ([m.caption length]) { main = m; break; }
+    r = [self messageRow:main showSender:showSender day:day];
+    r->_key = [key copy];
+    r->_album = [messages copy];
+    return r;
+}
+
+- (BOOL)containsMessageID:(int32_t)messageID
+{
+    if (!_album) return _message.messageID == messageID;
+    for (TGLMessage *m in _album)
+        if (m.messageID == messageID) return YES;
+    return NO;
+}
+
+- (int32_t)newestMessageID
+{
+    int32_t n = _message.messageID;
+    for (TGLMessage *m in _album) n = MAX(n, m.messageID);
+    return n;
+}
+
+- (TGLChatRow *)tileAtPoint:(CGPoint)point
+{
+    for (TGLChatRow *t in _tiles)
+        if (CGRectContainsPoint(t->_photoRect, point)) return t;
+    return nil;
+}
+
+/* The bubble shows the least advanced state of its items: one failed or one still going out is not hidden by the others. */
+- (TGLSendState)shownSendState
+{
+    TGLSendState s = _message.sendState;
+    for (TGLMessage *m in _album) {
+        if (m.sendState == TGLSendStateFailed) return TGLSendStateFailed;
+        if (m.sendState == TGLSendStatePending) s = TGLSendStatePending;
+    }
+    return s;
+}
+
+/* The mosaic's height for `width`; fills one row object per item (their places are relative until placeTiles:). */
+- (CGFloat)layoutTilesForWidth:(CGFloat)width
+{
+    int w[TGL_ALBUM_TILES], h[TGL_ALBUM_TILES], n = (int)MIN([_album count], (NSUInteger)TGL_ALBUM_TILES), i, total;
+    tgl_tile t[TGL_ALBUM_TILES];
+    NSMutableArray *tiles = [NSMutableArray arrayWithCapacity:n];
+    for (i = 0; i < n; i++) {
+        TGLMessage *m = [_album objectAtIndex:i];
+        w[i] = (int)(m.hasVideo ? m.videoWidth : m.photoWidth);
+        h[i] = (int)(m.hasVideo ? m.videoHeight : m.photoHeight);
+    }
+    total = tgl_album_layout(w, h, n, (int)width, 2, t);
+    for (i = 0; i < n && total > 0; i++) {
+        TGLChatRow *tile = [TGLChatRow messageRow:[_album objectAtIndex:i] showSender:NO day:_day];
+        tile->_hasVideo = tile.message.hasVideo;
+        tile->_hasPhoto = !tile->_hasVideo;
+        tile->_photoRect = CGRectMake(t[i].x, t[i].y, t[i].w, t[i].h);
+        [tiles addObject:tile];
+    }
+    _tiles = tiles;
+    return total;
 }
 
 + (TGLChatRow *)pillRowWithText:(NSString *)text key:(NSString *)key message:(TGLMessage *)m day:(NSInteger)day
@@ -123,6 +208,66 @@ static UIFont *TGLQuoteTextFont(void) { return [UIFont systemFontOfSize:13]; }
     return [NSString stringWithFormat:NSLocalizedString(@"a11y.reply.to", nil), [self quoteName], [self quoteText]];
 }
 
+- (TGLTextLayout *)textLayout:(NSString *)text entities:(NSArray *)entities
+{
+    TGLTextLayout *l = [[TGLTextLayout alloc] initWithText:text entities:entities];
+    l.revealed = _spoilersRevealed;
+    return l;
+}
+
+- (void)setSpoilersRevealed:(BOOL)revealed
+{
+    _spoilersRevealed = revealed;
+    _layout.revealed = revealed;
+}
+
+/* Chips in a line under the bubble (several when they do not fit), on the side the bubble is on. */
+- (void)layoutReactionsForWidth:(CGFloat)W
+{
+    TGLMessage *m = _message;
+    NSMutableArray *rects, *widths;
+    CGFloat maxW = MIN(floor(W * 0.82), 460) - kTail, x = 0, y, left, right;
+    NSUInteger i, start = 0, n = [m.reactions count];
+    BOOL out = m.outgoing;
+    _reactionRects = nil;
+    if (!n) return;
+    rects = [NSMutableArray arrayWithCapacity:n];
+    widths = [NSMutableArray arrayWithCapacity:n];
+    for (TGLReaction *r in m.reactions) {
+        NSString *count = [NSString stringWithFormat:@"%ld", (long)r.count];
+        CGFloat w = 8 + ceil([TGLEmojiText widthOfText:r.emoji font:TGLReactionFont()]) + 4 + ceil([count sizeWithFont:TGLPillFont()].width) + 8;
+        [widths addObject:[NSNumber numberWithFloat:MAX(w, 36)]];
+    }
+    y = CGRectGetMaxY(_bubbleRect) + 2;
+    left = CGRectGetMinX(_bubbleRect) + (_bubbleless || out ? 0 : kTail);
+    right = CGRectGetMaxX(_bubbleRect) - (_bubbleless || !out ? 0 : kTail);
+    for (i = 0; i <= n; i++) {
+        CGFloat w = i < n ? [[widths objectAtIndex:i] floatValue] : 0;
+        if (i == n || (i > start && x + w > maxW)) {                  /* the line is full: place it */
+            CGFloat at = out ? right - (x - 4) : MAX(MIN(left, W - kSide - (x - 4)), kSide);
+            for (; start < i; start++) {
+                CGFloat cw = [[widths objectAtIndex:start] floatValue];
+                [rects addObject:[NSValue valueWithCGRect:CGRectMake(at, y, cw, kReactionH)]];
+                at += cw + 4;
+            }
+            y += kReactionH + 4;
+            x = 0;
+        }
+        x += w + 4;
+    }
+    _reactionRects = rects;
+    _height = MAX(_height, y - 2 + kGap);
+}
+
+- (TGLReaction *)reactionAtPoint:(CGPoint)p
+{
+    NSUInteger i;
+    for (i = 0; i < [_reactionRects count] && i < [_message.reactions count]; i++)
+        if (CGRectContainsPoint(CGRectInset([[_reactionRects objectAtIndex:i] CGRectValue], -2, -4), p))
+            return [_message.reactions objectAtIndex:i];
+    return nil;
+}
+
 - (void)layoutPillForWidth:(CGFloat)W
 {
     CGFloat maxW = MAX(W - 60, 40);
@@ -139,7 +284,8 @@ static UIFont *TGLQuoteTextFont(void) { return [UIFont systemFontOfSize:13]; }
 {
     TGLMessage *m = _message;
     BOOL out = m.outgoing, cap = [m.caption length] > 0, inlineTime = NO;
-    BOOL video = m.hasVideo, round = video && m.videoRound;
+    BOOL video = m.hasVideo && !_album, round = (video || m.photoPending) && m.videoRound;
+    TGLSendState state = [self shownSendState];
     CGFloat maxBubble = MIN(floor(W * 0.82), 460);
     CGFloat boxW = MIN(maxBubble - kTail - 2 * kPhotoPad, 250), boxH = 300;
     CGFloat pw = m.photoWidth, ph = m.photoHeight, k, photoW, photoH, tw, statusW = 0, blockW, bubbleW, bubbleH, x, photoX, photoY;
@@ -147,20 +293,25 @@ static UIFont *TGLQuoteTextFont(void) { return [UIFont systemFontOfSize:13]; }
     CGSize tsz = CGSizeZero;
     NSString *time;
     if (video) { pw = m.videoWidth; ph = m.videoHeight; }
+    if (m.hasGif) { pw = m.gifWidth; ph = m.gifHeight; }
     if (pw < 1 || ph < 1) pw = ph = 200;
     k = MIN(boxW / pw, boxH / ph);
     photoW = MIN(MAX(floor(pw * k + 0.5), 90), boxW);
     photoH = MIN(MAX(floor(ph * k + 0.5), 70), boxH);
     if (round) { photoW = photoH = MIN(boxW, 150); cap = NO; }     /* a small circle, no caption (as in the 2017 client) */
-    _hasPhoto = !video;
+    _hasGif = m.hasGif && !m.secret;
+    if (m.secret) { photoW = MIN(boxW, 190); photoH = m.secretExpired ? 64 : 128; }     /* the cover has its own size */
+    if (_album) { photoW = boxW; photoH = [self layoutTilesForWidth:boxW]; }
+    _hasPhoto = !video && !_hasGif && !m.secret && !_album;
+    _hasSecret = m.secret;
     _hasVideo = video;
     _bubbleless = round && !_showSender && !m.forwarded && m.replyToID == 0;
     _timeString = time = [self timeText];
     tw = ceil([time sizeWithFont:TGLTimeFont()].width);
     _statusImage = nil;
     if (out) {
-        if (m.sendState == TGLSendStatePending) _statusImage = [UIImage imageNamed:@"TGLClockGreen"];
-        else if (m.sendState == TGLSendStateNone) _statusImage = [UIImage imageNamed:m.read ? @"TGLCheckReadGreen" : @"TGLCheckSentGreen"];
+        if (state == TGLSendStatePending) _statusImage = [UIImage imageNamed:@"TGLClockGreen"];
+        else if (state == TGLSendStateNone) _statusImage = [UIImage imageNamed:m.read ? @"TGLCheckReadGreen" : @"TGLCheckSentGreen"];
         statusW = _statusImage ? _statusImage.size.width : 0;
     }
     blockW = tw + (statusW > 0 ? 3 + statusW : 0);
@@ -178,10 +329,11 @@ static UIFont *TGLQuoteTextFont(void) { return [UIFont systemFontOfSize:13]; }
     _photoRect = CGRectMake(photoX, photoY, photoW, photoH);
     _nameRect = CGRectMake(photoX + 3, kGap + kPhotoPad - 1, photoW - 3, kNameH);
     _quoteRect = [self quoteHeight] > 0 ? CGRectMake(photoX + 3, photoY - kQuoteH, photoW - 3, kQuoteH - 3) : CGRectZero;
+    for (TGLChatRow *t in _tiles) t->_photoRect = CGRectOffset(t->_photoRect, photoX, photoY);
     _timeOnPhoto = !cap;
     if (cap) {
         CGFloat capW = photoW - 8, textY = photoY + photoH + 5, timeRight = photoX + 4 + capW;
-        if (!_layout) _layout = [[TGLTextLayout alloc] initWithText:m.caption];
+        if (!_layout) _layout = [self textLayout:m.caption entities:m.entities];
         tsz = [_layout measureWithMaxWidth:capW lastLineWidth:&last];
         inlineTime = (last + 8 + blockW <= capW);
         bubbleH = (textY - kGap) + tsz.height + (inlineTime ? 0 : kTimeH - 2) + kPadBottom;
@@ -195,19 +347,21 @@ static UIFont *TGLQuoteTextFont(void) { return [UIFont systemFontOfSize:13]; }
         _timePillRect = CGRectMake(photoX + photoW - 6 - pillW, photoY + photoH - 6 - 18, pillW, 18);
     }
     _bubbleRect = CGRectMake(x, kGap, bubbleW, bubbleH);
-    _failedRect = (out && m.sendState == TGLSendStateFailed) ? CGRectMake(x - 26, kGap + bubbleH - 22, 20, 20) : CGRectZero;
+    _failedRect = (out && state == TGLSendStateFailed) ? CGRectMake(x - 26, kGap + bubbleH - 22, 20, 20) : CGRectZero;
     _height = bubbleH + 2 * kGap;
     {
         NSMutableString *a = [NSMutableString string];
         if (!out && [m.fromName length] && _showSender) [a appendFormat:@"%@, ", m.fromName];
         if (m.forwarded) [a appendFormat:@"%@ %@, ", NSLocalizedString(@"chat.fwd.from", nil), m.forwardName];
         if (m.replyToID > 0) [a appendFormat:@"%@, ", [self quoteAccessibility]];
-        [a appendString:m.displayText];
+        if (_album) [a appendFormat:NSLocalizedString(@"a11y.album", nil), (long)[_album count]];
+        if (_album) [a appendString:@" "];
+        [a appendString:m.maskedText];
         if (video && m.videoDuration > 0) [a appendFormat:@", %ld:%02ld", (long)(m.videoDuration / 60), (long)(m.videoDuration % 60)];
         [a appendFormat:@", %@", time];
         if (out) {
-            if (m.sendState == TGLSendStateFailed) [a appendFormat:@", %@", NSLocalizedString(@"a11y.failed", nil)];
-            else if (m.sendState == TGLSendStatePending) [a appendFormat:@", %@", NSLocalizedString(@"a11y.sending", nil)];
+            if (state == TGLSendStateFailed) [a appendFormat:@", %@", NSLocalizedString(@"a11y.failed", nil)];
+            else if (state == TGLSendStatePending) [a appendFormat:@", %@", NSLocalizedString(@"a11y.sending", nil)];
             else [a appendFormat:@", %@", (m.read ? NSLocalizedString(@"a11y.read", nil) : NSLocalizedString(@"a11y.sent", nil))];
         }
         _accessibilityText = a;
@@ -259,7 +413,7 @@ static const CGFloat kStickerMax = 160, kStickerMin = 48, kStickerHeaderW = 170;
         if (!out && [m.fromName length] && _showSender) [a appendFormat:@"%@, ", m.fromName];
         if (m.forwarded) [a appendFormat:@"%@ %@, ", NSLocalizedString(@"chat.fwd.from", nil), m.forwardName];
         if (m.replyToID > 0) [a appendFormat:@"%@, ", [self quoteAccessibility]];
-        [a appendString:m.displayText];
+        [a appendString:m.maskedText];
         if ([m.stickerSet length]) [a appendFormat:@", %@", [NSString stringWithFormat:NSLocalizedString(@"sticker.set", nil), m.stickerSet]];
         [a appendFormat:@", %@", time];
         if (out) {
@@ -267,6 +421,84 @@ static const CGFloat kStickerMax = 160, kStickerMin = 48, kStickerHeaderW = 170;
             else if (m.sendState == TGLSendStatePending) [a appendFormat:@", %@", NSLocalizedString(@"a11y.sending", nil)];
             else [a appendFormat:@", %@", (m.read ? NSLocalizedString(@"a11y.read", nil) : NSLocalizedString(@"a11y.sent", nil))];
         }
+        _accessibilityText = a;
+    }
+}
+
+/* A photo sent as a file: thumbnail, file name and size side by side, the caption under them. */
+static const CGFloat kFileThumb = 64, kFileGap = 8;
+
+static NSString *TGLFileDetail(TGLMessage *m)
+{
+    long long bytes = m.hasImage ? m.imageSize : m.fileSize;
+    NSString *size = bytes > 0 ? [NSByteCountFormatter stringFromByteCount:bytes countStyle:NSByteCountFormatterCountStyleFile] : @"";
+    if (m.hasImage && m.imageDownload && m.imageWidth > 0 && m.imageHeight > 0)
+        return [NSString stringWithFormat:@"%@ \u00b7 %ld\u00d7%ld", size, (long)m.imageWidth, (long)m.imageHeight];
+    return size;
+}
+
+static NSString *TGLFileTitle(TGLMessage *m)
+{
+    if ([m.fileName length]) return m.fileName;
+    return NSLocalizedString(m.hasImage ? @"msg.photo" : @"msg.file", nil);
+}
+
+- (void)layoutImageFileForWidth:(CGFloat)W
+{
+    TGLMessage *m = _message;
+    BOOL out = m.outgoing, cap = [m.caption length] > 0, inlineTime = NO;
+    CGFloat maxBubble = MIN(floor(W * 0.82), 460), maxContent = maxBubble - kTail - 2 * kPadX;
+    CGFloat tw, statusW = 0, blockW, nameW = 0, fwdW = 0, textW, header, contentW, bubbleW, bubbleH, x, contentX, y0, last = 0;
+    CGFloat fwdH = m.forwarded ? kFwdH : 0;
+    CGSize tsz = CGSizeZero;
+    NSString *time;
+    _hasImageFile = YES;
+    _timeString = time = [self timeText];
+    tw = ceil([time sizeWithFont:TGLTimeFont()].width);
+    _statusImage = nil;
+    if (out) {
+        if (m.sendState == TGLSendStatePending) _statusImage = [UIImage imageNamed:@"TGLClockGreen"];
+        else if (m.sendState == TGLSendStateNone) _statusImage = [UIImage imageNamed:m.read ? @"TGLCheckReadGreen" : @"TGLCheckSentGreen"];
+        statusW = _statusImage ? _statusImage.size.width : 0;
+    }
+    blockW = tw + (statusW > 0 ? 3 + statusW : 0);
+    if (_showSender) nameW = MIN(maxContent, ceil([TGLEmojiText widthOfText:m.fromName font:TGLNameFont()]));
+    if (m.forwarded)
+        fwdW = MAX([NSLocalizedString(@"chat.fwd.from", nil) sizeWithFont:TGLFwdTitleFont()].width,
+                   MIN(maxContent, [TGLEmojiText widthOfText:m.forwardName font:TGLFwdNameFont()]));
+    textW = ceil(MAX([TGLFileTitle(m) sizeWithFont:TGLNameFont()].width, [TGLFileDetail(m) sizeWithFont:TGLTimeFont()].width));
+    contentW = MAX(kFileThumb + kFileGap + textW, MAX(nameW, ceil(fwdW)));
+    contentW = MAX(contentW, [self quoteWidthWithin:maxContent]);
+    if (cap) {
+        if (!_layout) _layout = [self textLayout:m.caption entities:m.entities];
+        tsz = [_layout measureWithMaxWidth:maxContent lastLineWidth:&last];
+        inlineTime = last + 8 + blockW <= maxContent;
+        contentW = MAX(contentW, MAX(tsz.width, inlineTime ? last + 8 + blockW : blockW));
+    }
+    contentW = ceil(MIN(contentW, maxContent));
+    header = (_showSender ? kNameH : 0) + fwdH + [self quoteHeight];
+    bubbleW = contentW + kTail + 2 * kPadX;
+    bubbleH = kPadTop + header + kFileThumb + (cap ? 4 + tsz.height + (inlineTime ? 0 : kTimeH - 2) : kTimeH) + kPadBottom;
+    x = out ? W - kSide - bubbleW : kSide;
+    contentX = x + (out ? 0 : kTail) + kPadX;
+    y0 = kGap + kPadTop + header;
+    _bubbleRect = CGRectMake(x, kGap, bubbleW, bubbleH);
+    _photoRect = CGRectMake(contentX, y0, kFileThumb, kFileThumb);
+    _voiceRect = CGRectMake(contentX, y0, contentW, kFileThumb);           /* the whole row is the tap target */
+    _textOrigin = CGPointMake(contentX, y0 + kFileThumb + 4);
+    _nameRect = CGRectMake(contentX, kGap + kPadTop - 1, contentW, kNameH);
+    _fwdRect = m.forwarded ? CGRectMake(contentX, kGap + kPadTop - 1 + (_showSender ? kNameH : 0), contentW, kFwdH) : CGRectZero;
+    _quoteRect = [self quoteHeight] > 0 ? CGRectMake(contentX, y0 - kQuoteH, contentW, kQuoteH - 3) : CGRectZero;
+    _timeOrigin = CGPointMake(contentX + contentW - blockW, kGap + bubbleH - kPadBottom - kTimeH + 1);
+    if (statusW > 0) _statusOrigin = CGPointMake(contentX + contentW - statusW, _timeOrigin.y + floor((kTimeH - _statusImage.size.height) / 2) + 1);
+    _failedRect = (out && m.sendState == TGLSendStateFailed) ? CGRectMake(x - 26, kGap + bubbleH - 22, 20, 20) : CGRectZero;
+    _height = bubbleH + 2 * kGap;
+    {
+        NSMutableString *a = [NSMutableString string];
+        if (!out && [m.fromName length] && _showSender) [a appendFormat:@"%@, ", m.fromName];
+        if (m.forwarded) [a appendFormat:@"%@ %@, ", NSLocalizedString(@"chat.fwd.from", nil), m.forwardName];
+        if (m.replyToID > 0) [a appendFormat:@"%@, ", [self quoteAccessibility]];
+        [a appendFormat:@"%@, %@, %@", m.maskedText, TGLFileDetail(m), time];
         _accessibilityText = a;
     }
 }
@@ -335,7 +567,7 @@ static const CGFloat kVoiceBtn = 38, kVoiceGap = 8, kBarW = 2, kBarGap = 1;
         if (!out && [m.fromName length] && _showSender) [a appendFormat:@"%@, ", m.fromName];
         if (m.forwarded) [a appendFormat:@"%@ %@, ", NSLocalizedString(@"chat.fwd.from", nil), m.forwardName];
         if (m.replyToID > 0) [a appendFormat:@"%@, ", [self quoteAccessibility]];
-        [a appendFormat:@"%@, %ld:%02ld, %@", m.displayText, (long)(m.voiceDuration / 60), (long)(m.voiceDuration % 60), time];
+        [a appendFormat:@"%@, %ld:%02ld, %@", m.maskedText, (long)(m.voiceDuration / 60), (long)(m.voiceDuration % 60), time];
         if (!out && m.voiceUnread) [a appendFormat:@", %@", NSLocalizedString(@"a11y.voice.unlistened", nil)];
         if (out) {
             if (m.sendState == TGLSendStateFailed) [a appendFormat:@", %@", NSLocalizedString(@"a11y.failed", nil)];
@@ -349,8 +581,12 @@ static const CGFloat kVoiceBtn = 38, kVoiceGap = 8, kBarW = 2, kBarGap = 1;
 - (void)layoutMessageForWidth:(CGFloat)W
 {
     TGLMessage *m = _message;
-    if (m.hasPhoto || m.hasVideo) {
+    if (m.hasPhoto || m.hasVideo || m.hasGif || m.secret) {
         [self layoutPhotoForWidth:W];
+        return;
+    }
+    if (m.hasImage || m.hasFile) {
+        [self layoutImageFileForWidth:W];
         return;
     }
     if (m.hasSticker) {
@@ -368,7 +604,7 @@ static const CGFloat kVoiceBtn = 38, kVoiceGap = 8, kBarW = 2, kBarGap = 1;
     CGSize tsz;
     NSString *time;
 
-    if (!_layout) _layout = [[TGLTextLayout alloc] initWithText:m.displayText];
+    if (!_layout) _layout = [self textLayout:m.displayText entities:m.displayEntities];
     tsz = [_layout measureWithMaxWidth:maxContent lastLineWidth:&last];
 
     _timeString = time = [self timeText];
@@ -414,7 +650,7 @@ static const CGFloat kVoiceBtn = 38, kVoiceGap = 8, kBarW = 2, kBarGap = 1;
         if (!out && [m.fromName length] && _showSender) [a appendFormat:@"%@, ", m.fromName];
         if (m.forwarded) [a appendFormat:@"%@ %@, ", NSLocalizedString(@"chat.fwd.from", nil), m.forwardName];
         if (m.replyToID > 0) [a appendFormat:@"%@, ", [self quoteAccessibility]];
-        [a appendString:m.displayText];
+        [a appendString:m.maskedText];
         [a appendFormat:@", %@", time];
         if (out) {
             if (m.sendState == TGLSendStateFailed) [a appendFormat:@", %@", NSLocalizedString(@"a11y.failed", nil)];
@@ -429,18 +665,23 @@ static const CGFloat kVoiceBtn = 38, kVoiceGap = 8, kBarW = 2, kBarGap = 1;
 {
     if (W == _layoutWidth && _height > 0) return;
     _layoutWidth = W;
-    if (_kind == TGLRowPill) [self layoutPillForWidth:W]; else [self layoutMessageForWidth:W];
+    if (_kind == TGLRowPill) {
+        [self layoutPillForWidth:W];
+    } else {
+        [self layoutMessageForWidth:W];
+        [self layoutReactionsForWidth:W];
+    }
 }
 
 - (CGFloat)height { return _height; }
 
 - (void)drawText { [_layout drawAtPoint:_textOrigin]; }
 
-- (NSURL *)URLAtPoint:(CGPoint)p
+- (TGLTextHit *)hitAtPoint:(CGPoint)p
 {
     if (_kind != TGLRowMessage || !_layout) return nil;
     if (!CGRectContainsPoint(CGRectInset(_bubbleRect, -4, -4), p)) return nil;
-    return [_layout URLAtPoint:CGPointMake(p.x - _textOrigin.x, p.y - _textOrigin.y)];
+    return [_layout hitAtPoint:CGPointMake(p.x - _textOrigin.x, p.y - _textOrigin.y)];
 }
 @end
 
@@ -508,10 +749,6 @@ static UIImage *TGLWhiteTint(UIImage *img)
 }
 
 /* The time and ticks on a picture without caption. */
-@interface TGLPhotoPill : UIView
-@property (nonatomic, copy) NSString *time;
-@property (nonatomic, strong) UIImage *status;
-@end
 @implementation TGLPhotoPill
 @synthesize time, status;
 - (id)initWithFrame:(CGRect)f
@@ -546,9 +783,6 @@ static UIImage *TGLWhiteTint(UIImage *img)
 @end
 
 /* The upload of a photo being sent: a dark disc over the picture with a ring that fills and a cross (tapping the photo cancels). */
-@interface TGLUploadRing : UIView
-@property (nonatomic) float fraction;
-@end
 @implementation TGLUploadRing
 @synthesize fraction;
 - (id)initWithFrame:(CGRect)f
@@ -685,7 +919,8 @@ static UIImage *TGLWhiteTint(UIImage *img)
     spec.photoID = -m.localID;                           /* a key of its own: never collides with a server photo */
     spec.inlineData = m.photoLocalData;
     spec.pixels = CGSizeMake(row.photoRect.size.width * scale, row.photoRect.size.height * scale);
-    spec.corner = kPhotoCorner * scale;
+    spec.corner = (m.videoRound ? row.photoRect.size.width / 2 : kPhotoCorner) * scale;
+    self.layer.cornerRadius = m.videoRound ? row.photoRect.size.width / 2 : kPhotoCorner;
     _message = m;
     [self applyState:TGLPhotoStateLoaded];
     _ring.center = CGPointMake(self.bounds.size.width / 2, self.bounds.size.height / 2);
@@ -896,7 +1131,7 @@ static UIImage *TGLWhiteTint(UIImage *img)
     TGLImageSpec *spec;
     __weak TGLChatStickerView *weak = self;
     NSUInteger gen = _generation;
-    if (!peer || m.messageID <= 0 || m.stickerID == 0) return;
+    if (!peer || m.stickerID == 0 || (m.messageID <= 0 && m.sendState == TGLSendStateNone)) return;   /* 0: pending, from the library */
     spec = [[TGLImageSpec alloc] init];
     spec.kind = thumb ? TGLImageKindStickerThumb : TGLImageKindSticker;
     spec.mode = TGLImageModeFit;
@@ -1061,6 +1296,24 @@ static NSString *TGLDurationString(NSInteger seconds)
     return [NSString stringWithFormat:@"%ld:%02ld", (long)(seconds / 60), (long)(seconds % 60)];
 }
 
+- (void)drawReactions:(TGLChatRow *)r
+{
+    NSArray *rects = r.reactionRects, *list = r.message.reactions;
+    NSUInteger i;
+    for (i = 0; i < [rects count] && i < [list count]; i++) {
+        TGLReaction *x = [list objectAtIndex:i];
+        CGRect q = [[rects objectAtIndex:i] CGRectValue];
+        CGFloat ew = ceil([TGLEmojiText widthOfText:x.emoji font:TGLReactionFont()]);
+        UIColor *ink = x.mine ? [UIColor whiteColor] : [TGLTheme accentColor];
+        [(x.mine ? [TGLTheme accentColor] : [UIColor colorWithWhite:1 alpha:0.92]) setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:q cornerRadius:q.size.height / 2] fill];
+        [TGLEmojiText drawText:x.emoji inRect:CGRectMake(q.origin.x + 8, q.origin.y + 3, ew + 2, 20) font:TGLReactionFont()
+                         color:ink maxLines:1];
+        [ink set];
+        [[NSString stringWithFormat:@"%ld", (long)x.count] drawAtPoint:CGPointMake(q.origin.x + 12 + ew, q.origin.y + 4) withFont:TGLPillFont()];
+    }
+}
+
 - (void)drawRect:(CGRect)rect
 {
     TGLChatRow *r = _row;
@@ -1158,7 +1411,7 @@ static NSString *TGLDurationString(NSInteger seconds)
 /* ---- video in a bubble ---------------------------------------------------------------------------------- */
 
 /* The disc over a video: a play triangle, or the same crossed out when this device cannot play it. Our own drawing, cached. */
-static UIImage *TGLVideoGlyph(BOOL unplayable)
+UIImage *TGLVideoGlyph(BOOL unplayable)
 {
     static UIImage *images[2];
     UIImage *img = images[unplayable ? 1 : 0];
@@ -1185,9 +1438,6 @@ static UIImage *TGLVideoGlyph(BOOL unplayable)
 }
 
 /* The length (or the time left while a round video plays) in a small dark pill at the top left. */
-@interface TGLVideoTag : UIView
-@property (nonatomic, copy) NSString *text;
-@end
 @implementation TGLVideoTag
 @synthesize text;
 - (id)initWithFrame:(CGRect)f
@@ -1213,7 +1463,7 @@ static UIImage *TGLVideoGlyph(BOOL unplayable)
 
 /* The thumbnail of a video: the blurred inline one at once, the real one when it arrives (both through TGLImages, never decoded here),
  * and on top what the player says: a play disc, the download ring with its cross, a spinner while the file is checked, or, for a round
- * video that plays, the AVPlayerLayer itself clipped to the circle. Everything is decided from the state of TGLVideoPlayer. */
+ * video that plays, the moving picture (TGLVideoSurface) clipped to the circle. Everything is decided from the state of TGLVideoPlayer. */
 @interface TGLChatVideoView : UIView
 - (void)configureForRow:(TGLChatRow *)row;
 - (void)reset;
@@ -1226,7 +1476,7 @@ static UIImage *TGLVideoGlyph(BOOL unplayable)
     TGLUploadRing *_ring;
     TGLVideoTag *_tag;
     TGLImageToken *_thumbToken, *_sharpToken;
-    AVPlayerLayer *_layer;
+    TGLVideoSurface *_surface;
     NSUInteger _generation;
     TGLChatRow *_row;
     NSString *_key;
@@ -1278,8 +1528,8 @@ static UIImage *TGLVideoGlyph(BOOL unplayable)
     _sharpView.image = nil;
     _sharpView.alpha = 0;
     [_spinner stopAnimating];
-    [_layer removeFromSuperlayer];
-    _layer = nil;
+    [_surface removeFromSuperview];
+    _surface = nil;
     _row = nil;
     _key = nil;
 }
@@ -1370,16 +1620,15 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     BOOL inlinePlay;
     if (!_row || !m) return;
     st = _key ? [p stateForKey:_key] : TGLVideoStateIdle;
-    inlinePlay = m.videoRound && (st == TGLVideoStatePlaying || st == TGLVideoStatePaused) && p.player;
-    if (inlinePlay && !_layer) {                        /* the round video plays in its own circle, with sound */
-        _layer = [AVPlayerLayer playerLayerWithPlayer:p.player];
-        _layer.videoGravity = AVLayerVideoGravityResizeAspectFill;
-        _layer.frame = self.bounds;
-        [self.layer insertSublayer:_layer above:_sharpView.layer];
-    } else if (!inlinePlay && _layer) {
-        [_layer removeFromSuperlayer];
-        _layer = nil;
+    inlinePlay = m.videoRound && (st == TGLVideoStatePlaying || st == TGLVideoStatePaused) && p.hasPicture;
+    if (inlinePlay && !_surface) {                      /* the round video plays in its own circle, with sound */
+        _surface = [[TGLVideoSurface alloc] initWithFrame:self.bounds fill:YES round:YES];
+        [self insertSubview:_surface aboveSubview:_sharpView];
+    } else if (!inlinePlay && _surface) {
+        [_surface removeFromSuperview];
+        _surface = nil;
     }
+    [_surface update];
     _ring.hidden = st != TGLVideoStateDownloading;
     if (st == TGLVideoStateDownloading) {
         float f = [p downloadFractionForKey:_key];
@@ -1398,7 +1647,7 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     NSString *t;
     CGFloat w;
     if (!m) return;
-    if (m.videoRound && _layer && _key) t = TGLVideoClock([p durationForKey:_key] - [p positionForKey:_key]);
+    if (m.videoRound && _surface && _key) t = TGLVideoClock([p durationForKey:_key] - [p positionForKey:_key]);
     else t = m.videoDuration > 0 ? TGLVideoClock(m.videoDuration) : nil;
     _tag.hidden = t == nil;
     if (!t || [t isEqualToString:_tag.text]) return;
@@ -1406,6 +1655,141 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     w = ceil([t sizeWithFont:TGLTimeFont()].width) + 14;
     _tag.frame = CGRectMake(m.videoRound ? floor((self.bounds.size.width - w) / 2) : 6, 6, w, 18);
     [_tag setNeedsDisplay];
+}
+@end
+
+/* ---- photo sent as a file ------------------------------------------------------------------------------- */
+
+/* The thumbnail (blurred inline, then the real one), a download ring while the original comes, and the name and size beside it. */
+@interface TGLChatImageFileView : UIView
+- (void)configureForRow:(TGLChatRow *)row;
+- (void)reset;
+@end
+
+@implementation TGLChatImageFileView {
+    UIImageView *_thumbView, *_sharpView;
+    UILabel *_title, *_detail, *_badge;          /* _badge: the ending of a file that has no picture */
+    TGLUploadRing *_ring;
+    TGLImageToken *_thumbToken, *_sharpToken;
+    NSUInteger _generation;
+    TGLChatRow *_row;
+}
+
+- (id)initWithFrame:(CGRect)f
+{
+    self = [super initWithFrame:f];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+        self.isAccessibilityElement = NO;
+        _thumbView = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, kFileThumb, kFileThumb)];
+        _thumbView.backgroundColor = [UIColor colorWithWhite:0.80 alpha:1];
+        _sharpView = [[UIImageView alloc] initWithFrame:_thumbView.frame];
+        _title = [[UILabel alloc] initWithFrame:CGRectZero];
+        _title.font = TGLNameFont();
+        _title.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        _detail = [[UILabel alloc] initWithFrame:CGRectZero];
+        _detail.font = TGLTimeFont();
+        _detail.textColor = [UIColor colorWithWhite:0.45 alpha:1];
+        _title.backgroundColor = _detail.backgroundColor = [UIColor clearColor];
+        _ring = [[TGLUploadRing alloc] initWithFrame:CGRectMake((kFileThumb - 44) / 2, (kFileThumb - 44) / 2, 44, 44)];
+        [self addSubview:_thumbView];
+        [self addSubview:_sharpView];
+        _badge = [[UILabel alloc] initWithFrame:_thumbView.frame];
+        _badge.font = [UIFont boldSystemFontOfSize:14];
+        _badge.textColor = [UIColor whiteColor];
+        _badge.textAlignment = NSTextAlignmentCenter;
+        _badge.backgroundColor = [UIColor clearColor];
+        [self addSubview:_badge];
+        [self addSubview:_ring];
+        [self addSubview:_title];
+        [self addSubview:_detail];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refresh) name:TGLImageFileDidChangeNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refresh) name:TGLFileOpenerDidChangeNotification object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refresh) name:TGLChatsVoiceProgressNotification object:nil];
+    }
+    return self;
+}
+
+- (void)dealloc
+{
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [[TGLImages sharedImages] cancel:_thumbToken];
+    [[TGLImages sharedImages] cancel:_sharpToken];
+}
+
+- (void)reset
+{
+    _generation++;
+    [[TGLImages sharedImages] cancel:_thumbToken];
+    [[TGLImages sharedImages] cancel:_sharpToken];
+    _thumbToken = _sharpToken = nil;
+    _thumbView.image = nil;
+    _sharpView.image = nil;
+    _row = nil;
+}
+
+- (void)requestSpec:(TGLImageSpec *)spec into:(UIImageView *)view token:(TGLImageToken *__strong *)token
+{
+    __weak TGLChatImageFileView *weak = self;
+    __weak UIImageView *target = view;
+    NSUInteger gen = _generation;
+    *token = [[TGLImages sharedImages] requestSpec:spec force:NO completion:^(UIImage *img, TGLImageState st) {
+        TGLChatImageFileView *s = weak;
+        if (!s || s->_generation != gen || !img) return;
+        target.image = img;
+    }];
+}
+
+- (void)configureForRow:(TGLChatRow *)row
+{
+    TGLMessage *m = row.message;
+    TGLPeer *peer = [TGLChats sharedChats].openPeer;
+    CGFloat scale = [UIScreen mainScreen].scale, textW;
+    [self reset];
+    _row = row;
+    self.frame = row.voiceRect;
+    textW = MAX(self.bounds.size.width - kFileThumb - kFileGap, 0);
+    _title.frame = CGRectMake(kFileThumb + kFileGap, 12, textW, 20);
+    _detail.frame = CGRectMake(kFileThumb + kFileGap, 34, textW, 18);
+    _title.text = TGLFileTitle(m);
+    _detail.text = TGLFileDetail(m);
+    _badge.hidden = m.hasImage;
+    _thumbView.backgroundColor = m.hasImage ? [UIColor colorWithWhite:0.80 alpha:1] : [TGLFileOpener badgeColorForName:m.fileName mime:m.fileMime];
+    _badge.text = m.hasImage ? nil : [TGLFileOpener badgeForName:m.fileName mime:m.fileMime];
+    if (peer && [m.imageThumb length]) {
+        TGLImageSpec *thumb = [[TGLImageSpec alloc] init];
+        thumb.kind = TGLImageKindInline;
+        thumb.mode = TGLImageModeFill;
+        thumb.photoID = -(int64_t)(peer.peerID * 37 + m.messageID) - 1;       /* only a memory key */
+        thumb.inlineData = m.imageThumb;
+        thumb.pixels = CGSizeMake(kFileThumb * scale / 4, kFileThumb * scale / 4);
+        [self requestSpec:thumb into:_thumbView token:&_thumbToken];
+    }
+    if (peer && m.imageThumbDownload) {
+        TGLImageSpec *sharp = [[TGLImageSpec alloc] init];
+        sharp.kind = TGLImageKindVideoThumb;                                   /* any document thumbnail */
+        sharp.mode = TGLImageModeFill;
+        sharp.peerType = peer.type;
+        sharp.peerID = peer.peerID;
+        sharp.messageID = m.messageID;
+        sharp.pixels = CGSizeMake(kFileThumb * scale, kFileThumb * scale);
+        [self requestSpec:sharp into:_sharpView token:&_sharpToken];
+    }
+    [self refresh];
+}
+
+- (void)refresh
+{
+    TGLPeer *peer = [TGLChats sharedChats].openPeer;
+    float f;
+    if (!_row) return;
+    if (_row.message.sendState == TGLSendStatePending)                 /* a file of ours going out: the ring is the upload */
+        f = [[TGLChats sharedChats] uploadFractionForMessage:_row.message];
+    else
+        f = peer ? [[TGLFileOpener shared] downloadFractionForPeer:peer messageID:_row.message.messageID] : -1;
+    _ring.hidden = f < 0;
+    if (f >= 0) _ring.fraction = f < 0.05f ? 0.05f : f;
 }
 @end
 
@@ -1417,7 +1801,10 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     TGLChatPhotoView *_photoView;
     TGLChatVoiceView *_voiceView;
     TGLChatVideoView *_videoView;
+    TGLChatImageFileView *_fileView;
     TGLChatStickerView *_stickerView;
+    TGLGifView *_gifView;
+    NSMutableArray *_albumViews;
     BOOL _flash;
 }
 @synthesize row = _row, menuText = _menuText, menuMask, menuMessageID, menuTarget;
@@ -1500,6 +1887,38 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     }
 }
 
+- (void)showGifIfNeeded
+{
+    TGLChatRow *r = _row;
+    if (r && r.kind == TGLRowMessage && r.hasGif) {
+        if (!_gifView) {
+            _gifView = [[TGLGifView alloc] initWithFrame:r.photoRect];
+            [self addSubview:_gifView];
+        }
+        _gifView.hidden = NO;
+        [_gifView configureForRow:r];
+    } else if (_gifView) {
+        [_gifView reset];
+        _gifView.hidden = YES;
+    }
+}
+
+- (void)showImageFileIfNeeded
+{
+    TGLChatRow *r = _row;
+    if (r && r.kind == TGLRowMessage && r.hasImageFile) {
+        if (!_fileView) {
+            _fileView = [[TGLChatImageFileView alloc] initWithFrame:r.voiceRect];
+            [self addSubview:_fileView];
+        }
+        _fileView.hidden = NO;
+        [_fileView configureForRow:r];
+    } else if (_fileView) {
+        [_fileView reset];
+        _fileView.hidden = YES;
+    }
+}
+
 - (void)showStickerIfNeeded
 {
     TGLChatRow *r = _row;
@@ -1516,6 +1935,8 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     }
 }
 
+- (void)cancelImageFile { [_fileView reset]; }
+- (void)cancelGif { [_gifView reset]; }
 - (void)cancelSticker { [_stickerView reset]; }
 - (void)cancelVideo { [_videoView reset]; }
 - (void)cancelVoice { [_voiceView reset]; }
@@ -1526,25 +1947,103 @@ static NSString *TGLVideoClock(NSTimeInterval t)
 }
 
 - (void)retryPhoto { if ([self photoCanRetry]) [_photoView requestSharp:YES]; }
-- (void)cancelPhoto { [_photoView reset]; }
+- (void)cancelPhoto
+{
+    [_photoView reset];
+    for (id v in _albumViews) [v reset];
+}
+
+- (BOOL)retryAlbumTile:(NSUInteger)index
+{
+    id v = index < [_albumViews count] ? [_albumViews objectAtIndex:index] : nil;
+    if (![v isKindOfClass:[TGLChatPhotoView class]] || ([v state] != TGLPhotoStateFailed && [v state] != TGLPhotoStateOffline)) return NO;
+    [v requestSharp:YES];
+    return YES;
+}
+
+/* One picture or video view per tile, reused while the kind fits. */
+- (void)showAlbumIfNeeded
+{
+    NSArray *tiles = _row.kind == TGLRowMessage ? _row.tiles : nil;
+    NSUInteger i;
+    if (!_albumViews) _albumViews = [[NSMutableArray alloc] init];
+    for (i = 0; i < [tiles count]; i++) {
+        TGLChatRow *t = [tiles objectAtIndex:i];
+        Class wanted = t.hasVideo ? [TGLChatVideoView class] : [TGLChatPhotoView class];
+        id v = i < [_albumViews count] ? [_albumViews objectAtIndex:i] : nil;
+        if (![v isMemberOfClass:wanted]) {
+            [v reset];
+            [v removeFromSuperview];
+            v = [[wanted alloc] initWithFrame:t.photoRect];
+            if (i < [_albumViews count]) [_albumViews replaceObjectAtIndex:i withObject:v];
+            else [_albumViews addObject:v];
+            [self addSubview:v];
+        }
+        [v setHidden:NO];
+        [v configureForRow:t];
+    }
+    for (; i < [_albumViews count]; i++) {
+        [[_albumViews objectAtIndex:i] reset];
+        [[_albumViews objectAtIndex:i] setHidden:YES];
+    }
+}
 
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender
 {
     if (action == @selector(copy:)) return (menuMask & TGLMenuCopy) && [_menuText length] > 0;
+    if (action == @selector(tglOpen:)) return (menuMask & TGLMenuOpen) != 0;
+    if (action == @selector(tglPin:)) return (menuMask & TGLMenuPin) != 0;
+    if (action == @selector(tglUnpin:)) return (menuMask & TGLMenuUnpin) != 0;
     if (action == @selector(tglReply:)) return (menuMask & TGLMenuReply) != 0;
     if (action == @selector(tglForward:)) return (menuMask & TGLMenuForward) != 0;
     if (action == @selector(tglEdit:)) return (menuMask & TGLMenuEdit) != 0;
     if (action == @selector(tglDelete:)) return (menuMask & TGLMenuDelete) != 0;
     if (action == @selector(tglMore:)) return (menuMask & TGLMenuMore) != 0;
+    if (action == @selector(tglSeen:)) return (menuMask & TGLMenuSeen) != 0;
+    if (action == @selector(tglListened:)) return (menuMask & TGLMenuListened) != 0;
+    if (action == @selector(tglReadAt:)) return (menuMask & TGLMenuReadAt) != 0;
+    if (action == @selector(tglReact:)) return (menuMask & TGLMenuReact) != 0;
+    if (action == @selector(tglReactions:)) return (menuMask & TGLMenuReactions) != 0;
     return NO;
 }
+- (void)tglPin:(id)sender     { [menuTarget chatCellView:self menuAction:TGLChatMenuPin messageID:menuMessageID]; }
+- (void)tglUnpin:(id)sender   { [menuTarget chatCellView:self menuAction:TGLChatMenuUnpin messageID:menuMessageID]; }
+- (void)tglReact:(id)sender     { [menuTarget chatCellView:self menuAction:TGLChatMenuReact messageID:menuMessageID]; }
+- (void)tglReactions:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuReactions messageID:menuMessageID]; }
+- (void)tglOpen:(id)sender    { [menuTarget chatCellView:self menuAction:TGLChatMenuOpen messageID:menuMessageID]; }
 - (void)tglReply:(id)sender   { [menuTarget chatCellView:self menuAction:TGLChatMenuReply messageID:menuMessageID]; }
 - (void)tglForward:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuForward messageID:menuMessageID]; }
 - (void)tglEdit:(id)sender    { [menuTarget chatCellView:self menuAction:TGLChatMenuEdit messageID:menuMessageID]; }
 - (void)tglDelete:(id)sender  { [menuTarget chatCellView:self menuAction:TGLChatMenuDelete messageID:menuMessageID]; }
 - (void)tglMore:(id)sender    { [menuTarget chatCellView:self menuAction:TGLChatMenuMore messageID:menuMessageID]; }
-- (void)copy:(id)sender { if ([_menuText length]) [UIPasteboard generalPasteboard].string = _menuText; }   /* the only use of the pasteboard */
+- (void)tglSeen:(id)sender     { [menuTarget chatCellView:self menuAction:TGLChatMenuSeen messageID:menuMessageID]; }
+- (void)tglListened:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuSeen messageID:menuMessageID]; }
+- (void)tglReadAt:(id)sender   { [menuTarget chatCellView:self menuAction:TGLChatMenuSeen messageID:menuMessageID]; }
+- (void)copy:(id)sender
+{
+    if (![_menuText length]) return;
+    [UIPasteboard generalPasteboard].string = _menuText;       /* plain text; the core remembers the formatting */
+    [menuTarget chatCellView:self menuAction:TGLChatMenuCopied messageID:menuMessageID];
+}
+
+- (void)drawReactions:(TGLChatRow *)r
+{
+    NSArray *rects = r.reactionRects, *list = r.message.reactions;
+    NSUInteger i;
+    for (i = 0; i < [rects count] && i < [list count]; i++) {
+        TGLReaction *x = [list objectAtIndex:i];
+        CGRect q = [[rects objectAtIndex:i] CGRectValue];
+        CGFloat ew = ceil([TGLEmojiText widthOfText:x.emoji font:TGLReactionFont()]);
+        UIColor *ink = x.mine ? [UIColor whiteColor] : [TGLTheme accentColor];
+        [(x.mine ? [TGLTheme accentColor] : [UIColor colorWithWhite:1 alpha:0.92]) setFill];
+        [[UIBezierPath bezierPathWithRoundedRect:q cornerRadius:q.size.height / 2] fill];
+        [TGLEmojiText drawText:x.emoji inRect:CGRectMake(q.origin.x + 8, q.origin.y + 3, ew + 2, 20) font:TGLReactionFont()
+                         color:ink maxLines:1];
+        [ink set];
+        [[NSString stringWithFormat:@"%ld", (long)x.count] drawAtPoint:CGPointMake(q.origin.x + 12 + ew, q.origin.y + 4) withFont:TGLPillFont()];
+    }
+}
 
 - (void)drawRect:(CGRect)rect
 {
@@ -1556,7 +2055,7 @@ static NSString *TGLVideoClock(NSTimeInterval t)
 
     if (r.kind == TGLRowPill) {
         CGContextRef ctx = UIGraphicsGetCurrentContext();
-        [[UIColor colorWithWhite:0.15 alpha:0.42] setFill];
+        [[UIColor colorWithWhite:0.15 alpha:[TGLWallpaper pillAlpha]] setFill];
         [[UIBezierPath bezierPathWithRoundedRect:r.pillRect cornerRadius:MIN(r.pillRect.size.height / 2, 12)] fill];
         CGContextSetShadowWithColor(ctx, CGSizeMake(0, -1), 0, [UIColor colorWithWhite:0 alpha:0.35].CGColor);
         [[UIColor whiteColor] set];
@@ -1606,12 +2105,15 @@ static NSString *TGLVideoClock(NSTimeInterval t)
                           maxLines:1];
         }
         [r drawText];
+        if (r.hasSecret)
+            TGLSecretDraw(r.photoRect, m, r.timeOnPhoto ? r.timeString : nil, r.timeOnPhoto ? r.statusImage : nil);
         if (!r.timeOnPhoto) {
             [timeColor set];
             [r.timeString drawAtPoint:r.timeOrigin withFont:TGLTimeFont()];
             if (r.statusImage) [r.statusImage drawAtPoint:r.statusOrigin];
         }
         if (!CGRectIsEmpty(r.failedRect)) [[UIImage imageNamed:@"TGLFailed"] drawInRect:r.failedRect];
+        [self drawReactions:r];
     }
 }
 
@@ -1704,9 +2206,12 @@ static UIImage *TGLSelectionImage(BOOL checked)
     [row layoutForWidth:width];
     _chatView.row = row;
     [_chatView showPhotoIfNeeded];
+    [_chatView showAlbumIfNeeded];
     [_chatView showVoiceIfNeeded];
     [_chatView showVideoIfNeeded];
+    [_chatView showImageFileIfNeeded];
     [_chatView showStickerIfNeeded];
+    [_chatView showGifIfNeeded];
     self.accessibilityLabel = row.accessibilityText;
 }
 
@@ -1721,6 +2226,7 @@ static UIImage *TGLSelectionImage(BOOL checked)
         if ([[TGLVideoPlayer sharedPlayer] isUnplayableKey:k]) return NSLocalizedString(@"a11y.video.unplayable", nil);
         return NSLocalizedString(@"a11y.video.play", nil);
     }
+    if (r.hasGif) return NSLocalizedString(@"a11y.video.play", nil);
     if (!r.hasVoice || !peer || r.message.messageID <= 0) return nil;
     return [[TGLVoicePlayer sharedPlayer] stateForKey:[TGLVoicePlayer keyForPeer:peer messageID:r.message.messageID]] == TGLVoiceStatePlaying
         ? NSLocalizedString(@"a11y.voice.pause", nil) : NSLocalizedString(@"a11y.voice.play", nil);
@@ -1733,6 +2239,8 @@ static UIImage *TGLSelectionImage(BOOL checked)
     [_chatView cancelVoice];
     [_chatView cancelVideo];
     [_chatView cancelSticker];
+    [_chatView cancelGif];
+    [_chatView cancelImageFile];
     _selecting = _selected = NO;
     _check.hidden = YES;
 }
@@ -1789,6 +2297,25 @@ static UIImage *TGLPaperclipGlyph(void)
     return img;
 }
 
+/* A camera: the body and the lens to the right. */
+static UIImage *TGLCameraGlyph(void)
+{
+    UIImage *img;
+    UIBezierPath *p;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(24, 22), NO, 0);
+    [[UIColor whiteColor] setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(1, 5, 15, 12) cornerRadius:2.5] fill];
+    p = [UIBezierPath bezierPath];
+    [p moveToPoint:CGPointMake(17, 11)];
+    [p addLineToPoint:CGPointMake(23, 6)];
+    [p addLineToPoint:CGPointMake(23, 16)];
+    [p closePath];
+    [p fill];
+    img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
 @implementation TGLMicButton {
     CGFloat _startX;
     BOOL _active;
@@ -1830,6 +2357,45 @@ static UIImage *TGLPaperclipGlyph(void)
 #define TGL_SEND_W 62.0
 #define TGL_MAX_LINES 5
 
+/* Inside the field: a sticker (a square with a curled corner), or a keyboard while the panel is open. */
+static UIImage *TGLStickerGlyph(BOOL keyboard)
+{
+    CGContextRef c;
+    UIImage *img;
+    int i;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(22, 22), NO, 0);
+    c = UIGraphicsGetCurrentContext();
+    CGContextSetStrokeColorWithColor(c, [UIColor colorWithRed:0.42 green:0.48 blue:0.56 alpha:1].CGColor);
+    CGContextSetFillColorWithColor(c, [UIColor colorWithRed:0.42 green:0.48 blue:0.56 alpha:1].CGColor);
+    CGContextSetLineWidth(c, 1.5);
+    CGContextSetLineJoin(c, kCGLineJoinRound);
+    if (keyboard) {
+        CGContextStrokeRect(c, CGRectMake(1.5, 5, 19, 12.5));
+        for (i = 0; i < 4; i++) {
+            CGContextFillRect(c, CGRectMake(4 + i * 4, 7.5, 2, 2));
+            CGContextFillRect(c, CGRectMake(4 + i * 4, 11, 2, 2));
+        }
+        CGContextFillRect(c, CGRectMake(6, 14.5, 10, 1.5));
+    } else {
+        CGContextMoveToPoint(c, 6, 2.5);
+        CGContextAddArcToPoint(c, 19.5, 2.5, 19.5, 19.5, 4);
+        CGContextAddLineToPoint(c, 19.5, 12);
+        CGContextAddLineToPoint(c, 12, 19.5);
+        CGContextAddArcToPoint(c, 2.5, 19.5, 2.5, 2.5, 4);
+        CGContextAddArcToPoint(c, 2.5, 2.5, 19.5, 2.5, 4);
+        CGContextClosePath(c);
+        CGContextStrokePath(c);
+        CGContextMoveToPoint(c, 19.5, 12);
+        CGContextAddQuadCurveToPoint(c, 12, 12, 12, 19.5);
+        CGContextStrokePath(c);
+    }
+    img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+#define TGL_STICKER_W 32.0
+
 @implementation TGLInputBar {
     UIImageView *_background, *_field;
     UITextView *_textView;
@@ -1844,13 +2410,17 @@ static UIImage *TGLPaperclipGlyph(void)
     UIButton *_cancelReply;
     BOOL _replying;
     TGLMicButton *_micButton;
+    BOOL _micRecordsVideo;
     UIButton *_attachButton;
     BOOL _attachEnabled;
     UIView *_recView, *_recDot;
     UILabel *_recTime, *_recSlide;
     BOOL _recording;
+    UIButton *_stickerButton;
+    BOOL _stickerOpen;
 }
-@synthesize micButton = _micButton, recording = _recording, attachButton = _attachButton, attachEnabled = _attachEnabled;
+@synthesize stickerButton = _stickerButton, stickerPanelOpen = _stickerOpen;
+@synthesize micRecordsVideo = _micRecordsVideo, micButton = _micButton, recording = _recording, attachButton = _attachButton, attachEnabled = _attachEnabled;
 @synthesize textView = _textView, sendButton = _sendButton, blockedText = _blockedText, editText = _editText, cancelEditButton = _cancelEdit;
 @synthesize cancelReplyButton = _cancelReply, replying = _replying;
 
@@ -1910,6 +2480,11 @@ static UIImage *TGLPaperclipGlyph(void)
         [_micButton setImage:TGLMicGlyph() forState:UIControlStateNormal];
         _micButton.accessibilityLabel = NSLocalizedString(@"a11y.voice.record", nil);
         [self addSubview:_micButton];
+
+        _stickerButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_stickerButton setImage:TGLStickerGlyph(NO) forState:UIControlStateNormal];
+        _stickerButton.accessibilityLabel = NSLocalizedString(@"a11y.stickers", nil);
+        [self addSubview:_stickerButton];
 
         _attachButton = [UIButton buttonWithType:UIButtonTypeCustom];
         [_attachButton setImage:TGLPaperclipGlyph() forState:UIControlStateNormal];
@@ -2031,6 +2606,7 @@ static UIImage *TGLPaperclipGlyph(void)
     BOOL mic = !_blockedText && _editText == nil && (!hasText || _recording), attach;
     _micButton.hidden = !mic && !_recording;
     _sendButton.hidden = _blockedText != nil || mic || _recording;
+    _stickerButton.hidden = _blockedText != nil || _editText != nil || _recording;
     attach = _attachEnabled && !_blockedText && _editText == nil && !_recording;
     if (_attachButton.hidden == attach) {                              /* the field makes room for the paperclip, or takes it back */
         _attachButton.hidden = !attach;
@@ -2044,6 +2620,13 @@ static UIImage *TGLPaperclipGlyph(void)
     _attachEnabled = on;
     [self refreshButtons];
     [self setNeedsLayout];
+}
+
+- (void)setMicRecordsVideo:(BOOL)video
+{
+    _micRecordsVideo = video;
+    [_micButton setImage:video ? TGLCameraGlyph() : TGLMicGlyph() forState:UIControlStateNormal];
+    _micButton.accessibilityLabel = video ? NSLocalizedString(@"a11y.video.record", nil) : NSLocalizedString(@"a11y.voice.record", nil);
 }
 
 - (void)setRecording:(BOOL)recording
@@ -2095,6 +2678,17 @@ static UIImage *TGLPaperclipGlyph(void)
     [self setNeedsLayout];
 }
 
+- (void)setStickerPanelOpen:(BOOL)open
+{
+    if (open == _stickerOpen) return;
+    _stickerOpen = open;
+    [_stickerButton setImage:TGLStickerGlyph(open) forState:UIControlStateNormal];
+    _stickerButton.accessibilityLabel = open ? NSLocalizedString(@"a11y.keyboard", nil) : NSLocalizedString(@"a11y.stickers", nil);
+}
+
+/* The room the button takes inside the field (none while editing). */
+- (CGFloat)stickerWidth { return _editText == nil ? TGL_STICKER_W : 0; }
+
 /* The panel above the field: the edit bar or the reply panel (never both). */
 - (CGFloat)editHeight { return (_editText || _replying) && !_blockedText ? TGL_EDIT_BAR_H : 0; }
 
@@ -2106,7 +2700,7 @@ static UIImage *TGLPaperclipGlyph(void)
 {
     UIFont *f = _textView.font;
     CGFloat lineH = ceil(f.lineHeight);
-    CGFloat tw = [self fieldWidthForWidth:w] - 8 - 16;           /* text view inset, then UITextView's own padding */
+    CGFloat tw = [self fieldWidthForWidth:w] - [self stickerWidth] - 8 - 16;           /* text view inset, then UITextView's own padding */
     CGSize s = [[_textView.text stringByAppendingString:@"x"] sizeWithFont:f constrainedToSize:CGSizeMake(MAX(tw, 40), 10000)
                                                               lineBreakMode:NSLineBreakByWordWrapping];
     NSInteger n = (NSInteger)floor(s.height / lineH + 0.5);
@@ -2143,7 +2737,8 @@ static UIImage *TGLPaperclipGlyph(void)
     _cancelReply.frame = CGRectMake(b.size.width - 44, 0, 44, eh);
     _attachButton.frame = CGRectMake(0, b.size.height - 6 - 31, TGL_ATTACH_W, 31);
     _field.frame = CGRectMake(8 + [self attachWidth], 7 + eh, fw, fh);
-    _textView.frame = CGRectMake(12 + [self attachWidth], 7 + 2 + eh, fw - 8, tvH);
+    _textView.frame = CGRectMake(12 + [self attachWidth], 7 + 2 + eh, fw - 8 - [self stickerWidth], tvH);
+    _stickerButton.frame = CGRectMake(CGRectGetMaxX(_field.frame) - TGL_STICKER_W - 2, b.size.height - 6 - 31, TGL_STICKER_W, 31);
     _sendButton.frame = CGRectMake(b.size.width - 8 - TGL_SEND_W, b.size.height - 6 - 29 - 1, TGL_SEND_W, 29);
     _micButton.frame = _sendButton.frame;
     _recView.frame = _field.frame;

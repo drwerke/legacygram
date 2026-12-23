@@ -11,6 +11,8 @@
 #import "TGLImagesInternal.h"
 #import "TGLCache.h"
 #import "TGLKeychain.h"
+#import "TGLStorage.h"
+#include "tgl_diskuse.h"
 #include "tgl_cache.h"
 #include "tgl_crypto.h"
 #include <CommonCrypto/CommonDigest.h>
@@ -21,16 +23,14 @@
 
 NSString *const TGLImagesRetryNotification = @"TGLImagesRetry";
 
-#define TGL_DISK_LIMIT (40u << 20)
 #define TGL_VOICE_CACHE_MAX (1u << 20)      /* a voice file above this stays in memory only */
-#define TGL_VIDEO_CACHE_MAX (6u << 20)      /* a video above this stays in memory only (the cache holds 40 MB of everything) */
-#define TGL_DISK_TARGET (32u << 20)
+#define TGL_VIDEO_CACHE_MAX (6u << 20)      /* a video above this stays in memory only (the cache may hold as little as 20 MB of everything) */
 #define TGL_FAIL_COOLDOWN 20.0
 #define TGL_MAX_SIDE 4096
 #define TGL_MAX_PIXELS (12u << 20)
 
 @implementation TGLMediaJob
-@synthesize key, avatar, profile, voice, video, videoRound, videoThumb, sticker, stickerThumb, progress, lastProgress, peerType, peerID, messageID, photoID, boxW, boxH, priority, requestID, completion;
+@synthesize key, avatar, profile, voice, video, imageFile, videoRound, videoThumb, sticker, stickerThumb, setThumb, path, progress, lastProgress, peerType, peerID, messageID, photoID, boxW, boxH, priority, requestID, completion;
 @end
 
 /* ---- spec ---------------------------------------------------------------------------------------------- */
@@ -40,23 +40,23 @@ NSString *const TGLImagesRetryNotification = @"TGLImagesRetry";
 @end
 
 @implementation TGLImageSpec
-@synthesize kind, mode, peerType, peerID, messageID, photoID, full, pixels, corner, inlineData;
+@synthesize kind, mode, peerType, peerID, messageID, photoID, full, pixels, corner, inlineData, privateCache, thumbnail, prefetch;
 
 - (id)copyWithZone:(NSZone *)z
 {
     TGLImageSpec *s = [[TGLImageSpec alloc] init];
     s.kind = kind; s.mode = mode; s.peerType = peerType; s.peerID = peerID; s.messageID = messageID; s.photoID = photoID;
-    s.full = full; s.pixels = pixels; s.corner = corner; s.inlineData = inlineData;
+    s.full = full; s.pixels = pixels; s.corner = corner; s.inlineData = inlineData; s.privateCache = privateCache; s.thumbnail = thumbnail; s.prefetch = prefetch;
     return s;
 }
 
 - (NSString *)fileKey
 {
-    if (kind == TGLImageKindSticker || kind == TGLImageKindStickerThumb)   /* keyed by the document: the same sticker in many messages is one file */
+    if (kind == TGLImageKindSticker || kind == TGLImageKindStickerThumb || kind == TGLImageKindStickerSet)   /* keyed by the document: the same sticker in many messages is one file */
         return [NSString stringWithFormat:@"%d|%lld", (int)kind, (long long)photoID];
     if (kind == TGLImageKindVideoThumb)       /* keyed by the message: a document has no id of its own in the view */
         return [NSString stringWithFormat:@"%d|%d|%lld|%d", (int)kind, (int)peerType, (long long)peerID, (int)messageID];
-    return [NSString stringWithFormat:@"%d|%lld|%d", (int)kind, (long long)photoID, full ? 1 : 0];
+    return [NSString stringWithFormat:@"%d|%lld|%d", (int)kind, (long long)photoID, full ? 1 : thumbnail ? 2 : 0];
 }
 
 - (NSString *)memoryKey
@@ -105,7 +105,7 @@ static BOOL TGLValidJPEG(NSData *d)
  * decoder's own limits (size, no animation) before the bytes are stored or decoded. */
 static BOOL TGLValidImageData(NSData *d, TGLImageKind kind)
 {
-    if ((kind == TGLImageKindSticker || kind == TGLImageKindStickerThumb) && tgl_webp_sniff((const uint8_t *)[d bytes], [d length]))
+    if ((kind == TGLImageKindSticker || kind == TGLImageKindStickerThumb || kind == TGLImageKindStickerSet) && tgl_webp_sniff((const uint8_t *)[d bytes], [d length]))
         return tgl_webp_probe((const uint8_t *)[d bytes], [d length], NULL, NULL, NULL) == TGL_OK;
     if (kind == TGLImageKindSticker) return NO;
     return TGLValidJPEG(d);
@@ -341,6 +341,8 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
         _q = dispatch_queue_create("org.legacygram.images", DISPATCH_QUEUE_SERIAL);
         _dir = [TGLImages directoryForTest:[TGLClient launchTestServer]];
         [nc addObserver:self selector:@selector(memoryWarning) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+        /* Also when leaving the app: a small footprint is what keeps a connected app from being killed on a 256 MB phone. */
+        [nc addObserver:self selector:@selector(memoryWarning) name:UIApplicationDidEnterBackgroundNotification object:nil];
         [nc addObserver:self selector:@selector(connectionChanged) name:TGLClientConnectionDidChangeNotification object:nil];
     }
     return self;
@@ -449,7 +451,7 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
         completion(hit, TGLImageStateLoaded);
         return nil;
     }
-    if (spec.kind == TGLImageKindSticker || spec.kind == TGLImageKindStickerThumb ? (spec.messageID <= 0 || spec.peerID == 0 || spec.photoID == 0) :
+    if (spec.kind == TGLImageKindSticker || spec.kind == TGLImageKindStickerThumb ? (spec.photoID == 0 || spec.messageID < 0 || (spec.messageID > 0 && spec.peerID == 0)) :
         spec.kind == TGLImageKindVideoThumb ? (spec.messageID <= 0 || spec.peerID == 0) : (spec.kind != TGLImageKindInline && spec.photoID == 0)) {
         completion(nil, TGLImageStateFailed);
         return nil;
@@ -557,7 +559,7 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
     NSArray *obs;
     if ([_entries objectForKey:entry->_key] != entry) return;
     [_entries removeObjectForKey:entry->_key];
-    [_mem setObject:img forKey:entry->_key cost:(NSUInteger)(img.size.width * img.scale * img.size.height * img.scale * 4)];
+    if (!entry->_spec.privateCache) [_mem setObject:img forKey:entry->_key cost:(NSUInteger)(img.size.width * img.scale * img.size.height * img.scale * 4)];
     obs = [entry->_observers copy];
     for (TGLImageToken *t in obs) {
         void (^b)(UIImage *, TGLImageState) = t->_block;
@@ -620,6 +622,7 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
     job.videoThumb = spec.kind == TGLImageKindVideoThumb;
     job.sticker = spec.kind == TGLImageKindSticker;
     job.stickerThumb = spec.kind == TGLImageKindStickerThumb;
+    job.setThumb = spec.kind == TGLImageKindStickerSet;
     job.peerType = spec.peerType;
     job.peerID = spec.peerID;
     job.messageID = spec.messageID;
@@ -632,7 +635,7 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
         job.boxW = (int)MAX(spec.pixels.width, 1);
         job.boxH = (int)MAX(spec.pixels.height, 1);
     }
-    job.priority = spec.full ? 2 : 1;
+    job.priority = spec.prefetch ? 0 : spec.full ? 2 : 1;
     {
         int epoch = [self currentEpoch];
         TGLCache *cache = [[TGLCache alloc] initWithStorage:[TGLKeychain storage] testEnvironment:raw->_test];
@@ -725,6 +728,37 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
         [s->_mem removeAllObjects];
         [s abortVoiceWaits];
         [s abortVideoWaits];
+    });
+}
+
+/* ---- storage screen ---------------------------------------------------------------------------------- */
+
+/* "Clear cache". Unlike the logout wipe nothing is invalidated: the account stays, so requests under way go on and their views
+ * are answered. Deleting and writing both happen on the serial IO queue, so the index and the folder cannot disagree: a
+ * download that ends now is written either before (and deleted) or after, into an empty index. Only the folder of the server in
+ * use goes; the key stays. */
+- (void)clearCache:(void (^)(void))done
+{
+    [_mem removeAllObjects];
+    [_failed removeAllObjects];
+    dispatch_async(_q, ^{
+        if (self->_dir) [[NSFileManager defaultManager] removeItemAtPath:self->_dir error:NULL];
+        self->_index = nil;
+        self->_total = 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self->_mem removeAllObjects];                    /* what was decoded while the files were going */
+            [[NSNotificationCenter defaultCenter] postNotificationName:TGLImagesRetryNotification object:self];
+            if (done) done();
+        });
+    });
+}
+
+- (void)trimDiskCache:(void (^)(void))done
+{
+    dispatch_async(_q, ^{
+        [self loadIndex];
+        [self diskTrimFresh:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{ if (done) done(); });
     });
 }
 
@@ -838,17 +872,42 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
     [self forgetName:name];
     [_index setObject:[NSArray arrayWithObjects:[NSNumber numberWithUnsignedLongLong:bn], [NSDate date], nil] forKey:name];
     _total += bn;
-    if (_total > TGL_DISK_LIMIT) {                           /* least recently used go first */
-        NSArray *names = [_index keysSortedByValueUsingComparator:^NSComparisonResult(id a, id b) {
-            return [[a objectAtIndex:1] compare:[b objectAtIndex:1]];
-        }];
-        for (NSString *n in names) {
-            if (_total <= TGL_DISK_TARGET) break;
-            if ([n isEqualToString:name]) continue;
-            [fm removeItemAtPath:[_dir stringByAppendingPathComponent:n] error:NULL];
-            [self forgetName:n];
+    [self diskTrimFresh:name];
+}
+
+/* Keeps the folder within the chosen size (core/tgl_diskuse.h), and from growing when the device is nearly full. `fresh` is the
+ * file just written, nil when only the limit changed. */
+- (void)diskTrimFresh:(NSString *)fresh
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    uint64_t limit = (uint64_t)[TGLStorage limitMB] << 20;
+    unsigned long long freeBytes = [[[fm attributesOfFileSystemForPath:NSHomeDirectory() error:NULL] objectForKey:NSFileSystemFreeSize] unsignedLongLongValue];
+    NSArray *names;
+    tgl_du_entry *e;
+    uint8_t *drop;
+    size_t i, n, at = TGL_DU_NONE;
+    if (_total <= limit && (!fresh || freeBytes >= TGL_DU_FREE_FLOOR)) return;
+    names = [_index allKeys];
+    n = [names count];
+    if (!n) return;
+    e = malloc(n * sizeof *e);
+    drop = malloc(n);
+    if (e && drop) {
+        for (i = 0; i < n; i++) {
+            NSArray *v = [_index objectForKey:[names objectAtIndex:i]];
+            e[i].size = [[v objectAtIndex:0] unsignedLongLongValue];
+            e[i].used = [[v objectAtIndex:1] timeIntervalSinceReferenceDate];
+            if (fresh && [fresh isEqualToString:[names objectAtIndex:i]]) at = i;
         }
+        if (tgl_du_plan(e, n, limit, freeBytes, at, drop) > 0)
+            for (i = 0; i < n; i++) {
+                if (!drop[i]) continue;
+                [fm removeItemAtPath:[_dir stringByAppendingPathComponent:[names objectAtIndex:i]] error:NULL];
+                [self forgetName:[names objectAtIndex:i]];
+            }
     }
+    free(e);
+    free(drop);
 }
 @end
 
@@ -1089,7 +1148,21 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
 - (TGLVideoToken *)fetchVideoPeerType:(NSInteger)peerType peerID:(int64_t)peerID messageID:(int32_t)messageID round:(BOOL)round
                              progress:(void (^)(float))progress completion:(void (^)(NSData *, TGLMediaStatus))completion
 {
-    NSString *key = [NSString stringWithFormat:@"VD|%ld|%lld|%d", (long)peerType, (long long)peerID, (int)messageID];
+    return [self fetchFileKey:@"VD" image:NO peerType:peerType peerID:peerID messageID:messageID round:round progress:progress completion:completion];
+}
+
+- (TGLVideoToken *)fetchImageFilePeerType:(NSInteger)peerType peerID:(int64_t)peerID messageID:(int32_t)messageID
+                                 progress:(void (^)(float))progress completion:(void (^)(NSData *, TGLMediaStatus))completion
+{
+    return [self fetchFileKey:@"IF" image:YES peerType:peerType peerID:peerID messageID:messageID round:NO progress:progress completion:completion];
+}
+
+/* A document of a message as bytes (a video, or a photo sent as a file; the two keys keep them apart). */
+- (TGLVideoToken *)fetchFileKey:(NSString *)prefix image:(BOOL)image peerType:(NSInteger)peerType peerID:(int64_t)peerID
+                      messageID:(int32_t)messageID round:(BOOL)round progress:(void (^)(float))progress
+                     completion:(void (^)(NSData *, TGLMediaStatus))completion
+{
+    NSString *key = [NSString stringWithFormat:@"%@|%ld|%lld|%d", prefix, (long)peerType, (long long)peerID, (int)messageID];
     TGLVideoToken *t = [[TGLVideoToken alloc] init];
     NSMutableArray *list;
     int64_t uid;
@@ -1117,13 +1190,13 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
         if (ctx && epoch == [self currentEpoch]) d = [self diskReadContext:ctx cache:cache];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (d) [self videoDoneKey:key data:d status:TGLMediaStatusOK epoch:epoch];
-            else [self videoNeedsNetKey:key ctx:ctx cache:cache epoch:epoch peerType:peerType peerID:peerID messageID:messageID round:round];
+            else [self videoNeedsNetKey:key image:image ctx:ctx cache:cache epoch:epoch peerType:peerType peerID:peerID messageID:messageID round:round];
         });
     });
     return t;
 }
 
-- (void)videoNeedsNetKey:(NSString *)key ctx:(NSString *)ctx cache:(TGLCache *)cache epoch:(int)epoch peerType:(NSInteger)peerType
+- (void)videoNeedsNetKey:(NSString *)key image:(BOOL)image ctx:(NSString *)ctx cache:(TGLCache *)cache epoch:(int)epoch peerType:(NSInteger)peerType
                   peerID:(int64_t)peerID messageID:(int32_t)messageID round:(BOOL)round
 {
     TGLMediaJob *job;
@@ -1134,7 +1207,8 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
     }
     job = [[TGLMediaJob alloc] init];
     job.key = key;
-    job.video = YES;
+    job.video = !image;
+    job.imageFile = image;
     job.videoRound = round;
     job.peerType = peerType;
     job.peerID = peerID;

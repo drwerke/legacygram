@@ -28,6 +28,8 @@
 
 /* Same text without the attributes, for code that builds its own attributed string (link detection and so on). */
 + (NSString *)displayTextForText:(NSString *)text;
+/* Same; map is filled with [text length] + 1 uint32_t: the display index of every index of the text. */
++ (NSString *)displayTextForText:(NSString *)text indexMap:(NSMutableData *)map;
 
 /* Adds the run delegates to an attributed string whose content is displayTextForText:font:... of `text` at `fontSize`.
  * Use it when the caller sets its own font, colour and links: it only adds the picture runs. */

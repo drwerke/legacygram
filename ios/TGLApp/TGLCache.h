@@ -8,6 +8,7 @@
  * the first unlock after boot, and explicitly excluded from iCloud and iTunes backups. Nothing is logged. */
 #import <Foundation/Foundation.h>
 #include "tgl_chats.h"
+#include "tgl_stickers.h"
 
 @interface TGLCache : NSObject
 - (id)initWithStorage:(tgl_storage)storage testEnvironment:(BOOL)test;
@@ -25,6 +26,10 @@
 - (BOOL)bookFileExists;       /* tells "no file" from "there, but not readable now" (device not unlocked yet) */
 - (BOOL)writeBookFile:(NSData *)data;
 - (void)removeBookFile;
-/* Deletes the file and the key (logout, reset, logged out); also the address book file. */
+/* The sticker lists (core/tgl_stickers.h), sealed with the same key in a file of their own. load: into an empty library; 1 imported,
+ * 0 nothing to import, -1 the key cannot be read right now. */
+- (int)loadStickers:(tgl_stickers *)stickers userID:(int64_t)userID;
+- (BOOL)saveStickers:(const tgl_stickers *)stickers userID:(int64_t)userID;
+/* Deletes the file and the key (logout, reset, logged out); also the address book and sticker files. */
 - (void)deleteAll;
 @end

@@ -8,6 +8,7 @@
  * Between commands the thread polls the connection so updates and keep-alive work. Connection state is
  * published through notifications. Nothing here logs phone numbers, codes or passwords. */
 #import <Foundation/Foundation.h>
+@class TGLOutVideo, TGLOutFile;
 
 extern NSString *const TGLClientErrorDomain;
 extern NSString *const TGLClientRPCMessageKey;                 /* userInfo: raw rpc_error text, e.g. PHONE_CODE_INVALID */
@@ -74,6 +75,8 @@ typedef NS_ENUM(NSInteger, TGLCodeType) {
 };
 
 /* Immutable snapshot of the login state. Never contains the code or the password. */
+struct tgl_chats;
+
 @interface TGLLoginInfo : NSObject
 @property (nonatomic, readonly) TGLLoginState state;
 @property (nonatomic, readonly, copy) NSString *phone;            /* digits only */
@@ -116,7 +119,14 @@ typedef void (^TGLChatPeerCompletion)(NSInteger peerType, int64_t peerID, NSErro
 typedef NS_ENUM(NSInteger, TGLActionOp) {
     TGLActionEdit, TGLActionDelete, TGLActionForward, TGLActionProfileLocal, TGLActionProfileLoad, TGLActionProfilePhotos,
     TGLActionMute,
-    TGLActionArchive               /* flag = YES: move the peer to the archive, NO: back to the list */
+    TGLActionArchive,              /* flag = YES: move the peer to the archive, NO: back to the list */
+    TGLActionSharedLocal,          /* TGLShared.h: seconds = TGLSharedOp, targetType = list; no network */
+    TGLActionShared,               /* the same, counters and pages from the server; flag = an older page */
+    TGLActionSeen,                 /* TGLSeen.h: targetID = message id (0 = only the limits) */
+    TGLActionGroups,               /* TGLGroups.h: messageIDs = one request dictionary */
+    TGLActionGroupsLocal,          /* the same, no network */
+    TGLActionReactLocal,           /* TGLRich.h: seconds = TGLReactOp, targetID = message id, text = emoji; no network */
+    TGLActionReact                 /* the same, from the server */
 };
 typedef void (^TGLActionCompletion)(id result, NSError *error);
 
@@ -124,11 +134,15 @@ typedef void (^TGLActionCompletion)(id result, NSError *error);
  * start fails at once and the snapshot says so (cause Network); nothing is queued for later. */
 typedef NS_ENUM(NSInteger, TGLCallCommand) { TGLCallCmdStart, TGLCallCmdAccept, TGLCallCmdHangup, TGLCallCmdMute, TGLCallCmdBattery,
                                        TGLCallCmdLogLoad,     /* the call log (Calls tab): flag = YES the next older page, NO the newest page */
-                                       TGLCallCmdLogDelete }; /* userID = the id of the log entry's message */
+                                       TGLCallCmdLogDelete,   /* userID = the id of the log entry's message */
+                                       TGLCallCmdVideo };     /* flag = camera on, userID = the turn in degrees the other side must apply */
 
 @interface TGLClient : NSObject
 + (TGLClient *)sharedClient;
-/* Main thread. userID is used by Start, flag by Mute (muted) and Battery (our battery is low: told to the peer in MediaState). */
+/* The video engine of the calls (a tgl_video *, core/tgl_video.h) while the block runs; not called when there is none. Any thread: it
+ * cannot be freed while the block runs. */
+- (void)withCallVideo:(void (^)(void *video))block;
+/* Main thread. userID is used by Start (flag: a video call) and Accept (flag: answer with video), flag by Mute (muted) and Battery (our battery is low: told to the peer in MediaState). */
 - (void)callCommand:(TGLCallCommand)command userID:(int64_t)userID flag:(BOOL)flag;
 
 @property (nonatomic, readonly) BOOL configured;                  /* YES once keysState is Ready */
@@ -195,6 +209,32 @@ typedef NS_ENUM(NSInteger, TGLCallCommand) { TGLCallCmdStart, TGLCallCmdAccept, 
  * on every retry. `jpeg` is wiped after the core copied it. caption: may be empty, at most 1024 characters. */
 - (void)sendPhoto:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
           peerID:(int64_t)peerID generation:(NSUInteger)generation;
+/* Prepared TGLAlbumItems for the open chat, sent as one album (a lone item as an ordinary photo or video). All become pending or
+ * none does; the items are the client's from here. */
+- (void)sendAlbum:(NSArray *)items caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+           peerID:(int64_t)peerID generation:(NSUInteger)generation completion:(TGLChatOpCompletion)completion;
+/* A file sent as it is, to any chat (it need not be open). A local command; the file is the client's from here, whatever happens.
+ * completion: an error when it could not even become a pending message. */
+- (void)sendFile:(TGLOutFile *)file caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+          peerID:(int64_t)peerID completion:(TGLChatOpCompletion)completion;
+- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+          peerID:(int64_t)peerID generation:(NSUInteger)generation;
+
+/* ---- stickers ---- */
+typedef NS_ENUM(NSInteger, TGLStickerOp) {
+    TGLStickerOpCached,                  /* what is already known (memory and the sealed file), no network */
+    TGLStickerOpSets, TGLStickerOpRecent, TGLStickerOpFaved,         /* one request each, so messages go in between */
+    TGLStickerOpSet,                     /* the contents of set setID */
+    TGLStickerOpResolve,                 /* the set of the sticker message messageID of the open chat */
+    TGLStickerOpInstall                  /* setID + accessHash, as TGLStickerOpResolve returned them */
+};
+/* completion (main thread): a TGLStickerLibrary (TGLStickers.h), nil on error. */
+- (void)stickerOp:(TGLStickerOp)op setID:(int64_t)setID accessHash:(int64_t)accessHash messageID:(int32_t)messageID
+         peerType:(NSInteger)peerType peerID:(int64_t)peerID completion:(TGLActionCompletion)completion;
+/* A sticker of the library for the open chat: a local command like Send (pending at once, same random id on every retry).
+ * completion: only says whether it could be queued. */
+- (void)sendSticker:(int64_t)docID replyTo:(int32_t)replyTo peerType:(NSInteger)peerType peerID:(int64_t)peerID
+         generation:(NSUInteger)generation completion:(TGLActionCompletion)completion;
 
 /* peer: the chat of the messages (Edit, Delete, Forward) or the profile owner. messageIDs: NSNumbers. text: the new text (Edit).
  * target: the chat to forward into. flag: Delete for everyone / Photos: the next page. seconds: Mute (0 unmute, -1 forever). */
@@ -259,4 +299,8 @@ typedef NS_ENUM(NSInteger, TGLWakeReason) { TGLWakeData = 1, TGLWakeTimer = 2, T
 @property (nonatomic, copy) void (^wakeHandler)(TGLWakeReason reason);
 /* Foreground: reconnects automatically if connect was requested. */
 - (void)resume;
+
+/* Runs `work` on the client thread against the chat store (for TGLMore). local: needs no network, also runs offline and in the
+ * background; else the rules of the other network commands. The result of `work` is a TGL_ERR_* code. completion may be nil. */
+- (void)storeLocal:(BOOL)local work:(int (^)(struct tgl_chats *chats))work completion:(TGLChatOpCompletion)completion;
 @end

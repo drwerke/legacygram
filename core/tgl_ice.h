@@ -8,7 +8,9 @@
  * The agent does no I/O: it sends through ops.send, is fed datagrams through tgl_ice_recv and is driven by tgl_ice_tick. That is what lets
  * two agents talk in one process in the tests. Application datagrams (DTLS, SRTP: anything that is not STUN) come out of ops.on_data
  * already de-framed from TURN or the reflector, and go in through tgl_ice_send, which uses the selected pair. Roles: the outgoing side
- * of a call is controlling (as tgcalls NativeNetworkingImpl). Consent / keepalive: a Binding request on the selected pair every 2.5 s.
+ * of a call is controlling (as tgcalls NativeNetworkingImpl). Consent / keepalive: a Binding request on the selected pair every 500 ms,
+ * each with its own transaction id, so the answers also measure the path; a few other working pairs (relays among them) are probed
+ * every 2 s. The controlling side leaves a selected pair that turns out bad (docs/CALLS.md section 6, "leaving a bad path").
  * No logging; the agent never prints an address or a credential. Single thread. */
 #ifndef TGL_ICE_H
 #define TGL_ICE_H
@@ -69,7 +71,21 @@ int tgl_ice_can_send(tgl_ice *ice, int64_t now_ms);
 tgl_ice_state tgl_ice_get_state(const tgl_ice *ice);
 int tgl_ice_selected(const tgl_ice *ice, tgl_cand_type *local, tgl_cand_type *remote, int *via_reflector);  /* 1 when a pair is selected */
 /* Counters for the call diagnostics (numbers only). */
-typedef struct { unsigned pair_switches, consent_sent, consent_fail, turn_refresh, perm_refresh, answers; } tgl_ice_stats;
+typedef struct { unsigned pair_switches, consent_sent, consent_fail, turn_refresh, perm_refresh, answers;
+                 unsigned pairs, last_switch_ms, data_unknown;                        /* switch time: ms after the start, 0 = none */
+                 unsigned quality_switches, quality_reason, quality_loss_pct;
+                 unsigned shunned; } tgl_ice_stats;  /* TGL_ICE_BAD_*, loss seen before the last one */
+enum { TGL_ICE_BAD_NONE = 0, TGL_ICE_BAD_CHECKS, TGL_ICE_BAD_PEER_LOSS, TGL_ICE_BAD_IN_LOSS, TGL_ICE_BAD_SILENT, TGL_ICE_BAD_MUTE };
+/* What the media layer sees of the current path. It cannot judge alone what STUN answers show, and the other way round. */
+typedef struct {
+    int peer_loss_pct;      /* sustained loss of OUR voice in the peer's reports, 0 = none sustained */
+    int in_loss_pct;        /* sustained loss of the peer's voice, 0 = none sustained */
+    int in_silent;          /* the peer is not muted and its voice has stopped */
+    int in_quiet_ms;        /* how long an unmuted peer that was heard has now been quiet, 0 = it is not */
+    int rtcp_silent;        /* a peer that sent RTCP (or reported on our voice) regularly has stopped */
+    int loss_now_pct;       /* the latest figure, whether sustained or not */
+} tgl_ice_media;
+void tgl_ice_media_hint(tgl_ice *ice, const tgl_ice_media *m);
 void tgl_ice_stats_get(const tgl_ice *ice, tgl_ice_stats *out);
 /* Test hooks / diagnostics without addresses. */
 int tgl_ice_nlocal(const tgl_ice *ice);

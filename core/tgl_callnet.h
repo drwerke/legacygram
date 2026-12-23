@@ -40,6 +40,8 @@ typedef struct {
     const char *bind_ip;          /* NULL: any address, and the address of the default route is advertised (tests: "127.0.0.1" for both) */
     int enable_ipv6;              /* default 0 in the zero-initialized struct: tests stay on IPv4; the app sets 1 */
     int fail_ms;                  /* never connected for this long: FAILED (0 = 25000) */
+    int (*test_lose)(void *ctx, int to_port);   /* tests only: 1 = this outgoing datagram is lost on the way */
+    void *test_ctx;
 } tgl_callnet_opts;
 
 tgl_callnet *tgl_callnet_new(const tgl_callnet_cb *cb, const tgl_callnet_opts *opts);   /* NULL on no memory */
@@ -53,12 +55,17 @@ void tgl_callnet_set_ssrc(tgl_callnet *n, uint32_t ssrc);
 /* Builds the RTP header (V=2, our SSRC, next sequence number), protects (SRTP) and sends through the selected path. ext / ext_len: optional
  * header extension elements as negotiated, profile 0xBEDE (RFC 8285 one-byte) when ext_len is a multiple of 4. TGL_ERR_NET when media cannot flow yet. */
 int tgl_callnet_send_rtp(tgl_callnet *n, const uint8_t *payload, size_t len, uint8_t pt, uint32_t ts, int marker, const uint8_t *ext, size_t ext_len, int64_t now_ms);
+/* The same for another stream of ours (video, its retransmissions): the caller numbers its packets itself. */
+int tgl_callnet_send_rtp_as(tgl_callnet *n, uint32_t ssrc, uint16_t seq, const uint8_t *payload, size_t len, uint8_t pt, uint32_t ts, int marker,
+                            const uint8_t *ext, size_t ext_len, int64_t now_ms);
 int tgl_callnet_send_rtcp(tgl_callnet *n, const uint8_t *rtcp, size_t len, int64_t now_ms);   /* a plain compound RTCP packet */
 int tgl_callnet_state(const tgl_callnet *n);                                                    /* TGL_NET_* */
 /* Polled descriptors (for a select / poll that wants to wake on traffic); returns the count. */
 int tgl_callnet_fds(const tgl_callnet *n, int *fds, int max);
-typedef struct { unsigned rtp_in, rtp_out, rtcp_in, drop_auth, drop_replay, drop_other, dtls_in, stun_in; } tgl_callnet_stats;
+typedef struct { unsigned rtp_in, rtp_out, rtcp_in, drop_auth, drop_replay, drop_other, dtls_in, stun_in, drop_early, ready; } tgl_callnet_stats;
 void tgl_callnet_stats_get(const tgl_callnet *n, tgl_callnet_stats *out);
+/* What the media layer sees of the current path (tgl_ice_media in tgl_ice.h). */
+void tgl_callnet_media_hint(tgl_callnet *c, const tgl_ice_media *m);
 void tgl_callnet_ice_stats(const tgl_callnet *n, tgl_ice_stats *out);
 /* Split step for a media thread: pump = all I/O (sockets, ICE, DTLS, SRTP, state; returns TGL_CALLMEDIA_*), flush_signals = send the candidates
  * (client thread only). The tgl_callmedia tick does both. */

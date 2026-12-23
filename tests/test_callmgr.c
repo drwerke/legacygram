@@ -38,7 +38,7 @@ static tgl_value *obj(const char *n) { tgl_value *o = tgl_v_object(S, n); CHECK(
 /* ================================================================== the fake server */
 #define NSIDES 3
 #define MAXQ 64
-#define MAXCALLS 8
+#define MAXCALLS 16
 typedef struct { char v[4][16]; int n; } versions_t;
 typedef struct {
     int64_t id; int caller, callee; int active;
@@ -59,6 +59,8 @@ static uint8_t LAST_SIGNAL[8192]; static size_t LAST_SIGNAL_N; static int LAST_S
 static const char *SERVER_CUSTOM;             /* custom_parameters of the final phoneCall */
 static int ALT;
 static int LOOPBACK;                          /* 1: the final phoneCall lists no server (a real engine must never send to a real address from a test) */
+static int FAIL_SIGNALS;                     /* the next so many sendSignalingData fail (-1: all) */
+static int DROP_SIGNALS;                      /* 1: signalling is accepted by the server but never delivered: the call cannot connect */
 static int TAMPER;                            /* 1: g_a given to the callee is altered, 2: g_b given to the caller, 3: the fingerprint */
 
 static void dh_reply_random(uint8_t *r) { size_t i; for (i = 0; i < 256; i++) r[i] = (uint8_t)(i * 5 + (size_t)N_DH); }
@@ -263,13 +265,18 @@ static int srv_rpc(void *ctx, const tgl_wbuf *req, int timeout_ms, tgl_value **o
         const tgl_value *d = tgl_get(q, "data");
         tgl_value *u = obj("updatePhoneCallSignalingData");
         N_SIGNAL++;
+        if (FAIL_SIGNALS) {                          /* FLOOD_WAIT, a transient -404: the server never got it */
+            if (FAIL_SIGNALS > 0) FAIL_SIGNALS--;
+            snprintf(err, errn, "FLOOD_WAIT_1"); tgl_value_free(q); tgl_value_free(u); return TGL_ERR_RPC;
+        }
         c = find_call(peer_call_id(q, "peer.id"));
         CHECK(c && c->active && d && d->nbytes <= sizeof LAST_SIGNAL);
         memcpy(LAST_SIGNAL, d->bytes, d->nbytes); LAST_SIGNAL_N = d->nbytes;
         LAST_SIGNAL_TO = mi == c->caller ? c->callee : c->caller; LAST_SIGNAL_CALL = c->id;
         S_(u, "phone_call_id", tgl_v_int(c->id)); S_(u, "data", tgl_v_bytes(d->bytes, d->nbytes));
         CHECK(SIDE[LAST_SIGNAL_TO].nq < MAXQ);
-        SIDE[LAST_SIGNAL_TO].q[SIDE[LAST_SIGNAL_TO].nq++] = u;
+        if (DROP_SIGNALS) tgl_value_free(u);
+        else SIDE[LAST_SIGNAL_TO].q[SIDE[LAST_SIGNAL_TO].nq++] = u;
         { tgl_value *b = tgl_v_bool(1); *out = b; }
     } else {
         fprintf(stderr, "unexpected method %s\n", name);
@@ -352,7 +359,7 @@ static void reset_world(int with_media)
     }
     NCALLS = 0; N_DH = N_CFG = N_REQ = N_RECEIVED = N_ACCEPT = N_CONFIRM = N_DISCARD = N_SIGNAL = 0;
     LAST_DISCARD_REASON = -1; LAST_DISCARD_ID = 0; FAIL_REQUEST = NULL; NET_DOWN_FOR_ALL = 0; SERVER_CUSTOM = NULL;
-    LAST_SIGNAL_N = 0; LAST_SIGNAL_TO = -1; TAMPER = 0;
+    LAST_SIGNAL_N = 0; LAST_SIGNAL_TO = -1; TAMPER = 0; DROP_SIGNALS = 0;
     NOW = 1000000;
 }
 static void run_ms(int ms)
@@ -642,6 +649,61 @@ static void test_reentrant_updates(void)
     run_ms(100);
 }
 
+/* A 7.0.0 peer never repeats a message. A burst of them (a candidate per message, then its offer) that arrives while our own
+ * thread is busy must reach the media layer whole: with queues of 16 the offer at the end was lost, and with it the peer's voice. */
+static void test_signal_burst(void)
+{
+    tgl_sig_msg msg;
+    tgl_callmgr_sig_stats ss;
+    int i, before;
+    reset_world(1);
+    start_call(A, B);
+    run_ms(300);
+    CHECK(tgl_callmgr_accept(SIDE[B].m, NOW) == TGL_OK);
+    run_ms(1500);
+    CHECK(info(A).phase == TGL_CM_ACTIVE);
+    before = STUB[A].nsig;
+    tgl_sig_init(&msg, TGL_SIG_MEDIA_STATE);
+    for (i = 0; i < 48; i++) {
+        CHECK(tgl_callmgr_send_message(SIDE[B].m, &msg) == TGL_OK);
+        (void)tgl_callmgr_step(SIDE[B].m, NOW);                      /* B sends; A has not looked yet */
+    }
+    run_ms(200);
+    tgl_callmgr_sig_stats_get(SIDE[A].m, &ss);
+    CHECK(STUB[A].nsig - before >= 48 && ss.dropped == 0 && ss.rejected == 0 && ss.received >= 48);
+    CHECK(tgl_callmgr_hangup(SIDE[A].m, NOW) == TGL_OK);
+    run_ms(300);
+}
+
+/* A signalling message the server refuses or never gets is sent again, the same packet, a little later: the peer cannot ask. */
+static void test_signal_retry(void)
+{
+    tgl_sig_msg msg;
+    tgl_callmgr_sig_stats ss, ta;
+    int before;
+    reset_world(1);
+    start_call(A, B);
+    run_ms(300);
+    CHECK(tgl_callmgr_accept(SIDE[B].m, NOW) == TGL_OK);
+    run_ms(1500);
+    before = STUB[A].nsig;
+    tgl_callmgr_sig_stats_get(SIDE[B].m, &ta);
+    tgl_sig_init(&msg, TGL_SIG_MEDIA_STATE);
+    FAIL_SIGNALS = 2;
+    CHECK(tgl_callmgr_send_message(SIDE[B].m, &msg) == TGL_OK);
+    run_ms(3000);
+    tgl_callmgr_sig_stats_get(SIDE[B].m, &ss);
+    CHECK(STUB[A].nsig == before + 1 && ss.send_failed == ta.send_failed + 2 && ss.resent == ta.resent + 2 && ss.acked == ta.acked + 1 && !ss.gave_up);
+    FAIL_SIGNALS = -1;
+    CHECK(tgl_callmgr_send_message(SIDE[B].m, &msg) == TGL_OK);
+    run_ms(9000);
+    tgl_callmgr_sig_stats_get(SIDE[B].m, &ss);
+    CHECK(ss.gave_up == 1);
+    FAIL_SIGNALS = 0;
+    CHECK(tgl_callmgr_hangup(SIDE[A].m, NOW) == TGL_OK);
+    run_ms(300);
+}
+
 /* what the server (or somebody between) could try with the key exchange: every variant must end the call as FAILED, with a discard,
  * and without a single byte of media or signalling being started */
 static void test_tampered_key(void)
@@ -739,6 +801,63 @@ static void test_real_engine(int media_thread, int stall)
     real_free();
 }
 
+/* The app creates ONE manager and ONE engine and keeps them for every call of a run. The field report: only the first call of a run
+ * connected, every later one stayed on "connecting". So: many calls on the same objects, both roles, ended by either side, with
+ * declined, cancelled and unconnectable calls in between. */
+static void expect_ended(void)
+{
+    real_run(500);
+    CHECK(info(A).phase == TGL_CM_ENDED && info(B).phase == TGL_CM_ENDED);
+}
+static void ring(int from, int to)
+{
+    start_call(from, to);
+    real_run(400);
+    CHECK(info(to).phase == TGL_CM_RINGING_IN);
+}
+static void good_call(int from, int to, int hangup_by, const char *what)
+{
+    int waited;
+    tgl_callaudio_stats sa, sb;
+    ring(from, to);
+    CHECK(tgl_callmgr_accept(SIDE[to].m, real_now()) == TGL_OK);
+    for (waited = 0; waited < 80 && !(info(A).phase == TGL_CM_ACTIVE && info(B).phase == TGL_CM_ACTIVE); waited++) real_run(100);
+    if (!(info(A).phase == TGL_CM_ACTIVE && info(B).phase == TGL_CM_ACTIVE))
+        fprintf(stderr, "%s: phases %d %d net %d %d\n", what, info(A).phase, info(B).phase, info(A).net_state, info(B).net_state);
+    CHECK(info(A).phase == TGL_CM_ACTIVE && info(B).phase == TGL_CM_ACTIVE);
+    real_run(1500);
+    tgl_callaudio_stats_get(AUD[A], &sa); tgl_callaudio_stats_get(AUD[B], &sb);
+    CHECK(sa.negotiated && sb.negotiated && sa.packets_in > 20 && sb.packets_in > 20 && !sa.weak && !sb.weak);
+    CHECK(tgl_callmgr_hangup(SIDE[hangup_by].m, real_now()) == TGL_OK);
+    expect_ended();
+    printf("  %s: connected, voice both ways\n", what);
+}
+static void test_calls_in_a_row(void)
+{
+    int waited;
+    real_world(0);
+    good_call(A, B, A, "1st call");
+    good_call(A, B, B, "2nd call, same roles");
+    good_call(B, A, B, "3rd call, roles swapped");
+    ring(A, B);                                                             /* declined */
+    CHECK(tgl_callmgr_hangup(SIDE[B].m, real_now()) == TGL_OK);
+    expect_ended();
+    good_call(B, A, B, "after a declined call");
+    ring(B, A);                                                             /* missed: the caller gives up while it rings */
+    CHECK(tgl_callmgr_hangup(SIDE[B].m, real_now()) == TGL_OK);
+    expect_ended();
+    good_call(A, B, B, "after a missed call");
+    DROP_SIGNALS = 1;                                                       /* cannot connect: the existing timeout ends it */
+    ring(A, B);
+    CHECK(tgl_callmgr_accept(SIDE[B].m, real_now()) == TGL_OK);
+    for (waited = 0; waited < 300 && !(info(A).phase == TGL_CM_ENDED && info(B).phase == TGL_CM_ENDED); waited++) real_run(100);
+    CHECK(info(A).phase == TGL_CM_ENDED && info(B).phase == TGL_CM_ENDED);
+    DROP_SIGNALS = 0;
+    good_call(A, B, A, "after a call that could not connect");
+    good_call(B, A, A, "and the other way");
+    real_free();
+}
+
 int main(void)
 {
     load_schema();
@@ -749,11 +868,14 @@ int main(void)
     test_busy();
     test_errors_and_versions();
     test_reentrant_updates();
+    test_signal_burst();
+    test_signal_retry();
     test_tampered_key();
     test_real_engine(0, 0);
     test_real_engine(1, 0);
     test_real_engine(0, 1);
     test_real_engine(1, 1);
+    test_calls_in_a_row();
     {
         int i;
         for (i = 0; i < NSIDES; i++) { int k; for (k = 0; k < SIDE[i].nq; k++) tgl_value_free(SIDE[i].q[k]); tgl_callmgr_free(SIDE[i].m); }

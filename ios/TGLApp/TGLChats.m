@@ -4,9 +4,16 @@
  *
  * Threading: TGLChatsBuilder runs on the client thread and only reads the store. The facade (TGLChats) is touched by the
  * main thread only, except for the mailbox (guarded by a lock). Nothing is logged or written to disk. */
+#import "TGLSendFiles.h"
+#import "TGLAlbumViewControllers.h"
+#import "TGLVideoPrep.h"
 #import "TGLChatsInternal.h"
+#import "TGLRich.h"
 #import "TGLFormat.h"
 #import "TGLImages.h"
+#include "tgl_gif.h"
+#include "tgl_media.h"
+#import "TGLSecretMedia.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -83,6 +90,11 @@ static NSString *TGLStrN(const char *s)
 @property (nonatomic, readwrite) TGLSendState sendState;
 @property (nonatomic, readwrite) int64_t fromID;
 @property (nonatomic, readwrite, copy) NSString *fromName, *displayText, *stableKey, *caption;
+@property (nonatomic, readwrite, copy) NSString *maskedText;
+@property (nonatomic, readwrite, copy) NSArray *entities, *reactions, *displayEntities;
+@property (nonatomic, readwrite) BOOL canListReactions;
+@property (nonatomic, readwrite) BOOL secret, secretExpired;
+@property (nonatomic, readwrite) NSInteger secretKind, secretTTL;
 @property (nonatomic, readwrite) BOOL hasPhoto;
 @property (nonatomic, readwrite) int64_t photoID;
 @property (nonatomic, readwrite) NSInteger photoWidth, photoHeight;
@@ -92,8 +104,18 @@ static NSString *TGLStrN(const char *s)
 @property (nonatomic, readwrite) NSInteger voiceDuration, voiceSize;
 @property (nonatomic, readwrite, copy) NSData *voiceWave;
 @property (nonatomic, readwrite) BOOL hasVideo, videoRound, videoThumbDownload;
+@property (nonatomic, readwrite) BOOL hasGif, gifImage, gifDownload, gifThumbDownload;
+@property (nonatomic, readwrite) NSInteger gifWidth, gifHeight, gifSize;
+@property (nonatomic, readwrite, copy) NSData *gifThumb;
 @property (nonatomic, readwrite) NSInteger videoDuration, videoSize, videoWidth, videoHeight, videoMime;
 @property (nonatomic, readwrite, strong) NSData *videoThumb;
+@property (nonatomic, readwrite) BOOL hasImage, imageDownload, imageUnreadable, imageThumbDownload;
+@property (nonatomic, readwrite) NSInteger imageWidth, imageHeight, imageSize;
+@property (nonatomic, readwrite, strong) NSData *imageThumb;
+@property (nonatomic, readwrite, copy) NSString *fileName;
+@property (nonatomic, readwrite) BOOL hasFile;
+@property (nonatomic, readwrite) long long fileSize;
+@property (nonatomic, readwrite, copy) NSString *fileMime;
 @property (nonatomic, readwrite) BOOL hasSticker, stickerDownload, stickerThumbDownload;
 @property (nonatomic, readwrite) NSInteger stickerKind, stickerWidth, stickerHeight;
 @property (nonatomic, readwrite) int64_t stickerID;
@@ -102,6 +124,7 @@ static NSString *TGLStrN(const char *s)
 @property (nonatomic, readwrite, copy) NSString *forwardName;
 @property (nonatomic, readwrite) BOOL canReply;
 @property (nonatomic, readwrite) int32_t replyToID;
+@property (nonatomic, readwrite) int64_t groupedID;
 @property (nonatomic, readwrite) NSInteger replyState;
 @property (nonatomic, readwrite, copy) NSString *replyName, *replyText;
 @end
@@ -109,11 +132,15 @@ static NSString *TGLStrN(const char *s)
 @implementation TGLMessage
 @synthesize messageID, localID, outgoing, read, edited, service, sendState, fromID, fromName, displayText, stableKey, caption, hasPhoto,
     photoID, photoWidth, photoHeight, photoThumb;
+@synthesize secret, secretExpired, secretKind, secretTTL;
 @synthesize hasVoice, voiceUnread, voiceDuration, voiceSize, voiceWave, photoPending, photoLocalData;
+@synthesize hasGif, gifImage, gifDownload, gifThumbDownload, gifWidth, gifHeight, gifSize, gifThumb;
 @synthesize hasVideo, videoRound, videoThumbDownload, videoDuration, videoSize, videoWidth, videoHeight, videoMime, videoThumb;
+@synthesize hasImage, imageDownload, imageUnreadable, imageThumbDownload, imageWidth, imageHeight, imageSize, imageThumb, fileName, hasFile, fileSize, fileMime;
 @synthesize hasSticker, stickerDownload, stickerThumbDownload, stickerKind, stickerWidth, stickerHeight, stickerID, stickerAlt, stickerSet;
+@synthesize displayEntities, entities, maskedText, reactions, canListReactions;
 @synthesize forwarded, hasEntities, canCopy, canEdit, canDeleteForMe, canDeleteForAll, canForward, deleteForAllOnly, forwardName;
-@synthesize canReply, replyToID, replyState, replyName, replyText;
+@synthesize groupedID, canReply, replyToID, replyState, replyName, replyText;
 
 - (NSTimeInterval)timestamp { return _timestamp; }
 - (NSDate *)date { return [NSDate dateWithTimeIntervalSince1970:_timestamp]; }
@@ -129,14 +156,15 @@ static NSString *TGLStrN(const char *s)
 }
 @property (nonatomic, readwrite, strong) TGLPeer *peer;
 @property (nonatomic, readwrite, copy) NSString *title, *initials;
-@property (nonatomic, readwrite) BOOL isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived;
+@property (nonatomic, readwrite) BOOL isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived, canStickers, canVideo, canRound, canFiles;
 @property (nonatomic, readwrite) NSInteger members, unread;
+@property (nonatomic, readwrite) NSInteger mentions;
 @property (nonatomic, readwrite) int64_t photoID;
 @property (nonatomic, readwrite, strong) TGLMessage *last;
 @end
 
 @implementation TGLDialog
-@synthesize peer, title, initials, isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived, members, unread, last, photoID;
+@synthesize peer, title, initials, isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived, members, unread, mentions, last, photoID;
 
 /* Computed when asked, so that "last seen 5 minutes ago" can age without rebuilding anything. */
 - (NSString *)statusText
@@ -305,8 +333,22 @@ static NSString *TGLDisplayText(const tgl_message_view *v)
 {
     NSString *text = TGLStrN(v->text);
     if (v->kind == TGL_MSG_SERVICE) return TGLServiceSentence(v);
+    if (v->ttl || v->expired) return TGLSecretLabel(v->kind, v->out != 0, v->expired != 0);     /* the words only, no caption */
     if (v->kind == TGL_MSG_TEXT) return [text length] ? text : NSLocalizedString(@"msg.unsupported", nil);
     return TGLWithName(TGLMediaLabel(v), text);
+}
+
+/* The preview of a pinned message: what the chat list would say for it. */
+NSString *TGLPinnedText(int kind, const char *text, const char *media)
+{
+    tgl_message_view v;
+    memset(&v, 0, sizeof v);
+    v.kind = (tgl_msg_kind)kind;
+    v.text = text;
+    v.media_name = media;
+    v.from_name = v.service_arg = "";
+    if (v.kind == TGL_MSG_SERVICE) v.kind = TGL_MSG_OTHER;
+    return TGLDisplayText(&v);
 }
 
 /* ---- change detection ------------------------------------------------------------------------------------- */
@@ -331,14 +373,19 @@ static uint64_t TGLHashMessage(uint64_t h, const tgl_message_view *v)
     h = TGLHashInt(h, v->from_id);
     h = TGLHashStr(h, v->from_name);
     h = TGLHashStr(h, v->text);
+    h = TGLHashBytes(h, v->fmt, v->fmt ? v->fmt->bytes : 0);
+    h = TGLHashBytes(h, v->reactions, tgl_react_size(v->reactions));
     h = TGLHashStr(h, v->media_name);
     h = TGLHashStr(h, v->service_arg);
+    h = TGLHashInt(h, v->grouped_id);
     h = TGLHashInt(h, v->edit_date);
+    h = TGLHashInt(h, v->has_file ? v->file_size + 1 : 0);
     h = TGLHashInt(h, (int64_t)v->forwarded | ((int64_t)v->has_entities << 1) | ((int64_t)v->rights.can_copy << 2) |
                       ((int64_t)v->rights.can_edit << 3) | ((int64_t)v->rights.can_delete_me << 4) |
                       ((int64_t)v->rights.can_delete_all << 5) | ((int64_t)v->rights.delete_for_all_only << 6) |
                       ((int64_t)v->rights.can_forward << 7));
     h = TGLHashStr(h, v->fwd_name ? v->fwd_name : "");
+    h = TGLHashInt(h, ((int64_t)v->ttl << 1) | v->expired);
     if (v->kind == TGL_MSG_PHOTO) {
         h = TGLHashInt(h, v->has_photo);
         h = TGLHashInt(h, v->photo_id);
@@ -357,6 +404,16 @@ static uint64_t TGLHashMessage(uint64_t h, const tgl_message_view *v)
         h = TGLHashInt(h, ((int64_t)v->video_w << 20) ^ v->video_h);
         h = TGLHashInt(h, (int64_t)v->video_thumb_len);
     }
+    if (v->has_gif) {
+        h = TGLHashInt(h, (int64_t)1 | ((int64_t)v->video_thumb_dl << 1));
+        h = TGLHashInt(h, ((int64_t)v->video_w << 20) ^ v->video_h ^ ((int64_t)v->video_size << 32));
+        h = TGLHashInt(h, (int64_t)v->video_thumb_len);
+    }
+    if (v->has_image) {
+        h = TGLHashInt(h, (int64_t)v->image_download | ((int64_t)v->image_kind << 1) | ((int64_t)v->image_thumb_dl << 5));
+        h = TGLHashInt(h, ((int64_t)v->image_w << 20) ^ v->image_h);
+        h = TGLHashInt(h, ((int64_t)v->image_size << 24) ^ (int64_t)v->image_thumb_len);
+    }
     if (v->kind == TGL_MSG_STICKER) {                /* the document, its kind, size, thumbnails and set decide what the row shows */
         h = TGLHashInt(h, (int64_t)v->has_sticker | ((int64_t)v->sticker_kind << 1) | ((int64_t)v->sticker_download << 4) | ((int64_t)v->sticker_thumb_dl << 5));
         h = TGLHashInt(h, v->sticker_id ^ ((int64_t)v->sticker_w << 20) ^ ((int64_t)v->sticker_h << 40));
@@ -374,9 +431,10 @@ static uint64_t TGLHashDialog(const tgl_dialog_view *v)
     h = TGLHashInt(h, (int64_t)v->is_self | ((int64_t)v->is_deleted << 1) | ((int64_t)v->is_bot << 2) |
                       ((int64_t)v->is_broadcast << 3) | ((int64_t)v->verified << 4) | ((int64_t)v->can_write << 5) |
                       ((int64_t)v->pinned << 6) | ((int64_t)v->muted << 7) | ((int64_t)v->unread_mark << 8) |
-                      ((int64_t)v->has_last << 9) | ((int64_t)v->archived << 10));
+                      ((int64_t)v->has_last << 9) | ((int64_t)v->archived << 10) | ((int64_t)v->can_stickers << 11) | ((int64_t)v->can_video << 12) | ((int64_t)v->can_round << 13) | ((int64_t)v->can_files << 14));
     h = TGLHashInt(h, v->members);
     h = TGLHashInt(h, v->unread);
+    h = TGLHashInt(h, v->mentions);
     h = TGLHashInt(h, v->photo_id);
     if (v->has_last) h = TGLHashMessage(h, &v->last);
     return h;
@@ -569,6 +627,7 @@ static NSString *TGLContactName(const tgl_user_view *u)
  * what a list would show for that message ("Photo", "Voice message", a caption...), cut so that a long original costs nothing. */
 static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NSString **text)
 {
+    char *hidden;
     tgl_reply_preview pv;
     tgl_message_view fv;
     NSString *t;
@@ -578,8 +637,12 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     if (pv.state != TGL_REPLY_READY) return pv.state;
     memset(&fv, 0, sizeof fv);
     fv.kind = pv.kind; fv.service = pv.service; fv.text = pv.text; fv.media_name = pv.media_name;
+    hidden = tgl_fmt_mask(pv.text, pv.fmt);
+    if (hidden) fv.text = hidden;
+    fv.ttl = pv.ttl; fv.expired = pv.expired;
     fv.from_name = ""; fv.service_arg = ""; fv.fwd_name = ""; fv.sticker_set = "";
     t = TGLDisplayText(&fv);
+    free(hidden);
     if ([t length] > 200) {
         NSRange r = [t rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 200)];
         t = [t substringToIndex:NSMaxRange(r)];
@@ -617,6 +680,24 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
         m.fromID = v->from_id;
         m.fromName = TGLStrN(v->from_name);
         m.displayText = TGLDisplayText(v);
+        m.entities = TGLEntitiesFromFmt(v->fmt);
+        if (m.entities && !v->ttl && !v->expired) {
+            NSString *raw = TGLStrN(v->text);
+            if ([m.displayText hasSuffix:raw])
+                m.displayEntities = TGLEntitiesShifted(m.entities, [m.displayText length] - [raw length]);
+        }
+        m.reactions = TGLReactionsFrom(v->reactions);
+        m.canListReactions = v->reactions && v->reactions->can_list;
+        m.maskedText = m.displayText;
+        if (v->fmt) {
+            char *hidden = tgl_fmt_mask(v->text, v->fmt);
+            if (hidden) {
+                tgl_message_view w = *v;
+                w.text = hidden;
+                m.maskedText = TGLDisplayText(&w);
+                free(hidden);
+            }
+        }
         m.stableKey = key;
         m.forwarded = v->forwarded != 0;
         m.forwardName = TGLStrN(v->fwd_name);
@@ -629,9 +710,17 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
         m.canForward = v->rights.can_forward != 0;
         m.canReply = v->rights.can_reply != 0;
         m.replyToID = v->reply_to_id;
+        m.groupedID = v->grouped_id;
         m.replyState = rState;
         m.replyName = rName;
         m.replyText = rText;
+        if (v->ttl || v->expired) {
+            m.secret = YES;
+            m.secretKind = v->kind;
+            m.secretTTL = v->ttl;
+            m.secretExpired = v->expired != 0;
+            m.caption = TGLStrN(v->text);
+        }
         if (v->kind == TGL_MSG_PHOTO && v->has_photo && v->photo_id != 0) {
             uint8_t *jpeg = NULL;
             size_t jn = 0;
@@ -643,11 +732,12 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
             if (v->photo_thumb && tgl_photo_thumb_jpeg(v, &jpeg, &jn) == TGL_OK && jpeg) m.photoThumb = [NSData dataWithBytes:jpeg length:jn];
             free(jpeg);
         }
-        if (v->kind == TGL_MSG_PHOTO && v->photo_pending) {
+        if (v->photo_pending) {                          /* a photo or a video of ours that is still being sent */
             const uint8_t *jp = NULL;
             size_t jn = 0;
             m.hasPhoto = YES;
             m.photoPending = YES;
+            m.videoRound = v->kind == TGL_MSG_ROUND_VIDEO;
             m.photoWidth = v->photo_w;
             m.photoHeight = v->photo_h;
             m.caption = TGLStrN(v->text);
@@ -671,10 +761,49 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
             if (v->video_thumb && tgl_video_thumb_jpeg(v, &jpeg, &jn) == TGL_OK && jpeg) m.videoThumb = [NSData dataWithBytes:jpeg length:jn];
             free(jpeg);
         }
+        if (v->has_file && (v->id > 0 || v->local_id != 0)) {
+            m.hasFile = YES;
+            m.fileSize = v->file_size;
+            m.fileMime = TGLStrN(v->file_mime);
+            m.fileName = TGLStrN(v->media_name);
+            m.caption = TGLStrN(v->text);
+        }
+        if (v->has_gif && v->id > 0) {
+            uint8_t *jpeg = NULL;
+            size_t jn = 0;
+            BOOL image = v->has_image != 0;
+            m.hasGif = YES;
+            m.gifImage = image;
+            m.gifSize = image ? v->image_size : v->video_size;
+            m.gifWidth = image ? v->image_w : v->video_w;
+            m.gifHeight = image ? v->image_h : v->video_h;
+            m.gifDownload = image ? v->image_download != 0 && v->image_size <= TGL_GIF_MAX_BYTES : v->video_size <= TGL_MEDIA_MAX_VIDEO;
+            m.gifThumbDownload = (image ? v->image_thumb_dl : v->video_thumb_dl) != 0;
+            m.caption = TGLStrN(v->text);
+            if ((image ? v->image_thumb != NULL : v->video_thumb != NULL) &&
+                (image ? tgl_image_thumb_jpeg(v, &jpeg, &jn) : tgl_video_thumb_jpeg(v, &jpeg, &jn)) == TGL_OK && jpeg)
+                m.gifThumb = [NSData dataWithBytes:jpeg length:jn];
+            free(jpeg);
+        }
+        if (v->has_image && !v->has_gif && v->id > 0) {
+            uint8_t *jpeg = NULL;
+            size_t jn = 0;
+            m.hasImage = YES;
+            m.imageDownload = v->image_download != 0;
+            m.imageUnreadable = v->image_kind == TGL_IMAGE_OTHER;
+            m.imageThumbDownload = v->image_thumb_dl != 0;
+            m.imageWidth = v->image_w;
+            m.imageHeight = v->image_h;
+            m.imageSize = v->image_size;
+            m.fileName = TGLStrN(v->media_name);
+            m.caption = TGLStrN(v->text);
+            if (v->image_thumb && tgl_image_thumb_jpeg(v, &jpeg, &jn) == TGL_OK && jpeg) m.imageThumb = [NSData dataWithBytes:jpeg length:jn];
+            free(jpeg);
+        }
         if (v->kind == TGL_MSG_STICKER) {
             m.stickerAlt = TGLStrN(v->media_name);
             m.stickerSet = TGLStrN(v->sticker_set);
-            if (v->has_sticker && v->id > 0) {
+            if (v->has_sticker && (v->id > 0 || v->send_state != TGL_SEND_NONE)) {      /* a pending one too */
                 m.hasSticker = YES;
                 m.stickerKind = v->sticker_kind;
                 m.stickerDownload = v->sticker_download != 0;
@@ -714,12 +843,17 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     d.broadcast = v.is_broadcast != 0;
     d.verified = v.verified != 0;
     d.canWrite = v.can_write != 0;
+    d.canStickers = v.can_stickers != 0;
+    d.canVideo = v.can_video != 0;
+    d.canFiles = v.can_files != 0;
+    d.canRound = v.can_round != 0;
     d.pinned = v.pinned != 0;
     d.muted = v.muted != 0;
     d.unreadMark = v.unread_mark != 0;
     d.archived = v.archived != 0;
     d.members = v.members;
     d.unread = v.unread;
+    d.mentions = v.mentions;
     d.photoID = v.photo_id;
     d->_deleted = v.is_deleted != 0;
     d->_statusKind = (NSInteger)v.status;
@@ -801,6 +935,41 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     snap->_loaded = tgl_chats_history_loaded(s) != 0;
     snap->_complete = tgl_chats_history_complete(s) != 0;
     return snap;
+}
+
+- (TGLSharedResult *)sharedFromStore:(tgl_chats *)s peer:(tgl_peer)p category:(NSInteger)category
+{
+    TGLSharedResult *r = [[TGLSharedResult alloc] init];
+    NSMutableArray *items = [NSMutableArray array], *totals = [NSMutableArray array];
+    NSMutableDictionary *unused = [NSMutableDictionary dictionary];
+    tgl_shared_state st;
+    tgl_shared_item it;
+    tgl_message_view v;
+    size_t i;
+    int c;
+    r.category = category;
+    for (c = 0; c < TGL_SHARED_CATS; c++) {
+        r.open = tgl_chats_shared_state(s, p, c, &st) != 0;
+        [totals addObject:[NSNumber numberWithInt:st.total]];
+    }
+    r.totals = totals;
+    if (tgl_chats_shared_state(s, p, (int)category, &st)) {
+        r.loaded = st.loaded != 0;
+        r.complete = st.complete != 0;
+    }
+    for (i = 0; tgl_chats_shared_at(s, p, (int)category, i, &it); i++) {
+        TGLSharedItem *item;
+        if (!tgl_chats_message_at(s, it.index, &v)) continue;
+        item = [[TGLSharedItem alloc] init];
+        item.message = [self messageFromView:&v cache:unused store:NULL];
+        item.size = it.size;
+        item.duration = it.duration;
+        item.name = TGLStrN(it.name);
+        item.info = TGLStrN(it.info);
+        [items addObject:item];
+    }
+    r.items = items;
+    return r;
 }
 
 /* Everything the store knows about one peer, for the profile screen. Client thread. */
@@ -912,6 +1081,15 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
         _contacts = [NSArray array];
     }
     return self;
+}
+
+- (BOOL)acceptsEnvironment:(NSUInteger)env
+{
+    BOOL ok;
+    [_lock lock];
+    ok = env == _acceptEnv;
+    [_lock unlock];
+    return ok;
 }
 
 /* ---- mailbox ---------------------------------------------------------------------------------------------- */
@@ -1196,6 +1374,14 @@ static TGLPeer *TGLPeerFromResult(NSInteger type, int64_t peerID)
     [[TGLClient sharedClient] sendText:text replyTo:replyTo peerType:p.type peerID:p.peerID generation:_generation];
 }
 
+- (void)sendSticker:(int64_t)docID replyTo:(int32_t)replyTo completion:(TGLChatsCompletion)completion
+{
+    TGLPeer *p = _openPeer;
+    if (!p) return;
+    [[TGLClient sharedClient] sendSticker:docID replyTo:replyTo peerType:p.type peerID:p.peerID generation:_generation
+                               completion:^(id r, NSError *e) { if (completion) completion(e); }];
+}
+
 - (void)sendVoiceData:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave
 {
     [self sendVoiceData:ogg durationMs:durationMs waveform:wave replyTo:0];
@@ -1224,6 +1410,27 @@ static TGLPeer *TGLPeerFromResult(NSInteger type, int64_t peerID)
         return;
     }
     [[TGLClient sharedClient] sendPhoto:jpeg caption:caption ? caption : @"" replyTo:replyTo peerType:p.type peerID:p.peerID generation:_generation];
+}
+
+- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo
+{
+    TGLPeer *p = _openPeer;
+    if (!p) {
+        [TGLSendFiles remove:video.path];
+        return;
+    }
+    [[TGLClient sharedClient] sendVideo:video caption:caption ? caption : @"" replyTo:replyTo peerType:p.type peerID:p.peerID generation:_generation];
+}
+
+- (void)sendAlbum:(NSArray *)items caption:(NSString *)caption replyTo:(int32_t)replyTo completion:(void (^)(NSError *))completion
+{
+    TGLPeer *p = _openPeer;
+    if (!p) {
+        for (TGLAlbumItem *item in items) [item discard];
+        return;
+    }
+    [[TGLClient sharedClient] sendAlbum:items caption:caption ? caption : @"" replyTo:replyTo peerType:p.type peerID:p.peerID
+                             generation:_generation completion:completion];
 }
 
 - (void)noteSendFailureReason:(NSString *)text forLocalID:(int64_t)localID

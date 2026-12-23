@@ -71,6 +71,30 @@ def jpeg_has_metadata(d):
     return trail != 0 or any(0xe1 <= m <= 0xef or m == 0xfe for m in marks)
 
 
+SHARED_FILTERS = ('inputMessagesFilterPhotoVideo', 'inputMessagesFilterDocument', 'inputMessagesFilterRoundVoice',
+                  'inputMessagesFilterMusic', 'inputMessagesFilterUrl')
+
+
+def shared_match(name, m):
+    """Which messages the server returns for a filter (self-destructing ones included: the client must drop them)."""
+    md = m.get('media') or {}
+    kind = md.get('_')
+    attrs = {a['_']: a for a in md.get('document', {}).get('attributes', [])}
+    video, audio = attrs.get('documentAttributeVideo'), attrs.get('documentAttributeAudio')
+    doc = kind == 'messageMediaDocument'
+    voice = bool(audio and audio.get('voice'))
+    rnd = bool(video and video.get('round_message'))
+    if name == 'inputMessagesFilterPhotoVideo':
+        return kind == 'messageMediaPhoto' or (doc and video is not None and not rnd and 'documentAttributeFilename' not in attrs)
+    if name == 'inputMessagesFilterDocument':
+        return doc and audio is None and 'documentAttributeSticker' not in attrs and (video is None or 'documentAttributeFilename' in attrs)
+    if name == 'inputMessagesFilterRoundVoice':
+        return doc and (voice or rnd)
+    if name == 'inputMessagesFilterMusic':
+        return doc and audio is not None and not voice
+    return kind == 'messageMediaWebPage' or any(e['_'] in ('messageEntityUrl', 'messageEntityTextUrl') for e in m.get('entities', []))
+
+
 class ChatConn(ls.Conn):
     def __init__(self, srv, sock, dc):
         ls.Conn.__init__(self, srv, sock, dc)
@@ -252,21 +276,33 @@ class ChatConn(ls.Conn):
         key = self.resolve(q['peer'])
         if key is None:
             raise RpcError(400, 'PEER_ID_INVALID')
-        if q['hash'] != 0 or q['add_offset'] != 0 or q['max_id'] != 0 or q['min_id'] != 0 or q['offset_date'] != 0:
+        if q['hash'] != 0 or q['add_offset'] > 0 or q['max_id'] != 0 or q['min_id'] != 0 or q['offset_date'] != 0:
             srv.violation('getHistory with unexpected paging fields %r' % {k: q[k] for k in
                           ('hash', 'add_offset', 'max_id', 'min_id', 'offset_date')})
         if not 1 <= q['limit'] <= 100:
             raise RpcError(400, 'LIMIT_INVALID')
-        msgs = [m for m in srv.msgs.get(key, []) if q['offset_id'] == 0 or m['id'] < q['offset_id']]
-        msgs.sort(key=lambda m: -m['id'])
-        page = msgs[:q['limit']]
-        return srv.history_obj(key, page, len(msgs))
+        msgs = sorted(srv.msgs.get(key, []), key=lambda m: -m['id'])
+        at = len([m for m in msgs if q['offset_id'] and m['id'] >= q['offset_id']])
+        # a negative add_offset starts that many messages newer than offset_id (core.telegram.org/api/offsets)
+        start = at + q['add_offset']
+        page = msgs[max(start, 0):max(start + q['limit'], 0)]
+        return srv.history_obj(key, page, len(msgs) - (at if q['add_offset'] == 0 else 0))
 
     def m_messages_search(self, q):
         self.need_auth()
         srv = self.srv
+        if q['filter']['_'] == 'inputMessagesFilterEmpty':
+            key = self.resolve(q['peer'])
+            return self.text_search(q, [key], 'search')
+        if q['filter']['_'] == 'inputMessagesFilterPinned':
+            key = self.resolve(q['peer'])
+            srv.pin_searches.append(key)
+            found = sorted((m for m in srv.msgs.get(key, []) if m.get('pinned')), key=lambda m: -m['id'])
+            return srv.history_obj(key, found[:q['limit']], len(found))
+        if q['filter']['_'] in SHARED_FILTERS:
+            return self.shared_search(q)
         if q['peer']['_'] != 'inputPeerEmpty' or q['filter']['_'] != 'inputMessagesFilterPhoneCalls':
-            srv.violation('search: only the phone-call filter over all chats is modelled')
+            srv.violation('search: only the phone-call and shared media filters are modelled')
         if not 1 <= q['limit'] <= 100:
             raise RpcError(400, 'LIMIT_INVALID')
         found, keys = [], []
@@ -282,6 +318,41 @@ class ChatConn(ls.Conn):
         if len(found) > len(page):
             return {'_': 'messages.messagesSlice', 'count': len(found), 'messages': page, 'topics': [], 'chats': chats, 'users': users}
         return {'_': 'messages.messages', 'messages': page, 'topics': [], 'chats': chats, 'users': users}
+
+    def shared_search(self, q):
+        """messages.search in one chat with a media filter (core.telegram.org/method/messages.search, /api/offsets)."""
+        srv = self.srv
+        key = self.resolve(q['peer'])
+        if key is None:
+            raise RpcError(400, 'PEER_ID_INVALID')
+        if q['q'] not in ('', b'') or any(q[k] for k in ('min_date', 'max_date', 'add_offset', 'max_id', 'min_id', 'hash')):
+            srv.violation('shared search with unexpected fields %r' % q)
+        if not 1 <= q['limit'] <= 100:
+            raise RpcError(400, 'LIMIT_INVALID')
+        name = q['filter']['_']
+        srv.search_calls.append((key, name, q['offset_id']))
+        if srv.search_error:
+            raise RpcError(400, srv.search_error)
+        found = [m for m in srv.msgs.get(key, []) if shared_match(name, m)]
+        total = len(found)
+        found = sorted((m for m in found if q['offset_id'] == 0 or m['id'] < q['offset_id']), key=lambda m: -m['id'])
+        page = found[:min(q['limit'], srv.search_page)]
+        res = srv.history_obj(key, page, total)
+        if total > len(page) and res['_'] == 'messages.messages':
+            res = dict(res, _='messages.messagesSlice', count=total)
+        return res
+
+    def m_messages_getSearchCounters(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.resolve(q['peer'])
+        if key is None:
+            raise RpcError(400, 'PEER_ID_INVALID')
+        srv.counter_calls.append(key)
+        if srv.search_error:
+            raise RpcError(400, srv.search_error)
+        return [{'_': 'messages.searchCounter', 'filter': f,
+                 'count': len([m for m in srv.msgs.get(key, []) if shared_match(f['_'], m)])} for f in q['filters']]
 
     def m_messages_readHistory(self, q):
         self.need_auth()
@@ -308,10 +379,108 @@ class ChatConn(ls.Conn):
         srv.read_calls.append((key, q['max_id']))
         return True
 
+    def text_search(self, q, keys, method):
+        srv = self.srv
+        srv.text_searches.append((method, q['q'], q['offset_id']))
+        if srv.text_search_error:
+            raise RpcError(420 if srv.text_search_error.startswith('FLOOD') else 400, srv.text_search_error)
+        if not 1 <= q['limit'] <= 100:
+            raise RpcError(400, 'LIMIT_INVALID')
+        word = q['q'].lower()
+        found = [(m, k) for k in keys for m in srv.msgs.get(k, []) if m['_'] == 'message' and word in m['message'].lower()]
+        found.sort(key=lambda x: (-x[0]['date'], -x[0]['id']))
+        total = len(found)
+        if q['offset_id']:
+            at = next((i for i, x in enumerate(found) if x[0]['id'] == q['offset_id']), None)
+            found = found[at + 1:] if at is not None else []
+        page = found[:min(q['limit'], srv.search_page)]
+        users, chats = srv.entities(list({k for _, k in page}), extra_users=[srv.me] if srv.me else [])
+        users = list({u['id']: u for u in users}.values())
+        res = {'_': 'messages.messages', 'messages': [m for m, _ in page], 'topics': [], 'chats': chats, 'users': users}
+        if len(found) > len(page):
+            res.update(_='messages.messagesSlice', count=total)
+            if method == 'searchGlobal':
+                res['next_rate'] = page[-1][0]['date']
+        return res
+
+    def m_messages_searchGlobal(self, q):
+        self.need_auth()
+        if q['filter']['_'] != 'inputMessagesFilterEmpty' or (q['offset_id'] and not q['offset_rate']):
+            self.srv.violation('searchGlobal: unexpected filter or paging %r' % q)
+        return self.text_search(q, list(self.srv.dialogs), 'searchGlobal')
+
+    def dialog_peer_key(self, p):
+        if p['_'] != 'inputDialogPeer':
+            self.srv.violation('dialog peer expected, got %s' % p['_'])
+        key = self.resolve(p['peer'])
+        if key not in self.srv.dialogs:
+            raise RpcError(400, 'PEER_ID_INVALID')
+        return key
+
+    def m_messages_toggleDialogPin(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.dialog_peer_key(q['peer'])
+        on = bool(q.get('pinned'))
+        folder = srv.dialogs[key]['folder']
+        have = sum(1 for d in srv.dialogs.values() if d['pinned'] and d['folder'] == folder)
+        if on and have >= srv.pin_cap:
+            raise RpcError(400, 'PINNED_DIALOGS_TOO_MUCH')
+        srv.pin_log.append((key, on))
+        srv.pin(key, on)
+        srv.dialogs[key]['pin_order'] = -srv.dialogs[key]['pin_order']       # a fresh pin goes on top
+        return True
+
+    def m_messages_markDialogUnread(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.dialog_peer_key(q['peer'])
+        srv.dialogs[key]['unread_mark'] = bool(q.get('unread'))
+        srv.mark_log.append((key, bool(q.get('unread'))))
+        return True
+
+    def m_messages_updatePinnedMessage(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.resolve(q['peer'])
+        if srv.pin_error:
+            raise RpcError(400, srv.pin_error)
+        srv.pinmsg_log.append((key, q['id'], bool(q.get('unpin')), bool(q.get('silent'))))
+        return srv.pin_message(key, q['id'], not q.get('unpin'), silent=bool(q.get('silent')), push=False)
+
+    def m_messages_saveDraft(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.resolve(q['peer'])
+        for bad in ('no_webpage', 'entities', 'media', 'effect'):
+            if q.get(bad) is not None:
+                srv.violation('saveDraft: unexpected field %s' % bad)
+        r = q.get('reply_to')
+        reply = r['reply_to_msg_id'] if r else 0
+        if srv.draft_error:
+            raise RpcError(400, srv.draft_error)
+        srv.draft_log.append((key, q['message'], reply))
+        if q['message'] or reply:
+            srv.drafts[key] = (q['message'], reply, int(time.time()))
+        else:
+            srv.drafts.pop(key, None)
+        return True
+
+    def m_messages_setTyping(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.resolve(q['peer'])
+        if key is None or key == ('user', srv.me):
+            srv.violation('setTyping: bad peer')
+        if key in srv.readonly:
+            srv.violation('setTyping where we cannot write')
+        srv.typing_log.append((key, q['action']['_']))
+        return True
+
     def m_messages_sendMessage(self, q):
         self.need_auth()
         srv = self.srv
-        for bad in ('no_webpage', 'entities', 'schedule_date', 'send_as', 'reply_markup', 'silent'):
+        for bad in ('no_webpage', 'schedule_date', 'send_as', 'reply_markup', 'silent'):
             if q.get(bad) is not None:
                 srv.violation('sendMessage: unexpected field %s' % bad)
         if not q.get('clear_draft'):
@@ -336,7 +505,10 @@ class ChatConn(ls.Conn):
             raise RpcError(500, 'RANDOM_ID_DUPLICATE')
         rh = self.reply_header(key, q)
         srv.random_seen[rid] = None
+        ents = self.check_entities('sendMessage', q, text)
         m = srv.add_message(key, text, out=True, push=False, date=int(time.time()), extra={'reply_to': rh} if rh else None)
+        if ents:
+            m['entities'] = ents
         srv.random_seen[rid] = (key, m['id'])
         upd = srv.update_for_message(key, m)
         pts, cnt = upd['pts'], upd['pts_count']
@@ -344,6 +516,8 @@ class ChatConn(ls.Conn):
         if style == 'short':
             result = {'_': 'updateShortSentMessage', 'out': True, 'id': m['id'], 'pts': pts, 'pts_count': cnt,
                       'date': m['date']}
+            if ents:
+                result['entities'] = ents
         else:
             result = srv.wrap_updates([{'_': 'updateMessageID', 'id': m['id'], 'random_id': rid}, upd], [key])
         if srv.echo:
@@ -384,10 +558,29 @@ class ChatConn(ls.Conn):
         if key[0] == 'user' and key[1] in srv.blocked:
             raise RpcError(400, 'USER_IS_BLOCKED')
 
+    def check_entities(self, what, q, text):
+        """The entities of a request, as stored: inside the text (UTF-16 units), never empty, only kinds a client may send."""
+        ents = q.get('entities')
+        if ents is None:
+            return []
+        n = len((text or '').encode('utf-16-le')) // 2
+        ok = ('messageEntityBold', 'messageEntityItalic', 'messageEntityUnderline', 'messageEntityStrike', 'messageEntityCode',
+              'messageEntityPre', 'messageEntityBlockquote', 'messageEntitySpoiler', 'messageEntityTextUrl',
+              'messageEntityCustomEmoji', 'messageEntityFormattedDate', 'inputMessageEntityMentionName')
+        out = []
+        for e in ents:
+            if e['_'] not in ok or e['offset'] < 0 or e['length'] <= 0 or e['offset'] + e['length'] > n:
+                self.srv.violation('%s: bad entity %r' % (what, e))
+            if e['_'] == 'inputMessageEntityMentionName':
+                e = {'_': 'messageEntityMentionName', 'offset': e['offset'], 'length': e['length'],
+                     'user_id': e['user_id'].get('user_id', 0)}
+            out.append(e)
+        return out
+
     def m_messages_editMessage(self, q):
         self.need_auth()
         srv = self.srv
-        for bad in ('entities', 'media', 'reply_markup', 'schedule_date', 'no_webpage', 'invert_media'):
+        for bad in ('media', 'reply_markup', 'schedule_date', 'no_webpage', 'invert_media'):
             if q.get(bad) is not None:
                 srv.violation('editMessage: unexpected field %s' % bad)
         key = self.resolve(q['peer'])
@@ -415,7 +608,10 @@ class ChatConn(ls.Conn):
         if srv.edit_error:
             raise RpcError(400, srv.edit_error)
         m['message'] = text
-        m.pop('entities', None)                 # a plain-text edit drops the formatting
+        m.pop('entities', None)                 # an edit without entities drops the formatting
+        ents = self.check_entities('editMessage', q, text)
+        if ents:
+            m['entities'] = ents
         m['edit_date'] = int(time.time())
         if key[0] == 'channel':
             srv.chpts[key[1]] += 1
@@ -576,14 +772,59 @@ class ChatConn(ls.Conn):
         full = {'_': 'chatFull', 'id': cid, 'about': c.get('about', ''), 'participants': {
             '_': 'chatParticipants', 'chat_id': cid, 'participants': parts, 'version': 1},
             'notify_settings': self.notify_tl(('chat', cid))}
+        if c.get('reactions') is not None:
+            full['available_reactions'] = ({'_': 'chatReactionsAll'} if c['reactions'] == 'all' else
+                {'_': 'chatReactionsSome', 'reactions': [{'_': 'reactionEmoji', 'emoticon': e} for e in c['reactions']]})
         if c.get('photo_obj'):
             full['chat_photo'] = srv.photo_tl(c['photo_obj'])
         if c.get('invite'):
             full['exported_invite'] = {'_': 'chatInviteExported', 'link': c['invite'], 'admin_id': 1, 'date': 1600000000}
             if c.get('invite_revoked'):
                 full['exported_invite']['revoked'] = True
-        users, chats = srv.entities([('chat', cid)])
+        users, chats = srv.entities([('chat', cid)], extra_users=c.get('member_ids', ()))
         return {'_': 'messages.chatFull', 'full_chat': full, 'chats': chats, 'users': users}
+
+    def m_help_getAppConfig(self, q):
+        self.need_auth()
+        srv = self.srv
+        srv.seen_calls.append(('getAppConfig', q['hash']))
+        vals = [{'_': 'jsonObjectValue', 'key': k, 'value': {'_': 'jsonNumber', 'value': float(v)}}
+                for k, v in sorted(srv.app_config.items())]
+        vals.append({'_': 'jsonObjectValue', 'key': 'other', 'value': {'_': 'jsonString', 'value': 'x'}})
+        return {'_': 'help.appConfig', 'hash': 1, 'config': {'_': 'jsonObject', 'value': vals}}
+
+    def m_messages_getMessageReadParticipants(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.resolve(q['peer'])
+        srv.seen_calls.append(('readers', key, q['msg_id']))
+        if key[0] == 'user' or (key[0] == 'channel' and srv.channels[key[1]].get('broadcast')):
+            srv.violation('getMessageReadParticipants outside a group: %r' % (key,))
+        if srv.seen_error:
+            raise RpcError(400, srv.seen_error)
+        return [{'_': 'readParticipantDate', 'user_id': u, 'date': d} for u, d in srv.readers.get((key, q['msg_id']), [])]
+
+    def m_messages_getOutboxReadDate(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.resolve(q['peer'])
+        srv.seen_calls.append(('readDate', key, q['msg_id']))
+        if key[0] != 'user':
+            srv.violation('getOutboxReadDate outside a private chat: %r' % (key,))
+        if srv.seen_error:
+            raise RpcError(403 if 'PRIVACY' in srv.seen_error else 400, srv.seen_error)
+        return {'_': 'outboxReadDate', 'date': srv.readers[(key, q['msg_id'])][0][1]}
+
+    def m_channels_getParticipants(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.resolve_channel(q['channel'])
+        srv.seen_calls.append(('getParticipants', key[1], q['filter']['_'], q['limit']))
+        ids = srv.channels[key[1]].get('member_ids', [])
+        users, chats = srv.entities([key], extra_users=ids)
+        return {'_': 'channels.channelParticipants', 'count': len(ids),
+                'participants': [{'_': 'channelParticipant', 'user_id': u, 'date': 1600000000} for u in ids],
+                'chats': chats, 'users': users}
 
     def m_channels_getFullChannel(self, q):
         self.need_auth()
@@ -597,6 +838,9 @@ class ChatConn(ls.Conn):
                 'unread_count': 0, 'chat_photo': srv.photo_tl(c['photo_obj']) if c.get('photo_obj') else
                 {'_': 'photoEmpty', 'id': 0}, 'notify_settings': self.notify_tl(key), 'bot_info': [],
                 'pts': srv.chpts[key[1]]}
+        if c.get('reactions') is not None:
+            full['available_reactions'] = ({'_': 'chatReactionsAll'} if c['reactions'] == 'all' else
+                {'_': 'chatReactionsSome', 'reactions': [{'_': 'reactionEmoji', 'emoticon': e} for e in c['reactions']]})
         if c.get('members') is not None:
             full['participants_count'] = c['members']
         if c.get('online'):
@@ -724,6 +968,11 @@ class ChatConn(ls.Conn):
             if loc['file_reference'] != doc['ref']:
                 raise RpcError(400, doc.get('ref_error', 'FILE_REFERENCE_EXPIRED'))
             data, dc, pid = (doc['thumbs'][loc['thumb_size']] if loc['thumb_size'] else doc['data']), doc['dc'], doc['id']
+        elif loc['_'] == 'inputStickerSetThumb':
+            s = [s for s in srv.stk_sets if s['id'] == loc['stickerset'].get('id') and s['access_hash'] == loc['stickerset'].get('access_hash')]
+            if not s or s[0]['thumb'] is None or loc['thumb_version'] != 3:
+                raise RpcError(400, 'LOCATION_INVALID')
+            data, dc, pid = s[0]['thumb'], 2, s[0]['id']
         elif loc['_'] == 'inputPeerPhotoFileLocation':
             key = self.resolve(loc['peer'])
             av = srv.avatars.get(loc['photo_id'])
@@ -771,7 +1020,7 @@ class ChatConn(ls.Conn):
     def m_messages_sendMedia(self, q):
         self.need_auth()
         srv = self.srv
-        for bad in ('entities', 'schedule_date', 'send_as', 'reply_markup', 'silent', 'clear_draft', 'noforwards'):
+        for bad in ('schedule_date', 'send_as', 'reply_markup', 'silent', 'clear_draft', 'noforwards'):
             if q.get(bad) is not None:
                 srv.violation('sendMedia: unexpected field %s' % bad)
         key = self.resolve(q['peer'])
@@ -781,6 +1030,8 @@ class ChatConn(ls.Conn):
         srv.sent_random_ids.append(rid)
         if srv.media_errors:
             raise RpcError(400, srv.media_errors.pop(0))
+        if media['_'] == 'inputMediaDocument':
+            return self._send_sticker(q, key, media, rid)
         photo = media['_'] == 'inputMediaUploadedPhoto'
         if media['_'] not in ('inputMediaUploadedDocument', 'inputMediaUploadedPhoto'):
             srv.violation('sendMedia: media %s' % media['_'])
@@ -791,8 +1042,10 @@ class ChatConn(ls.Conn):
                 srv.violation('sendMedia: photo fields %s' % extra)
             if len(q['message'].encode() if isinstance(q['message'], str) else q['message']) > 4096:
                 srv.violation('sendMedia: caption far too long')
-        elif q['message'] != '':
+        elif q['message'] != '' and media.get('mime_type') != 'video/mp4' and not media.get('force_file'):
             srv.violation('sendMedia: caption %r' % q['message'])
+        as_file = bool(media.get('force_file'))
+        video = not photo and not as_file and media['mime_type'] == 'video/mp4'
         f = media['file']
         up = srv.uploads.get(f['id'])
         if up is None:
@@ -809,7 +1062,22 @@ class ChatConn(ls.Conn):
         sizes = [len(up['parts'][i]) for i in range(f['parts'])]
         if len(sizes) > 1 and (any(x != sizes[0] for x in sizes[:-1]) or sizes[-1] > sizes[0] or 524288 % sizes[0] or sizes[0] % 1024):
             srv.violation('upload: bad part sizes %r' % sizes[:4])
-        if not photo:
+        if as_file:
+            names = [a['file_name'] for a in media['attributes'] if a['_'] == 'documentAttributeFilename']
+            if len(names) != 1 or not names[0] or any(ch in names[0] for ch in '/\\') or any(ord(ch) < 32 for ch in names[0]):
+                srv.violation('sendMedia: file name %r' % names)
+            if f['name'] != names[0]:
+                srv.violation('sendMedia: the two names differ')
+        elif video:
+            va = [a for a in media['attributes'] if a['_'] == 'documentAttributeVideo']
+            th = srv.uploads.get((media.get('thumb') or {}).get('id'))
+            if len(va) != 1 or th is None or sorted(th['parts']) != [0]:
+                srv.violation('sendMedia: video without its attribute or thumbnail')
+                raise RpcError(400, 'MEDIA_INVALID')
+            tj = th['parts'][0]
+            if jpeg_size(tj)[0] is None or jpeg_has_metadata(tj):
+                srv.violation('sendMedia: bad video thumbnail')
+        elif not photo and not as_file:
             if media['mime_type'] != 'audio/ogg':
                 srv.violation('sendMedia: mime %r' % media['mime_type'])
             attrs = media['attributes']
@@ -837,14 +1105,182 @@ class ChatConn(ls.Conn):
             ph['sizes'][-1]['data'] = data
             m = srv.add_photo_message(key, q['message'], ph, out=True, push=False, date=int(time.time()), extra={'reply_to': rh} if rh else None)
             srv.sent_photos.append({'data': data, 'caption': q['message'], 'w': w, 'h': h, 'photo': ph, 'rid': rid})
+        elif as_file:
+            size = [(a['w'], a['h']) for a in media['attributes'] if a['_'] == 'documentAttributeImageSize']
+            doc = srv.add_file(dc=2, data=data, mime=media['mime_type'], name=names[0], size=size[0] if size else None)
+            m = srv.add_file_message(key, doc, q['message'], out=True, push=False, date=int(time.time()), extra={'reply_to': rh} if rh else None)
+            th = srv.uploads.get((media.get('thumb') or {}).get('id'))
+            srv.sent_files.append({'data': data, 'name': names[0], 'mime': media['mime_type'], 'caption': q['message'], 'key': key,
+                                   'size': size[0] if size else None, 'thumb': th['parts'][0] if th else None, 'rid': rid})
+        elif video:
+            a = va[0]
+            doc = srv.add_video(dc=2, data=data, duration=a['duration'], w=a['w'], h=a['h'], round_=bool(a.get('round_message')))
+            m = srv.add_video_message(key, doc, q['message'], out=True, push=False, date=int(time.time()), extra={'reply_to': rh} if rh else None)
+            srv.sent_videos.append({'data': data, 'attr': a, 'caption': q['message'], 'nosound': bool(media.get('nosound_video'))})
         else:
             doc = srv.add_voice(dc=2, data=data, duration=aa[0]['duration'], wave=aa[0]['waveform'])
             m = srv.add_voice_message(key, doc, out=True, push=False, date=int(time.time()), extra={'reply_to': rh} if rh else None)
+        ents = self.check_entities('sendMedia', q, q['message'])
+        if ents:
+            m['entities'] = ents
         srv.random_seen[rid] = (key, m['id'])
         srv.media_calls.append((key, rid, f['id'], f['parts']))
         upd = srv.update_for_message(key, m)
         style = srv.sent_style if srv.sent_style else 'updates'
         return srv.wrap_updates([{'_': 'updateMessageID', 'id': m['id'], 'random_id': rid}, upd], [key])
+
+    def _media_checks(self, media):
+        """The uploaded file of an inputMediaUploaded*: its assembled bytes, after the same checks sendMedia makes."""
+        srv = self.srv
+        f = media['file']
+        up = srv.uploads.get(f['id'])
+        if up is None or any(i not in up['parts'] for i in range(f['parts'])) or len(up['parts']) != f['parts']:
+            raise RpcError(400, 'FILE_PARTS_INVALID')
+        return b''.join(up['parts'][i] for i in range(f['parts']))
+
+    def m_messages_uploadMedia(self, q):
+        self.need_auth()
+        srv = self.srv
+        if self.resolve(q['peer']) is None:
+            raise RpcError(400, 'PEER_ID_INVALID')
+        if srv.upload_media_errors:
+            err = srv.upload_media_errors.pop(0)
+            if err:
+                raise RpcError(400, err)
+        media = q['media']
+        data = self._media_checks(media)
+        if media['_'] == 'inputMediaUploadedPhoto':
+            w, h = jpeg_size(data)
+            if w is None or jpeg_has_metadata(data):
+                srv.violation('uploadMedia: bad JPEG')
+            ph = srv.add_photo(dc=2, sizes=(('y', w, h, 1000),))
+            ph['sizes'][-1]['data'] = data
+            srv.album_media[ph['id']] = ('photo', ph, data)
+            return {'_': 'messageMediaPhoto', 'photo': srv.photo_tl(ph)}
+        if media['_'] != 'inputMediaUploadedDocument' or media['mime_type'] != 'video/mp4':
+            srv.violation('uploadMedia: media %s' % media['_'])
+        a = [x for x in media['attributes'] if x['_'] == 'documentAttributeVideo'][0]
+        doc = srv.add_video(dc=2, data=data, duration=a['duration'], w=a['w'], h=a['h'])
+        srv.album_media[doc['id']] = ('video', doc, data)
+        return {'_': 'messageMediaDocument', 'document': srv.video_tl(doc)}
+
+    def m_messages_sendMultiMedia(self, q):
+        self.need_auth()
+        srv = self.srv
+        key = self.resolve(q['peer'])
+        if key is None:
+            raise RpcError(400, 'PEER_ID_INVALID')
+        items = q['multi_media']
+        if not 2 <= len(items) <= 10:
+            srv.violation('sendMultiMedia: %d items' % len(items))
+        if srv.multi_errors:
+            raise RpcError(400, srv.multi_errors.pop(0))
+        if any(i['random_id'] in srv.random_seen for i in items):
+            raise RpcError(500, 'RANDOM_ID_DUPLICATE')
+        rh = self.reply_header(key, q)
+        gid = srv.rnd.randrange(1, 2 ** 62)
+        upd, sent = [], []
+        for it in items:
+            m = it['media']
+            if m['_'] not in ('inputMediaPhoto', 'inputMediaDocument') or m['id']['id'] not in srv.album_media:
+                raise RpcError(400, 'MEDIA_INVALID')
+            kind, obj, data = srv.album_media[m['id']['id']]
+            if m['id']['file_reference'] != obj['ref']:
+                raise RpcError(400, 'FILE_REFERENCE_EXPIRED')
+            extra = {'grouped_id': gid}
+            if rh:
+                extra['reply_to'] = rh
+            if kind == 'photo':
+                msg = srv.add_photo_message(key, it['message'], obj, out=True, push=False, date=int(time.time()), extra=extra)
+            else:
+                msg = srv.add_video_message(key, obj, it['message'], out=True, push=False, date=int(time.time()), extra=extra)
+            srv.random_seen[it['random_id']] = (key, msg['id'])
+            upd += [{'_': 'updateMessageID', 'id': msg['id'], 'random_id': it['random_id']}, srv.update_for_message(key, msg)]
+            sent.append((kind, data, it['message']))
+        srv.albums_sent.append(sent)
+        srv.album_entities.append([it.get('entities') for it in items])
+        return srv.wrap_updates(upd, [key])
+
+    def _send_sticker(self, q, key, media, rid):
+        srv = self.srv
+        idoc = media['id']
+        doc = srv.docs.get(idoc.get('id')) if idoc['_'] == 'inputDocument' else None
+        if doc is None or not doc.get('sticker') or doc['access_hash'] != idoc['access_hash']:
+            raise RpcError(400, 'MEDIA_INVALID')
+        extra = [k for k in media if k not in ('_', 'id', 'flags') and media[k] not in (None, False)]
+        if extra or q['message'] != '':
+            srv.violation('sendMedia: sticker with extra fields %s / text %r' % (extra, q['message']))
+        srv.sticker_sends.append((key, rid, doc['id']))
+        if idoc['file_reference'] != doc['ref']:
+            raise RpcError(400, 'FILE_REFERENCE_EXPIRED')
+        if doc.get('always_expired'):
+            raise RpcError(400, 'FILE_REFERENCE_EXPIRED')
+        if key in srv.readonly:
+            raise RpcError(403, srv.readonly[key])
+        if rid in srv.random_seen:
+            raise RpcError(500, 'RANDOM_ID_DUPLICATE')
+        rh = self.reply_header(key, q)
+        m = srv.add_sticker_message(key, doc, out=True, push=False, date=int(time.time()), extra={'reply_to': rh} if rh else None)
+        srv.random_seen[rid] = (key, m['id'])
+        srv.stk_recent = [doc] + [d for d in srv.stk_recent if d is not doc]
+        return srv.wrap_updates([{'_': 'updateMessageID', 'id': m['id'], 'random_id': rid}, srv.update_for_message(key, m)], [key])
+
+    # ------------------------------------------------------------------ sticker library
+    def m_messages_getAllStickers(self, q):
+        self.need_auth()
+        srv = self.srv
+        srv.stk_calls.append(('all', q['hash']))
+        inst = [s for s in srv.stk_sets if s['installed']]
+        h = srv.stk_hash([(s['id'], s['hash']) for s in inst])
+        if q['hash'] == h:
+            return {'_': 'messages.allStickersNotModified'}
+        return {'_': 'messages.allStickers', 'hash': h, 'sets': [srv.set_tl(s) for s in inst]}
+
+    def m_messages_getStickerSet(self, q):
+        self.need_auth()
+        srv = self.srv
+        ss = q['stickerset']
+        if ss['_'] == 'inputStickerSetID':
+            found = [s for s in srv.stk_sets if s['id'] == ss['id'] and s['access_hash'] == ss['access_hash']]
+        else:
+            name = ss['short_name'].decode() if isinstance(ss['short_name'], bytes) else ss['short_name']
+            found = [s for s in srv.stk_sets if s['short'] == name]
+        if not found:
+            raise RpcError(400, 'STICKERSET_INVALID')
+        s = found[0]
+        srv.stk_calls.append(('set', s['id'], q['hash']))
+        if q['hash'] == s['hash']:
+            return {'_': 'messages.stickerSetNotModified'}
+        return {'_': 'messages.stickerSet', 'set': srv.set_tl(s), 'packs': [], 'keywords': [],
+                'documents': [srv.sticker_tl(d) for d in s['docs']]}
+
+    def _stk_list(self, q, docs, name, extra):
+        self.need_auth()
+        srv = self.srv
+        srv.stk_calls.append((name, q['hash']))
+        h = srv.stk_hash([(d['id'], 0) for d in docs])
+        if q['hash'] == h:
+            return {'_': 'messages.%sStickersNotModified' % name}
+        r = {'_': 'messages.%sStickers' % name, 'hash': h, 'packs': [], 'stickers': [srv.sticker_tl(d) for d in docs]}
+        r.update(extra)
+        return r
+
+    def m_messages_getRecentStickers(self, q):
+        return self._stk_list(q, self.srv.stk_recent, 'recent', {'dates': [1600000000] * len(self.srv.stk_recent)})
+
+    def m_messages_getFavedStickers(self, q):
+        return self._stk_list(q, self.srv.stk_faved, 'faved', {})
+
+    def m_messages_installStickerSet(self, q):
+        self.need_auth()
+        srv = self.srv
+        ss = q['stickerset']
+        found = [s for s in srv.stk_sets if ss['_'] == 'inputStickerSetID' and s['id'] == ss['id'] and s['access_hash'] == ss['access_hash']]
+        if not found or q['archived']:
+            raise RpcError(400, 'STICKERSET_INVALID')
+        found[0]['installed'] = True
+        srv.stk_calls.append(('install', found[0]['id']))
+        return {'_': 'messages.stickerSetInstallResultSuccess'}
 
     def _mark_listened(self, key_ok, ids):
         for key, lst in self.srv.msgs.items():
@@ -1001,6 +1437,11 @@ class ChatConn(ls.Conn):
 
 class ChatsServer(ls.LoginServer):
     def __init__(self, rsa, api_id, api_hash, default_home=2):
+        self.typing_log = []
+        self.text_searches, self.text_search_error = [], None
+        self.pin_log, self.mark_log, self.pinmsg_log, self.pin_searches = [], [], [], []
+        self.pin_cap, self.pin_error = 5, None
+        self.drafts, self.draft_log, self.draft_error = {}, [], None
         ls.LoginServer.__init__(self, rsa, api_id, api_hash, default_home)
         self.live = []
         self.defaults = {}              # 'users' | 'chats' | 'broadcasts' -> default mute_until
@@ -1050,6 +1491,7 @@ class ChatsServer(ls.LoginServer):
         self.blocked = set()            # user ids that blocked us: forwarding to them fails
         self.hidden_origin = {}         # (key, id) -> name shown as the origin of a forward ("hidden account")
         self.profile_calls, self.photo_calls, self.mute_calls = [], [], []
+        self.seen_calls, self.readers, self.app_config, self.seen_error = [], {}, {}, None    # readers: (key, msg id) -> [(uid, date)]
         self.user_photos = {}           # uid -> [photo dicts of add_photo], newest first
         self.photos_plain = False       # answer photos.photos (no count) even for a partial page
         self.mute_until = {}            # key -> mute_until set with account.updateNotifySettings
@@ -1058,10 +1500,52 @@ class ChatsServer(ls.LoginServer):
         self.upload_log = []            # (dc, method, file_id, part) of every saveFilePart / saveBigFilePart served
         self.reply_log = []             # (key, replied message id) of every send that carried inputReplyToMessage
         self.getmsg_calls = []          # ids asked by messages.getMessages / channels.getMessages
+        self.search_calls, self.counter_calls = [], []      # shared media
+        self.search_error, self.search_page = None, 100
+        self.sent_videos = []
+        self.album_entities = []
+        self.album_media, self.albums_sent = {}, []     # uploadMedia results by id; every sendMultiMedia: (kind, bytes, caption)
+        self.upload_media_errors, self.multi_errors = [], []
+        self.sent_files = []             # every document sent as a file: bytes, name, mime, caption
         self.sent_photos = []           # every photo created by sendMedia: bytes, caption, size, the photo record
         self.media_calls = []           # (key, random_id, file_id, parts) of every sendMedia that created a message
         self.contents_calls = []        # (kind, [ids]) of every readMessageContents
         self.media_errors = []          # errors for the next sendMedia calls (after the random id was logged)
+        self.stk_sets = []              # sticker sets: dict(id, access_hash, short, title, hash, docs, installed, thumb, masks, emojis)
+        self.stk_recent, self.stk_faved = [], []
+        self.stk_calls = []             # every sticker library request
+        self.sticker_sends = []         # (key, random_id, doc id) of every sendMedia of a sticker
+
+    def stk_hash(self, pairs):
+        h = 0
+        for a, b in pairs:
+            h = (h * 1000003 + a + b) & 0x7fffffffffff
+        return h or 1
+
+    def add_sticker_set(self, sid, short, title, n=3, installed=True, thumb=None, data=None, **kw):
+        s = {'id': sid, 'access_hash': sid * 7 + 1, 'short': short, 'title': title, 'hash': sid % 1000 + 5, 'installed': installed,
+             'thumb': thumb, 'docs': []}
+        s.update(kw)
+        for i in range(n):
+            d = self.add_sticker(set_name=None, set_id=sid, data=data, thumbs={'m': data} if data else None)
+            d['set_hash'] = s['access_hash']
+            s['docs'].append(d)
+        self.stk_sets.append(s)
+        return s
+
+    def set_tl(self, s):
+        o = {'_': 'stickerSet', 'id': s['id'], 'access_hash': s['access_hash'], 'title': s['title'], 'short_name': s['short'],
+             'count': len(s['docs']), 'hash': s['hash']}
+        if s['installed']:
+            o['installed_date'] = 1600000000
+        for f in ('masks', 'emojis'):
+            if s.get(f):
+                o[f] = True
+        if s['thumb'] is not None:
+            o['thumbs'] = [{'_': 'photoSize', 'type': 's', 'w': 100, 'h': 100, 'size': len(s['thumb'])}]
+            o['thumb_dc_id'] = 2
+            o['thumb_version'] = 3
+        return o
 
     def config(self, dc):
         c = ls.LoginServer.config(self, dc)
@@ -1160,14 +1644,58 @@ class ChatsServer(ls.LoginServer):
                 'date': 1600000000, 'mime_type': doc['mime'], 'thumbs': th,
                 'size': doc['announced_size'] if doc['announced_size'] is not None else len(doc['data']),
                 'dc_id': doc['dc'],
-                'attributes': [{'_': 'documentAttributeVideo', 'round_message': doc['round'], 'supports_streaming': True,
-                                'duration': doc['duration'], 'w': doc['w'], 'h': doc['h']}]}
+                'attributes': [dict({'_': 'documentAttributeVideo', 'round_message': doc['round'], 'supports_streaming': True,
+                                     'duration': doc['duration'], 'w': doc['w'], 'h': doc['h']},
+                                    **({'video_codec': doc['codec']} if doc.get('codec') else {}))]}
 
     def add_video_message(self, key, doc, text='', ttl=None, **kw):
         media = {'_': 'messageMediaDocument', 'round': doc['round'], 'video': True, 'document': self.video_tl(doc)}
         if ttl:
             media['ttl_seconds'] = ttl
+        if doc.get('alts'):
+            media['alt_documents'] = [self.video_tl(a) for a in doc['alts']]
         m = self.add_message(key, text, media=media, **kw)
+        doc['msgs'].append(m)
+        for a in doc.get('alts', []):
+            a['msgs'].append(m)
+        return m
+
+    def add_gif(self, dc=2, data=None, w=320, h=240, duration=2.0, thumbs=None, announced_size=None, mime='video/mp4'):
+        """An animated MP4 document (documentAttributeAnimated), the usual "GIF"."""
+        doc = self.add_video(dc=dc, data=data, duration=duration, w=w, h=h, thumbs=thumbs, announced_size=announced_size, mime=mime)
+        doc['gif'] = True
+        return doc
+
+    def add_gif_message(self, key, doc, text='', **kw):
+        d = self.video_tl(doc)
+        d['attributes'].append({'_': 'documentAttributeAnimated'})
+        m = self.add_message(key, text, media={'_': 'messageMediaDocument', 'document': d}, **kw)
+        doc['msgs'].append(m)
+        return m
+
+    def add_file(self, dc=2, data=b'', mime='image/jpeg', name='IMG_0001.JPG', size=None, thumbs=None, announced_size=None):
+        """A document sent as a file. size: (w, h) announced by documentAttributeImageSize, None = not announced."""
+        did = self.rnd.randrange(1, 2 ** 62)
+        doc = {'id': did, 'access_hash': self.rnd.randrange(1, 2 ** 62), 'ref': os.urandom(24), 'dc': dc, 'data': data, 'file': True,
+               'video': True, 'mime': mime, 'name': name, 'wh': size, 'thumbs': thumbs or {}, 'announced_size': announced_size,
+               'msgs': []}
+        self.docs[did] = doc
+        return doc
+
+    def file_tl(self, doc):
+        th = [{'_': 'photoStrippedSize', 'type': 'i', 'bytes': b'\x01\x28\x28' + b'\x00' * 40}]
+        for ty, jpg in doc['thumbs'].items():
+            th.append({'_': 'photoSize', 'type': ty, 'w': 320, 'h': 240, 'size': len(jpg)})
+        at = [{'_': 'documentAttributeFilename', 'file_name': doc['name']}]
+        if doc['wh']:
+            at.insert(0, {'_': 'documentAttributeImageSize', 'w': doc['wh'][0], 'h': doc['wh'][1]})
+        return {'_': 'document', 'id': doc['id'], 'access_hash': doc['access_hash'], 'file_reference': doc['ref'],
+                'date': 1600000000, 'mime_type': doc['mime'], 'thumbs': th,
+                'size': doc['announced_size'] if doc['announced_size'] is not None else len(doc['data']),
+                'dc_id': doc['dc'], 'attributes': at}
+
+    def add_file_message(self, key, doc, text='', **kw):
+        m = self.add_message(key, text, media={'_': 'messageMediaDocument', 'document': self.file_tl(doc)}, **kw)
         doc['msgs'].append(m)
         return m
 
@@ -1188,7 +1716,7 @@ class ChatsServer(ls.LoginServer):
         for ty, blob in doc['thumbs'].items():
             th.append({'_': 'photoSize', 'type': ty, 'w': 128, 'h': 128, 'size': len(blob)})
         ss = ({'_': 'inputStickerSetShortName', 'short_name': doc['set_name']} if doc['set_name'] else
-              {'_': 'inputStickerSetID', 'id': doc['set_id'] or 77, 'access_hash': 78})
+              {'_': 'inputStickerSetID', 'id': doc['set_id'] or 77, 'access_hash': doc.get('set_hash', 78)})
         return {'_': 'document', 'id': doc['id'], 'access_hash': doc['access_hash'], 'file_reference': doc['ref'],
                 'date': 1600000000, 'mime_type': doc['mime'], 'thumbs': th,
                 'size': doc['announced_size'] if doc['announced_size'] is not None else len(doc['data']),
@@ -1217,7 +1745,9 @@ class ChatsServer(ls.LoginServer):
         if error:
             doc['ref_error'] = error
         for m in doc['msgs']:
-            m['media']['document']['file_reference'] = doc['ref']
+            for d in [m['media']['document']] + m['media'].get('alt_documents', []):
+                if d['id'] == doc['id']:
+                    d['file_reference'] = doc['ref']
 
     def listen_remote(self, key, ids, push=True):
         """The voice messages `ids` of `key` were listened to on another device."""
@@ -1510,7 +2040,8 @@ class ChatsServer(ls.LoginServer):
                 not m.get('out')):
             self.push_updates({'_': 'updateShortMessage', 'id': m['id'], 'user_id': key[1], 'message': m['message'],
                                'pts': upd['pts'], 'pts_count': 1, 'date': m['date'],
-                               **({'reply_to': m['reply_to']} if m.get('reply_to') else {})})
+                               **({'reply_to': m['reply_to']} if m.get('reply_to') else {}),
+                               **({'entities': m['entities']} if m.get('entities') else {})})
         else:
             self.push_updates(self.wrap_updates([upd], [key], min_users=min_users))
 
@@ -1583,6 +2114,58 @@ class ChatsServer(ls.LoginServer):
         if key == ('user', self.me):
             return 0
         return len([m for m in self.msgs.get(key, []) if not m.get('out') and m['id'] > d['read_in']])
+
+    def pin_message(self, key, mid, on=True, silent=True, push=True):
+        """Pins or unpins a message; returns the Updates (pushed too when another device did it)."""
+        for m in self.msgs.get(key, []):
+            if m['id'] == mid:
+                if on:
+                    m['pinned'] = True
+                else:
+                    m.pop('pinned', None)
+        if key[0] == 'channel':
+            self.chpts[key[1]] += 1
+            u = {'_': 'updatePinnedChannelMessages', 'channel_id': key[1], 'messages': [mid], 'pts': self.chpts[key[1]],
+                 'pts_count': 1}
+        else:
+            self.pts += 1
+            u = {'_': 'updatePinnedMessages', 'peer': self.peer_tl(key), 'messages': [mid], 'pts': self.pts, 'pts_count': 1}
+        if on:
+            u['pinned'] = True
+        upd = self.wrap_updates([u], [key])
+        if push:
+            self.push_updates(upd)
+        return upd
+
+    def draft_tl(self, key):
+        if key not in self.drafts:
+            return {'_': 'draftMessageEmpty', 'date': int(time.time())}
+        text, reply, date = self.drafts[key]
+        o = {'_': 'draftMessage', 'message': text, 'date': date}
+        if reply:
+            o['reply_to'] = {'_': 'inputReplyToMessage', 'reply_to_msg_id': reply}
+        return o
+
+    def set_draft_remote(self, key, text, reply=0, push=True):
+        """Another device of the account wrote (or cleared, text '') a draft."""
+        if text or reply:
+            self.drafts[key] = (text, reply, int(time.time()))
+        else:
+            self.drafts.pop(key, None)
+        if push:
+            u = {'_': 'updateDraftMessage', 'peer': self.peer_tl(key), 'draft': self.draft_tl(key)}
+            self.push_updates(self.wrap_updates([u], [key]))
+
+    def typing(self, key, uid, action='sendMessageTypingAction'):
+        """Somebody is doing something in the chat `key` (updateShort, no pts)."""
+        a = {'_': action}
+        if action.startswith('sendMessageUpload'):
+            a['progress'] = 0
+        f = {'_': 'peerUser', 'user_id': uid}
+        u = ({'_': 'updateUserTyping', 'user_id': key[1], 'action': a} if key[0] == 'user' else
+             {'_': 'updateChatUserTyping', 'chat_id': key[1], 'from_id': f, 'action': a} if key[0] == 'chat' else
+             {'_': 'updateChannelUserTyping', 'channel_id': key[1], 'from_id': f, 'action': a})
+        self.push_updates({'_': 'updateShort', 'update': u, 'date': int(time.time())})
 
     def set_status(self, uid, status, push=True):
         self.users[uid]['status'] = status
@@ -1671,6 +2254,8 @@ class ChatsServer(ls.LoginServer):
              'notify_settings': {'_': 'peerNotifySettings'}}
         if d['pinned']:
             o['pinned'] = True
+        if key in self.drafts:
+            o['draft'] = self.draft_tl(key)
         if d['unread_mark']:
             o['unread_mark'] = True
         if d['mute_until']:

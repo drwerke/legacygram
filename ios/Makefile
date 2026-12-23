@@ -1,5 +1,5 @@
 # Build of Legacygram for iOS 6 (armv7 + armv7s) from Linux: Theos toolchain, iPhoneOS 9.3 SDK, OpenSSL 1.1.1w.
-# First time: tools/setup_toolchain.sh (then tools/build_opus.sh and tools/build_webp.sh)
+# First time: tools/setup_toolchain.sh (then tools/build_opus.sh, build_webp.sh, build_vpx.sh, build_ffmpeg.sh)
 #
 #   make            -> build/Legacygram.app (fat armv7+armv7s binary, fake-signed with ldid)
 #   make ipa        -> build/Legacygram.ipa
@@ -30,6 +30,10 @@ OPENSSL_DIR ?= $(TC)/openssl
 OPUS_DIR ?= $(TC)/opus
 # Same for the WebP decoder (tools/build_webp.sh): $(WEBP_DIR)-armv7, $(WEBP_DIR)-armv7s.
 WEBP_DIR ?= $(TC)/webp
+# libvpx, VP8 only (tools/build_vpx.sh): $(VPX_DIR)-armv7, $(VPX_DIR)-armv7s.
+VPX_DIR ?= $(TC)/vpx
+# libavcodec and libavutil, H.264 and HEVC decoders only (tools/build_ffmpeg.sh): $(FFMPEG_DIR)-armv7, $(FFMPEG_DIR)-armv7s.
+FFMPEG_DIR ?= $(TC)/ffmpeg-av
 CLANG ?= $(TOOLCHAIN_PREFIX)clang
 LIPO ?= $(TOOLCHAIN_PREFIX)lipo
 LD_NAME ?= $(TOOLCHAIN_PREFIX)ld
@@ -37,7 +41,7 @@ LDID ?= $(TOOLCHAIN_PREFIX)ldid
 PYTHON ?= python3
 ARCHS ?= armv7 armv7s
 MINVER := 6.0
-VERSION := 0.2.0
+VERSION := 0.3.0
 
 APP_NAME := Legacygram
 SRC_DIR := TGLApp
@@ -57,7 +61,7 @@ FAT := $(OUT)/$(APP_NAME).bin
 
 CORE_SRC := $(wildcard $(CORE_DIR)/*.c)
 APP_SRC := $(wildcard $(SRC_DIR)/*.m)
-FRAMEWORKS := -framework UIKit -framework Foundation -framework Security -framework CoreGraphics -framework CoreText -framework QuartzCore -framework ImageIO -framework AddressBook -framework CFNetwork -framework SystemConfiguration -framework AudioToolbox -framework AVFoundation -framework CoreMedia -framework AssetsLibrary
+FRAMEWORKS := -framework UIKit -framework Foundation -framework Security -framework CoreGraphics -framework CoreText -framework QuartzCore -framework ImageIO -framework AddressBook -framework CFNetwork -framework SystemConfiguration -framework AudioToolbox -framework AVFoundation -framework CoreMedia -framework AssetsLibrary -framework CoreVideo -framework OpenGLES -framework QuickLook -framework MobileCoreServices
 LD_PATH := $(shell command -v $(LD_NAME) 2>/dev/null)
 OPENSSL_LIB ?= $(OPENSSL_DIR)/lib/libcrypto.a
 $(foreach a,$(ARCHS),$(eval OPENSSL_LIB_$(a) ?= $(OPENSSL_LIB)))
@@ -96,6 +100,8 @@ ifeq ($(DRY),)
     $(error OpenSSL headers not found in '$(OPENSSL_DIR)/include': build OpenSSL 1.1.1 for iOS and pass OPENSSL_DIR=...)
   endif
   $(foreach a,$(ARCHS),$(if $(wildcard $(OPUS_DIR)-$(a)/lib/libopus.a),,$(error libopus.a for $(a) not found: run tools/build_opus.sh)))
+  $(foreach a,$(ARCHS),$(if $(wildcard $(VPX_DIR)-$(a)/lib/libvpx.a),,$(error libvpx.a for $(a) not found: run tools/build_vpx.sh)))
+  $(foreach a,$(ARCHS),$(if $(wildcard $(FFMPEG_DIR)-$(a)/lib/libavcodec.a),,$(error libavcodec.a for $(a) not found: run tools/build_ffmpeg.sh)))
   $(foreach a,$(ARCHS),$(if $(wildcard $(WEBP_DIR)-$(a)/lib/libwebpdecoder.a),,$(error libwebpdecoder.a for $(a) not found: run tools/build_webp.sh)))
   $(foreach a,$(ARCHS),$(if $(wildcard $(OPENSSL_LIB_$(a))),,$(error libcrypto.a for $(a) not found: '$(OPENSSL_LIB_$(a))')))
   $(foreach a,$(ARCHS),$(if $(wildcard $(OPENSSL_SSL_LIB_$(a))),,$(error libssl.a for $(a) not found: '$(OPENSSL_SSL_LIB_$(a))' (tools/setup_toolchain.sh builds it))))
@@ -125,15 +131,15 @@ plists: lint
 # --- per-architecture compilation -------------------------------------------------------------------------
 # No -fobjc-arc at link time: it would look for libarclite, which is only needed under iOS 6.
 define ARCH_template
-$(OUT)/$(1)/core/%.o: $(CORE_DIR)/%.c $(wildcard $(CORE_DIR)/*.h)
+$(OUT)/$(1)/core/%.o: $(CORE_DIR)/%.c $(wildcard $(CORE_DIR)/*.h) $(wildcard $(CORE_DIR)/*.inc)
 	@mkdir -p $$(@D)
-	$(CLANG) $(call ARCH_FLAGS,$(1)) $(CFLAGS_C) -I$(OPUS_DIR)-$(1)/include -I$(WEBP_DIR)-$(1)/include -c $$< -o $$@
-$(OUT)/$(1)/app/%.o: $(SRC_DIR)/%.m $(wildcard $(SRC_DIR)/*.h) $(wildcard $(CORE_DIR)/*.h)
+	$(CLANG) $(call ARCH_FLAGS,$(1)) $(CFLAGS_C) -I$(OPUS_DIR)-$(1)/include -I$(WEBP_DIR)-$(1)/include -I$(VPX_DIR)-$(1)/include -isystem $(FFMPEG_DIR)-$(1)/include -c $$< -o $$@
+$(OUT)/$(1)/app/%.o: $(SRC_DIR)/%.m $(wildcard $(SRC_DIR)/*.h) $(wildcard $(CORE_DIR)/*.h) $(wildcard $(CORE_DIR)/*.inc)
 	@mkdir -p $$(@D)
 	$(CLANG) $(call ARCH_FLAGS,$(1)) $(CFLAGS_M) -c $$< -o $$@
 $(OUT)/$(1)/$(APP_NAME): $(patsubst $(CORE_DIR)/%.c,$(OUT)/$(1)/core/%.o,$(CORE_SRC)) \
                          $(patsubst $(SRC_DIR)/%.m,$(OUT)/$(1)/app/%.o,$(APP_SRC))
-	$(CLANG) $(call ARCH_FLAGS,$(1)) -Wl,-dead_strip -fuse-ld=$(LD_PATH) -o $$@ $$^ $(OPENSSL_SSL_LIB_$(1)) $(OPENSSL_LIB_$(1)) $(OPUS_DIR)-$(1)/lib/libopus.a $(WEBP_DIR)-$(1)/lib/libwebpdecoder.a -lz $(FRAMEWORKS) 2>$$@.log; \
+	$(CLANG) $(call ARCH_FLAGS,$(1)) -Wl,-dead_strip -fuse-ld=$(LD_PATH) -o $$@ $$^ $(OPENSSL_SSL_LIB_$(1)) $(OPENSSL_LIB_$(1)) $(OPUS_DIR)-$(1)/lib/libopus.a $(WEBP_DIR)-$(1)/lib/libwebpdecoder.a $(VPX_DIR)-$(1)/lib/libvpx.a $(FFMPEG_DIR)-$(1)/lib/libavcodec.a $(FFMPEG_DIR)-$(1)/lib/libavutil.a -lz $(FRAMEWORKS) 2>$$@.log; \
 	  rc=$$$$?; grep -vE 'built for iOS Simulator|iOS 6.0.0 is deprecated' $$@.log >&2; exit $$$$rc
 endef
 $(foreach a,$(ARCHS),$(eval $(call ARCH_template,$(a))))

@@ -337,7 +337,8 @@ static void test_dcoption(void)
 
 /* ------------------------------------------------------------ fake server */
 enum { SC_BASIC, SC_FORGE, SC_FORGE_AFTER_INIT, SC_401_UNREG, SC_401_PWD, SC_LOGIN, SC_HANG, SC_DROP,
-       SC_IDLE_CLOSE, SC_UPDATES, SC_API };
+       SC_IDLE_CLOSE, SC_UPDATES, SC_API, SC_FORGE_N };
+static int g_reject_strikes, g_reject_window;
 
 typedef struct {
     tgl_conn c;
@@ -539,7 +540,7 @@ static tgl_value *mk_password(int srp_id)
 /* Scenario logic. Returns 0 = answered, 1 = ignore the request, 2 = close the connection. */
 static int g_resends, g_getpw, g_checkpw;
 static char g_phone[32];
-static int g_nconn;
+static int g_nconn, g_forge_n;
 
 static int handle(srv *v, const char *m, const tgl_value *req, uint64_t id, int first_req)
 {
@@ -722,7 +723,7 @@ static void serve_conn(int fd, int dc)
     mk_auth(&v.a, dc);
     g_nconn++;
     slog("ACCEPT %d", dc);
-    if (g_scen == SC_FORGE) {                      /* any first packet is answered with the -404 frame */
+    if (g_scen == SC_FORGE || (g_scen == SC_FORGE_N && g_nconn <= g_forge_n)) {   /* any first packet is answered with -404 */
         uint8_t *p; size_t n; uint8_t b;
         if (read(fd, &b, 1) == 1 && tgl_conn_recv(&v.c, &p, &n, 5000) == TGL_OK)
             free(p);
@@ -929,6 +930,7 @@ static tgl_client *mk_client(mstore *ms, int base)
     cfg.test_env = 0;
     cfg.storage.ctx = ms; cfg.storage.load = ms_load; cfg.storage.save = ms_save; cfg.storage.remove = ms_remove;
     cfg.on_update = on_update;
+    cfg.reject_strikes = g_reject_strikes; cfg.reject_window_ms = g_reject_window;
     cfg.override_host = "127.0.0.1";
     cfg.override_port = base;
     cfg.override_key = &tgl_telegram_keys[1];
@@ -1171,6 +1173,109 @@ static void test_forged_404(void)
     CHECK(get_users(c, 3000) == TGL_ERR_TRANSPORT);
     CHECK(!ms_has(&ms, "auth.dc2") && tgl_login_get(c)->state == TGL_LOGIN_PHONE);
     tgl_client_free(c);
+    server_stop();
+}
+
+static tgl_client *mk_patient_client(mstore *ms, int strikes, int window_ms)
+{
+    tgl_client *c;
+    g_reject_strikes = strikes; g_reject_window = window_ms;
+    c = mk_client(ms, g_base);
+    g_reject_strikes = g_reject_window = 0;
+    return c;
+}
+
+/* reject_strikes: one or a few -404 pass unnoticed (a network error to retry), a lasting one is still reported. */
+static void test_passing_404(void)
+{
+    mstore ms;
+    tgl_client *c;
+    uint8_t before[512];
+    size_t blen;
+    unsigned st[TGL_REJECT_COUNT];
+    int i, k, n;
+
+    for (n = 1; n <= 3; n += 2) {
+        memset(&ms, 0, sizeof ms);
+        preload(&ms, 2, 1, 1, 5);
+        g_forge_n = n;
+        server_start(SC_FORGE_N);
+        c = mk_patient_client(&ms, 5, 60000);
+        for (k = 0; k < n; k++)
+            CHECK(tgl_client_connect(c) == TGL_ERR_TRANSPORT);
+        CHECK(tgl_client_connect(c) == TGL_OK && ms.n_remove == 0);
+        tgl_client_reject_stats_take(c, st);
+        CHECK(st[TGL_REJECT_CONNECT] == (unsigned)n && st[TGL_REJECT_SHOWN] == 0 && st[TGL_REJECT_SESSION] == 0);
+        tgl_client_free(c);
+        server_stop();
+    }
+
+    /* permanent: reported only after both the number of failures and the time; the key stays untouched */
+    memset(&ms, 0, sizeof ms);
+    preload(&ms, 2, 1, 1, 5);
+    i = ms_find(&ms, "auth.dc2");
+    blen = ms.len[i];
+    memcpy(before, ms.data[i], blen);
+    server_start(SC_FORGE);
+    c = mk_patient_client(&ms, 3, 400);
+    for (k = 0; k < 4; k++)
+        CHECK(tgl_client_connect(c) == TGL_ERR_TRANSPORT);      /* enough failures, too soon */
+    usleep(450000);
+    CHECK(tgl_client_connect(c) == TGL_ERR_KEY_REJECTED);
+    CHECK(tgl_client_connect(c) == TGL_ERR_TRANSPORT);          /* "Try again" starts a new quiet round */
+    CHECK(ms.n_remove == 0 && ms.n_save == 0 && ms.len[ms_find(&ms, "auth.dc2")] == blen &&
+          memcmp(before, ms.data[ms_find(&ms, "auth.dc2")], blen) == 0);
+    CHECK(tgl_login_get(c)->state == TGL_LOGIN_READY);
+    tgl_client_reject_stats_take(c, st);
+    CHECK(st[TGL_REJECT_CONNECT] == 6 && st[TGL_REJECT_SHOWN] == 1);
+    tgl_client_reject_stats_take(c, st);
+    CHECK(st[TGL_REJECT_CONNECT] == 0 && st[TGL_REJECT_SHOWN] == 0);
+    tgl_client_free(c);
+    server_stop();
+
+    /* mid-session: the first one is a network error too, and the reconnect clears it */
+    memset(&ms, 0, sizeof ms);
+    preload(&ms, 2, 1, 1, 5);
+    server_start(SC_FORGE_AFTER_INIT);
+    c = mk_patient_client(&ms, 2, 0);
+    for (k = 0; k < 3; k++) {                                   /* never two in a row: init succeeds in between */
+        CHECK(tgl_client_connect(c) == TGL_OK);
+        CHECK(get_users(c, 3000) == TGL_ERR_TRANSPORT);
+    }
+    tgl_client_reject_stats_take(c, st);
+    CHECK(st[TGL_REJECT_SESSION] == 3 && st[TGL_REJECT_CONNECT] == 0 && st[TGL_REJECT_SHOWN] == 0);
+    CHECK(ms.n_remove == 0);
+    tgl_client_free(c);
+    server_stop();
+}
+
+/* A wake fd ends a long poll at once; messages from the server end it too (and are delivered). */
+static void test_wake_fd(void)
+{
+    mstore ms;
+    tgl_client *c;
+    int fd[2];
+    int64_t t0;
+
+    memset(&ms, 0, sizeof ms);
+    preload(&ms, 2, 1, 1, 777001);
+    server_start(SC_UPDATES);
+    g_upd = 0;
+    c = mk_client(&ms, g_base);
+    CHECK(pipe(fd) == 0 && fcntl(fd[0], F_SETFL, O_NONBLOCK) == 0);
+    tgl_client_set_wake_fd(c, fd[0]);
+    CHECK(tgl_client_connect(c) == TGL_OK);
+    t0 = now_ms();
+    CHECK(tgl_client_poll(c, 5000) == TGL_OK);                  /* the pushed updates: back long before the timeout */
+    CHECK(g_upd == 1 && now_ms() - t0 < 2500);
+    CHECK(write(fd[1], "x", 1) == 1);
+    t0 = now_ms();
+    CHECK(tgl_client_poll(c, 5000) == TGL_OK && now_ms() - t0 < 2500);
+    t0 = now_ms();
+    CHECK(tgl_client_poll(c, 200) == TGL_OK && now_ms() - t0 >= 190);   /* drained: it sleeps again */
+    CHECK(get_users(c, 3000) == TGL_OK);
+    tgl_client_free(c);
+    close(fd[0]); close(fd[1]);
     server_stop();
 }
 
@@ -1675,6 +1780,8 @@ int main(void)
     test_storage_semantics();
     test_basic_and_updates();
     test_forged_404();
+    test_passing_404();
+    test_wake_fd();
     test_401();
     test_login();
     test_api_pair();

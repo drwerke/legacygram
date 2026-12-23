@@ -18,6 +18,7 @@ typedef struct {
     char cands[40][256]; int ncands, sent_cands;
     uint8_t got[16][1500]; size_t got_n[16]; int ngot;
     int pkts_to_peer_ip;                    /* datagrams this agent sent straight to the other agent's addresses */
+    unsigned voice_in, voice_out;           /* voice-shaped packets delivered / handed over */
 } node;
 
 static node nodes[N_COUNT];
@@ -28,7 +29,11 @@ static unsigned rng = 1;
 static double loss;
 static int block_direct, blackout;          /* block_direct: A and B cannot reach each other's own addresses; blackout: nothing moves */
 static tgl_addr S_ADDR;
+static double direct_loss[2], relay_loss;   /* on the direct path only, from A / from B; and on every datagram to or from a server */
+static int dead_server;                     /* bit 1: the reflector, bit 2: the TURN server takes and sends nothing */
 static int stun_requests;
+static int hairpin;                         /* A and B on one network also reach each other through the router's outside address */
+static tgl_addr outside[2];
 
 typedef struct qpkt { tgl_addr src, dst; uint8_t d[1500]; size_t n; struct qpkt *next; } qpkt;
 static qpkt *qhead, *qtail;
@@ -38,6 +43,16 @@ static unsigned rnd32(void) { rng = rng * 1103515245u + 12345u; return rng >> 8;
 static void enqueue(const tgl_addr *src, const tgl_addr *dst, const uint8_t *p, size_t n)
 {
     qpkt *q;
+    int from_a = tgl_addr_same_ip(src, &nodes[N_A].addr) || (nodes[N_A].nat && tgl_addr_same_ip(src, &nodes[N_A].pub));
+    int from_b = tgl_addr_same_ip(src, &nodes[N_B].addr), to_node = tgl_addr_same_ip(dst, &nodes[N_A].addr) || tgl_addr_same_ip(dst, &nodes[N_B].addr) || (nodes[N_A].nat && tgl_addr_same_ip(dst, &nodes[N_A].pub));
+    if ((from_a || from_b) && to_node) {
+        double d = direct_loss[from_a ? 0 : 1];
+        if (d > 0 && (rnd32() % 1000) < (unsigned)(d * 1000)) return;
+    } else {
+        if ((dead_server & 1) && (tgl_addr_same_ip(src, &refl.addr) || tgl_addr_same_ip(dst, &refl.addr))) return;
+        if ((dead_server & 2) && (tgl_addr_same_ip(src, &turn.addr) || tgl_addr_same_ip(dst, &turn.addr))) return;
+        if (relay_loss > 0 && (rnd32() % 1000) < (unsigned)(relay_loss * 1000)) return;
+    }
     if (blackout || (loss > 0 && (rnd32() % 1000) < (unsigned)(loss * 1000))) return;
     q = (qpkt *)calloc(1, sizeof *q);
     q->src = *src; q->dst = *dst; memcpy(q->d, p, n); q->n = n;
@@ -57,6 +72,7 @@ static void agent_send(void *ctx, int sock, const tgl_addr *to, const uint8_t *p
         node *other = me == &nodes[N_A] ? &nodes[N_B] : &nodes[N_A];
         if (tgl_addr_same_ip(to, &other->addr) || (other->nat && tgl_addr_same_ip(to, &other->pub))) me->pkts_to_peer_ip++;
     }
+    if (hairpin && (me == &nodes[N_A] || me == &nodes[N_B]) && tgl_addr_eq(to, &outside[me == &nodes[N_A] ? 1 : 0])) src = outside[me == &nodes[N_A] ? 0 : 1];
     enqueue(&src, to, p, n);
 }
 
@@ -69,12 +85,14 @@ static void on_cand(void *ctx, const char *sdp)
 static void on_data(void *ctx, const uint8_t *p, size_t n)
 {
     node *me = (node *)ctx;
+    if (n == 120 && p[0] == 0x80 && p[1] == 0x6F) me->voice_in++;
     if (me->ngot < 16) { memcpy(me->got[me->ngot], p, n); me->got_n[me->ngot++] = n; }
 }
 
 static void deliver(qpkt *q)
 {
     int i;
+    if (hairpin) for (i = 0; i < 2; i++) if (tgl_addr_eq(&q->dst, &outside[i])) { tgl_ice_recv(nodes[i].ice, 0, &q->src, q->d, q->n, now); return; }
     for (i = N_A; i <= N_B; i++) {
         node *t = &nodes[i], *s = &nodes[i == N_A ? N_B : N_A];
         int to_private = tgl_addr_eq(&q->dst, &t->addr), to_pub = t->nat && tgl_addr_eq(&q->dst, &t->pub);
@@ -142,6 +160,7 @@ static void setup(const scn *s)
     while (qhead) { qpkt *q = qhead; qhead = q->next; free(q); }
     qtail = NULL;
     memset(nodes, 0, sizeof nodes);
+    direct_loss[0] = direct_loss[1] = relay_loss = 0; dead_server = 0;
     now = 1000; loss = s->loss; block_direct = s->block; blackout = 0; stun_requests = 0; rng = 1;
     tgl_addr_parse(s->nat_a ? "192.168.1.2" : "10.0.0.1", 5000, &nodes[N_A].addr);
     tgl_addr_parse("100.0.0.1", 5000, &nodes[N_A].pub);
@@ -407,6 +426,258 @@ static void test_lossy_stays_connected(void)
     free_all();
 }
 
+/* ---- leaving a bad path. Voice is one packet every 20 ms each way; the media evidence the call engine would give is put in by hand. */
+static int peer_loss_hint;                  /* what A is told it lost, while it is on the direct path (and always, when 2) */
+
+static int direct_selected(int n)
+{
+    tgl_cand_type l, r;
+    return tgl_ice_selected(nodes[n].ice, &l, &r, NULL) && l != TGL_CAND_RELAY && r != TGL_CAND_RELAY;
+}
+static unsigned switches(int n) { tgl_ice_stats st; tgl_ice_stats_get(nodes[n].ice, &st); return st.quality_switches; }
+
+static void talk(int ms)
+{
+    uint8_t v[120] = { 0x80, 0x6F };
+    int t, i;
+    for (t = 0; t < ms; t += 20) {
+        for (i = N_A; i <= N_B; i++) if (tgl_ice_send(nodes[i].ice, v, sizeof v, now) == TGL_OK) nodes[i].voice_out++;
+        if (peer_loss_hint == 3) {                               /* A is told how long it has not heard B */
+            static unsigned had; static int64_t at;
+            tgl_ice_media m;
+            memset(&m, 0, sizeof m);
+            if (nodes[N_A].voice_in != had) { had = nodes[N_A].voice_in; at = now; }
+            else if (now - at >= 100) m.in_quiet_ms = (int)(now - at);
+            tgl_ice_media_hint(nodes[N_A].ice, &m);
+        } else if (peer_loss_hint) {
+            tgl_ice_media m;
+            memset(&m, 0, sizeof m);
+            if (peer_loss_hint == 2 || direct_selected(N_A)) m.peer_loss_pct = m.loss_now_pct = 50;
+            tgl_ice_media_hint(nodes[N_A].ice, &m);
+        }
+        step(20);
+    }
+}
+/* How much of what `from` says in the next ms arrives, in percent. */
+static unsigned heard(int from, int ms)
+{
+    unsigned in = nodes[1 - from].voice_in, out = nodes[from].voice_out;
+    talk(ms);
+    out = nodes[from].voice_out - out;
+    return out ? (nodes[1 - from].voice_in - in) * 100 / out : 0;
+}
+
+static void call_up(int p2p, int a_controlling)
+{
+    scn s;
+    memset(&s, 0, sizeof s);
+    s.p2p_a = s.p2p_b = p2p; s.use_refl = 1; s.use_turn = 1; s.a_controlling = a_controlling; s.b_controlling = !a_controlling;
+    peer_loss_hint = 0;
+    setup(&s);
+    CHECK(run_connect(8000));
+    talk(6000);
+    CHECK(direct_selected(N_A) == p2p && direct_selected(N_B) == p2p && switches(N_A) == 0);
+}
+
+/* Time until the controlling side `n` is off the direct path, -1 never. */
+static int time_to_leave(int n, int max_ms)
+{
+    int t;
+    for (t = 0; t < max_ms; t += 20) { talk(20); if (!direct_selected(n)) return t + 20; }
+    return -1;
+}
+
+static void dead_direct(const char *name, double ab, double ba, int hint, int limit_ms)
+{
+    int t;
+    call_up(1, 1);
+    direct_loss[0] = ab; direct_loss[1] = ba; peer_loss_hint = hint;
+    t = time_to_leave(N_A, 15000);
+    printf("  %-40s left the direct path after %d ms (reason %u)\n", name, t, ({ tgl_ice_stats st; tgl_ice_stats_get(nodes[N_A].ice, &st); st.quality_reason; }));
+    CHECK(t > 0 && t <= limit_ms);
+    talk(500);
+    CHECK(!direct_selected(N_B));                               /* the controlled side followed */
+    CHECK(heard(N_A, 5000) >= 98 && heard(N_B, 5000) >= 98);
+    CHECK(switches(N_A) == 1);
+    talk(10000);                                                /* still broken: no going back before the penalty ends */
+    CHECK(switches(N_A) == 1 && !direct_selected(N_A));
+    free_all();
+}
+
+static void test_bad_direct(void)
+{
+    dead_direct("direct: 100 % lost, ours to the peer", 1.0, 0, 0, 4000);
+    dead_direct("direct: 100 % lost, peer's to us", 0, 1.0, 0, 4000);
+    dead_direct("direct: 100 % lost, both ways", 1.0, 1.0, 0, 4000);
+    dead_direct("direct: 50 % lost ours, peer reports it", 0.5, 0, 1, 4000);
+    dead_direct("direct: 50 % lost both, peer reports it", 0.5, 0.5, 1, 4000);
+    dead_direct("direct: 75 % lost both, checks alone", 0.75, 0.75, 0, 8000);
+}
+
+static void test_bursts_and_recovery(void)
+{
+    int k, back = -1, t;
+    unsigned n;
+    call_up(1, 1);
+    for (k = 0; k < 10; k++) {                                   /* 1.5 s of nothing on the direct path, every 7 s */
+        direct_loss[0] = direct_loss[1] = 1.0; talk(1500);
+        direct_loss[0] = direct_loss[1] = 0; talk(5500 + k * 70);
+    }
+    CHECK(switches(N_A) == 0 && direct_selected(N_A));
+    for (k = 0; k < 10; k++) {                                   /* 2 s, one way */
+        direct_loss[0] = 1.0; talk(2000);
+        direct_loss[0] = 0; talk(5000 + k * 130);
+    }
+    CHECK(switches(N_A) == 0 && direct_selected(N_A));
+    direct_loss[0] = 1.0;                                        /* now it dies, and comes back later */
+    CHECK(time_to_leave(N_A, 8000) > 0);
+    talk(3000);
+    direct_loss[0] = 0;
+    for (t = 0; t < 60000 && back < 0; t += 100) { talk(100); if (direct_selected(N_A)) back = t + 100; }
+    printf("  direct recovered, used again after %d ms more\n", back);
+    CHECK(back > 5000 && back <= 20000);
+    talk(2000);
+    CHECK(direct_selected(N_B) && heard(N_A, 20000) >= 98);
+    n = switches(N_A);
+    CHECK(n == 1);
+    /* a path that keeps dying is left at once each time, and avoided longer and longer */
+    for (k = 0; k < 2; k++) {
+        direct_loss[0] = 1.0; CHECK(time_to_leave(N_A, 12000) > 0); talk(2000); direct_loss[0] = 0;
+        for (t = 0; t < 130000 && !direct_selected(N_A); t += 100) talk(100);
+        printf("  time %d on the penalty list: %d ms\n", k + 2, t + 2000);
+        CHECK(t > (k ? 40000 : 20000) && t < (k ? 75000 : 40000));
+        talk(10000);
+    }
+    free_all();
+}
+
+/* One Wi-Fi, two direct paths: the host pair and the one through the router. The host pair goes mute, later it answers again. */
+static void test_two_direct(void)
+{
+    scn s;
+    tgl_cand_type l, r;
+    tgl_ice_stats st;
+    unsigned n_two;
+    int t;
+    memset(&s, 0, sizeof s);
+    s.p2p_a = s.p2p_b = 1; s.use_refl = 1; s.a_controlling = 1;
+    peer_loss_hint = 3;
+    setup(&s);
+    hairpin = 1;
+    tgl_addr_parse("9.9.9.9", 7001, &outside[0]); tgl_addr_parse("9.9.9.9", 7002, &outside[1]);
+    CHECK(tgl_ice_add_remote(nodes[N_A].ice, "candidate:7 1 udp 1677729535 9.9.9.9 7002 typ srflx raddr 0.0.0.0 rport 0", now) == TGL_OK);
+    CHECK(tgl_ice_add_remote(nodes[N_B].ice, "candidate:7 1 udp 1677729535 9.9.9.9 7001 typ srflx raddr 0.0.0.0 rport 0", now) == TGL_OK);
+    CHECK(run_connect(8000));
+    talk(8000);
+    CHECK(tgl_ice_selected(nodes[N_A].ice, &l, &r, NULL) && r == TGL_CAND_HOST);
+    CHECK(heard(N_B, 3000) >= 98 && switches(N_A) == 0);
+    direct_loss[0] = direct_loss[1] = 1.0;
+    for (t = 0; t < 5000; t += 20) { talk(20); if (tgl_ice_selected(nodes[N_A].ice, &l, &r, NULL) && r != TGL_CAND_HOST) break; }
+    tgl_ice_stats_get(nodes[N_A].ice, &st);
+    printf("  two direct paths: left the mute one after %d ms (reason %u)\n", t + 20, st.quality_reason);
+    CHECK(t < 1500 && r != TGL_CAND_RELAY && st.quality_reason == TGL_ICE_BAD_MUTE);
+    talk(500);
+    CHECK(heard(N_B, 2000) >= 98);
+    direct_loss[0] = direct_loss[1] = 0;
+    n_two = st.pair_switches;
+    CHECK(heard(N_B, 90000) >= 98 && heard(N_A, 1000) >= 98);
+    tgl_ice_stats_get(nodes[N_A].ice, &st);
+    CHECK(st.pair_switches == n_two);                            /* it does not go back to a path that may go mute again */
+    /* the peer pauses, every path alive: nothing to leave */
+    for (t = 0; t < 2000; t += 20) {
+        tgl_ice_media m;
+        memset(&m, 0, sizeof m); m.in_quiet_ms = t;
+        tgl_ice_media_hint(nodes[N_A].ice, &m);
+        step(20);
+    }
+    tgl_ice_stats_get(nodes[N_A].ice, &st);
+    CHECK(st.pair_switches == n_two);
+    hairpin = 0; peer_loss_hint = 0;
+    free_all();
+}
+
+/* The same, the peer (B, controlling) calls and does what libwebrtc does: back to the host pair whenever that answers. A is controlled. */
+static void test_shun(void)
+{
+    scn s;
+    tgl_cand_type r = TGL_CAND_RELAY;
+    tgl_ice_stats st;
+    int t, back = 0;
+    memset(&s, 0, sizeof s);
+    s.p2p_a = s.p2p_b = 1; s.use_refl = 1; s.b_controlling = 1;
+    peer_loss_hint = 3;
+    setup(&s);
+    hairpin = 1;
+    tgl_addr_parse("9.9.9.9", 7001, &outside[0]); tgl_addr_parse("9.9.9.9", 7002, &outside[1]);
+    CHECK(tgl_ice_add_remote(nodes[N_A].ice, "candidate:7 1 udp 1677729535 9.9.9.9 7002 typ srflx raddr 0.0.0.0 rport 0", now) == TGL_OK);
+    CHECK(tgl_ice_add_remote(nodes[N_B].ice, "candidate:7 1 udp 1677729535 9.9.9.9 7001 typ srflx raddr 0.0.0.0 rport 0", now) == TGL_OK);
+    CHECK(run_connect(8000));
+    talk(8000);
+    tgl_ice_stats_get(nodes[N_A].ice, &st);
+    CHECK(tgl_ice_selected(nodes[N_A].ice, NULL, &r, NULL) && r == TGL_CAND_HOST && st.shunned == 0);
+    direct_loss[0] = direct_loss[1] = 1.0;
+    talk(5000);
+    CHECK(tgl_ice_selected(nodes[N_A].ice, NULL, &r, NULL) && r != TGL_CAND_HOST);
+    direct_loss[0] = direct_loss[1] = 0;
+    for (t = 0; t < 60000; t += 1000) {                          /* the host pair is well again: our side leaves its checks unanswered */
+        talk(1000);
+        if (tgl_ice_selected(nodes[N_A].ice, NULL, &r, NULL) && r == TGL_CAND_HOST) back++;
+    }
+    tgl_ice_stats_get(nodes[N_A].ice, &st);
+    printf("  controlled: mute pairs no longer answered %u, seconds back on it %d\n", st.shunned, back);
+    CHECK(st.shunned == 1 && back == 0 && heard(N_B, 2000) >= 98 && heard(N_A, 2000) >= 98);
+    hairpin = 0; peer_loss_hint = 0;
+    free_all();
+}
+
+static void test_all_bad(void)
+{
+    unsigned mid;
+    tgl_ice_stats st;
+    call_up(1, 1);
+    direct_loss[0] = direct_loss[1] = 0.6; relay_loss = 0.4; peer_loss_hint = 2;    /* every path loses more than half */
+    talk(40000);
+    mid = switches(N_A);
+    talk(120000);
+    tgl_ice_stats_get(nodes[N_A].ice, &st);
+    printf("  every path bad, loss reported all the time: %u moves in the first 40 s, %u in the next 120 s\n", mid, st.quality_switches - mid);
+    CHECK(mid <= 4 && st.quality_switches - mid <= 6);
+    CHECK(st.pair_switches <= st.quality_switches + 6);          /* and no other back and forth */
+    CHECK(tgl_ice_get_state(nodes[N_A].ice) == TGL_ICE_CONNECTED);
+    free_all();
+}
+
+static void test_relay_only(void)
+{
+    int t, via0, via1, dead;
+    call_up(0, 1);
+    CHECK(tgl_ice_selected(nodes[N_A].ice, NULL, NULL, &via0));
+    dead = via0 ? 1 : 2;
+    dead_server = dead;
+    for (t = 0; t < 10000; t += 20) { talk(20); CHECK(tgl_ice_selected(nodes[N_A].ice, NULL, NULL, &via1)); if (via1 != via0) break; }
+    printf("  relay only: the selected relay died, the other one after %d ms\n", t + 20);
+    CHECK(t < 4000);
+    talk(500);
+    CHECK(heard(N_A, 5000) >= 98 && heard(N_B, 5000) >= 98 && switches(N_A) == 1);
+    CHECK(nodes[N_A].pkts_to_peer_ip == 0 && nodes[N_B].pkts_to_peer_ip == 0);
+    free_all();
+}
+
+/* We are A and controlled: the peer (B) decides, we send where it sends. */
+static void test_we_controlled(void)
+{
+    int t;
+    call_up(1, 0);
+    direct_loss[0] = 1.0;                                        /* our voice is lost: only the peer can notice and move */
+    t = time_to_leave(N_B, 10000);
+    CHECK(t > 0 && t <= 4000);
+    talk(400);
+    printf("  we controlled: the peer moved after %d ms and we followed\n", t);
+    CHECK(!direct_selected(N_A) && heard(N_A, 5000) >= 98 && heard(N_B, 5000) >= 98);
+    CHECK(switches(N_A) == 0 && switches(N_B) == 1);
+    free_all();
+}
+
 static void test_candidate_parsing(void)
 {
     scn s;
@@ -517,6 +788,13 @@ int main(void)
     test_loss_and_roles();
     test_consent_and_failure();
     test_lossy_stays_connected();
+    test_bad_direct();
+    test_bursts_and_recovery();
+    test_two_direct();
+    test_shun();
+    test_all_bad();
+    test_relay_only();
+    test_we_controlled();
     test_candidate_parsing();
     test_hostile();
     printf("test_ice: all passed\n");

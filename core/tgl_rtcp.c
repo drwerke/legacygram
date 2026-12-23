@@ -118,3 +118,82 @@ int tgl_rtcp_rtt_ms(uint32_t now_mid32, uint32_t lsr, uint32_t dlsr)
     if (a > 30u * 65536u) return -1;               /* negative (wrapped) or absurd */
     return (int)(((uint64_t)a * 1000) >> 16);
 }
+
+/* ------------------------------------------------------------------ video feedback */
+static size_t fb_head(uint8_t *out, size_t cap, int fmt, int pt, size_t n, uint32_t sender, uint32_t media)
+{
+    if (!out || cap < n) return 0;
+    out[0] = (uint8_t)(0x80 | fmt); out[1] = (uint8_t)pt;
+    out[2] = (uint8_t)((n / 4 - 1) >> 8); out[3] = (uint8_t)(n / 4 - 1);
+    w32(out + 4, sender); w32(out + 8, media);
+    return n;
+}
+
+size_t tgl_rtcp_build_pli(uint8_t *out, size_t cap, uint32_t sender, uint32_t media) { return fb_head(out, cap, 1, 206, 12, sender, media); }
+
+size_t tgl_rtcp_build_nack(uint8_t *out, size_t cap, uint32_t sender, uint32_t media, const uint16_t *seq, int n)
+{
+    size_t o = 12;
+    int i = 0;
+    if (!out || !seq || n <= 0 || cap < 16) return 0;
+    while (i < n && o + 4 <= cap) {                      /* one item covers a packet and the 16 after it */
+        uint16_t pid = seq[i++], blp = 0;
+        while (i < n && (uint16_t)(seq[i] - pid) >= 1 && (uint16_t)(seq[i] - pid) <= 16) { blp |= (uint16_t)(1 << ((uint16_t)(seq[i] - pid) - 1)); i++; }
+        out[o] = (uint8_t)(pid >> 8); out[o + 1] = (uint8_t)pid; out[o + 2] = (uint8_t)(blp >> 8); out[o + 3] = (uint8_t)blp;
+        o += 4;
+    }
+    return fb_head(out, cap, 1, 205, o, sender, media);
+}
+
+size_t tgl_rtcp_build_remb(uint8_t *out, size_t cap, uint32_t sender, uint32_t media, uint32_t bps)
+{
+    uint32_t mantissa = bps, exp = 0;
+    if (!fb_head(out, cap, 15, 206, 24, sender, 0)) return 0;
+    while (mantissa > 0x3FFFF) { mantissa >>= 1; exp++; }
+    memcpy(out + 12, "REMB", 4);
+    w32(out + 16, (1u << 24) | (exp << 18) | mantissa);
+    w32(out + 20, media);
+    return 24;
+}
+
+int tgl_rtcp_parse_fb(const uint8_t *p, size_t n, uint32_t our, tgl_rtcp_fb *o)
+{
+    size_t off = 0;
+    memset(o, 0, sizeof *o);
+    if (!p || n < 4) return TGL_ERR_PROTO;
+    while (off < n) {
+        const uint8_t *k;
+        size_t len, i;
+        int pt, fmt;
+        if (n - off < 4 || (p[off] >> 6) != 2) return TGL_ERR_PROTO;
+        k = p + off;
+        len = ((size_t)k[2] << 8 | k[3]) * 4 + 4;
+        if (len > n - off) return TGL_ERR_PROTO;
+        pt = k[1]; fmt = k[0] & 0x1f;
+        if ((pt == 200 || pt == 201) && len >= 8) {
+            size_t body = pt == 200 ? 28 : 8;
+            for (i = 0; i < (size_t)fmt && body + 24 * (i + 1) <= len; i++)
+                if (r32(k + body + 24 * i) == our) { o->have_report = 1; o->fraction_lost = k[body + 24 * i + 4]; }
+        } else if (pt == 205 && fmt == 1 && len >= 16 && r32(k + 8) == our) {
+            for (i = 12; i + 4 <= len; i += 4) {
+                uint16_t pid = (uint16_t)((k[i] << 8) | k[i + 1]), blp = (uint16_t)((k[i + 2] << 8) | k[i + 3]);
+                int b;
+                if (o->nnack < TGL_RTCP_MAX_NACK) o->nack[o->nnack++] = pid;
+                for (b = 0; b < 16; b++) if ((blp >> b) & 1 && o->nnack < TGL_RTCP_MAX_NACK) o->nack[o->nnack++] = (uint16_t)(pid + b + 1);
+            }
+        } else if (pt == 206 && fmt == 1 && len >= 12 && r32(k + 8) == our) {
+            o->key_request = 1;
+        } else if (pt == 206 && fmt == 4) {
+            for (i = 12; i + 8 <= len; i += 8) if (r32(k + i) == our) o->key_request = 1;
+        } else if (pt == 206 && fmt == 15 && len >= 24 && memcmp(k + 12, "REMB", 4) == 0) {
+            uint32_t v = r32(k + 16), num = v >> 24, exp = (v >> 18) & 0x3f, mant = v & 0x3FFFF;
+            for (i = 0; i < num && 20 + 4 * (i + 1) <= len; i++)
+                if (r32(k + 20 + 4 * i) == our) {
+                    uint64_t b = exp > 30 ? 0xFFFFFFFFull : (uint64_t)mant << exp;
+                    o->remb_bps = b > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)b;
+                }
+        }
+        off += len;
+    }
+    return TGL_OK;
+}

@@ -107,17 +107,32 @@ static uint32_t firstCodePoint(const unichar *u, NSUInteger n)
 
 #pragma mark - building
 
+/* Indexes [from, to) of the text show at `at` onwards (advance) or all at `at` (one picture or a shortened cluster). */
+static void TGLMapRun(uint32_t *map, NSUInteger from, NSUInteger to, NSUInteger at, BOOL advance)
+{
+    NSUInteger i;
+    if (!map) return;
+    for (i = from; i < to; i++) map[i] = (uint32_t)(advance ? at + (i - from) : at);
+}
+
 typedef struct { NSUInteger loc; uint16_t page; uint8_t cell; } TGLPicSlot;
 
 /* One pass over the text. Appends the display text to `out`, and (when `slots` is given) the pictures to place.
  * Returns NO when the text has no picture (display text == text). */
 + (BOOL)buildDisplayForText:(NSString *)text into:(NSMutableString *)out slots:(NSMutableData *)slots
 {
+    return [self buildDisplayForText:text into:out slots:slots map:NULL];
+}
+
+/* map (optional, length of text + 1 entries): the display index of every index of the text. */
++ (BOOL)buildDisplayForText:(NSString *)text into:(NSMutableString *)out slots:(NSMutableData *)slots map:(uint32_t *)map
+{
     NSUInteger n = [text length], pos = 0, base = 0;
     unichar *buf;
     BOOL any = NO;
     BOOL ascii = YES;
     NSUInteger i;
+    if (map) for (i = 0; i <= n; i++) map[i] = (uint32_t)i;           /* right whenever the text is taken over as it is */
     if (n == 0 || n > TGL_MAX_TEXT) { [out appendString:text ? text : @""]; return NO; }
     buf = (unichar *)malloc(n * sizeof(unichar));
     if (!buf) { [out appendString:text]; return NO; }
@@ -132,7 +147,11 @@ typedef struct { NSUInteger loc; uint16_t page; uint8_t cell; } TGLPicSlot;
         for (c = 0; c < cnt; c++) {
             NSUInteger off = base + cl[c].off, len = cl[c].len, keep = cl[c].keep;
             BOOL picture = NO;
-            if (off > pos) [out appendString:[text substringWithRange:NSMakeRange(pos, off - pos)]];
+            if (off > pos) {
+                TGLMapRun(map, pos, off, [out length], YES);
+                [out appendString:[text substringWithRange:NSMakeRange(pos, off - pos)]];
+            }
+            TGLMapRun(map, off, off + cl[c].len, [out length], NO);
             pos = off + len;
             lastEnd = cl[c].off + cl[c].len;
             switch (cl[c].cls) {
@@ -163,7 +182,9 @@ typedef struct { NSUInteger loc; uint16_t page; uint8_t cell; } TGLPicSlot;
         if (!more) break;
         base += lastEnd;           /* next batch starts after the last cluster handled */
     }
+    TGLMapRun(map, pos, n, [out length], YES);
     if (pos < n) [out appendString:[text substringWithRange:NSMakeRange(pos, n - pos)]];
+    if (map) map[n] = (uint32_t)[out length];
     free(buf);
     return any;
 }
@@ -174,6 +195,20 @@ typedef struct { NSUInteger loc; uint16_t page; uint8_t cell; } TGLPicSlot;
     NSMutableData *s = [NSMutableData data];
     [self buildDisplayForText:text into:o slots:s];
     return [s length] > 0;
+}
+
++ (NSString *)displayTextForText:(NSString *)text indexMap:(NSMutableData *)map
+{
+    NSMutableString *o = [NSMutableString stringWithCapacity:[text length]];
+    NSMutableData *s = [NSMutableData data];
+    [map setLength:([text length] + 1) * sizeof(uint32_t)];
+    if (![self buildDisplayForText:text into:o slots:s map:(uint32_t *)[map mutableBytes]]) {
+        uint32_t *m = (uint32_t *)[map mutableBytes];
+        NSUInteger i;
+        for (i = 0; i <= [text length]; i++) m[i] = (uint32_t)i;
+        return text ? text : @"";
+    }
+    return o;
 }
 
 + (NSString *)displayTextForText:(NSString *)text

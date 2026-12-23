@@ -12,6 +12,9 @@
 #include "tgl_book.h"
 #include "tgl_cache.h"
 #include "tgl_chats.h"
+#include "tgl_chats_more.h"
+#include "tgl_groups.h"
+#include "tgl_seen.h"
 #include "tgl_crypto.h"
 #include "tgl_client.h"
 #include "tgl_voice.h"
@@ -835,9 +838,9 @@ static void print_dialog(size_t i, const tgl_dialog_view *d)
 {
     char t[600], x[8300], n[600];
     say("DIALOG %lu peer=%s:%lld archived=%d unread=%d mark=%d pinned=%d muted=%d write=%d self=%d deleted=%d bot=%d broadcast=%d "
-        "verified=%d members=%d last=%d last_id=%d last_out=%d last_read=%d last_kind=%d last_svc=%d status=%d was=%d photo=%lld\ttitle=%s\ttext=%s\tfrom=%s",
+        "verified=%d mentions=%d members=%d last=%d last_id=%d last_out=%d last_read=%d last_kind=%d last_svc=%d status=%d was=%d photo=%lld\ttitle=%s\ttext=%s\tfrom=%s",
         (unsigned long)i, ptype_name(d->peer.type), (long long)d->peer.id, d->archived, d->unread, d->unread_mark, d->pinned, d->muted,
-        d->can_write, d->is_self, d->is_deleted, d->is_bot, d->is_broadcast, d->verified, d->members, d->has_last,
+        d->can_write, d->is_self, d->is_deleted, d->is_bot, d->is_broadcast, d->verified, d->mentions, d->members, d->has_last,
         d->has_last ? d->last.id : 0, d->has_last ? d->last.out : 0, d->has_last ? d->last.read : 0,
         d->has_last ? (int)d->last.kind : 0, d->has_last ? (int)d->last.service : 0, (int)d->status, d->was_online,
         (long long)d->photo_id, oneline(d->title, t, sizeof t),
@@ -863,6 +866,8 @@ static void print_dialogs(tgl_chats *s)
             print_dialog(i, &d);
 }
 
+#include "rich_cmds.h"
+
 static void print_messages(tgl_chats *s)
 {
     size_t i, n = tgl_chats_message_count(s);
@@ -874,22 +879,23 @@ static void print_messages(tgl_chats *s)
         char x[8300], nm[600], md[600], sa[600], ss[100];
         if (!tgl_chats_message_at(s, i, &m))
             continue;
-        char fw[600];
+        char fw[600], rc_[4000];
         say("MSG %lu id=%d local=%lld date=%d out=%d read=%d edited=%d state=%d kind=%d svc=%d len=%lu photo=%d pid=%lld pw=%d ph=%d thumb=%lu from=%lld\tname=%s\ttext=%s\tmedia=%s\tsarg=%s"
             "\tedate=%d\tfwd=%d\tfwdname=%s\tent=%d\tcan_copy=%d\tcan_edit=%d\tcan_dm=%d\tcan_da=%d\tda_only=%d\tcan_fwd=%d"
             "\tvoice=%d\tvdur=%d\tvsize=%d\tvwave=%lu\tvunread=%d\tppend=%d"
             "\tvideo=%d\tviddur=%d\tvidsize=%d\tvidw=%d\tvidh=%d\tvidmime=%d\tvidthumb=%lu\tvidthumbdl=%d"
-            "\tstk=%d\tstkkind=%d\tstkdl=%d\tstkw=%d\tstkh=%d\tstkmask=%d\tstkthumb=%lu\tstkthumbdl=%d\tstkset=%s\treplyto=%d\tcan_reply=%d",
+            "\timg=%d\timgkind=%d\timgdl=%d\timgw=%d\timgh=%d\timgsize=%d\timgthumb=%lu\timgthumbdl=%d\tstk=%d\tstkkind=%d\tstkdl=%d\tstkw=%d\tstkh=%d\tstkmask=%d\tstkthumb=%lu\tstkthumbdl=%d\tstkset=%s\treplyto=%d\tcan_reply=%d\tgif=%d\tttl=%d\texpired=%d%s",
             (unsigned long)i, m.id, (long long)m.local_id, m.date, m.out, m.read, m.edited, (int)m.send_state, (int)m.kind,
             (int)m.service, (unsigned long)strlen(m.text), m.has_photo, (long long)m.photo_id, m.photo_w, m.photo_h,
             (unsigned long)m.photo_thumb_len, (long long)m.from_id, oneline(m.from_name, nm, sizeof nm), oneline(m.text, x, sizeof x),
             oneline(m.media_name, md, sizeof md), oneline(m.service_arg, sa, sizeof sa), m.edit_date, m.forwarded,
-            oneline(m.fwd_name, fw, sizeof fw), m.has_entities, m.rights.can_copy, m.rights.can_edit, m.rights.can_delete_me,
+            oneline(m.fwd_name, fw, sizeof fw), m.has_entities || m.fmt != NULL, m.rights.can_copy, m.rights.can_edit, m.rights.can_delete_me,
             m.rights.can_delete_all, m.rights.delete_for_all_only, m.rights.can_forward, m.has_voice, m.voice_duration, m.voice_size,
             (unsigned long)m.voice_wave_len, m.voice_unread, m.photo_pending, m.has_video, m.video_duration, m.video_size,
-            m.video_w, m.video_h, m.video_mime, (unsigned long)m.video_thumb_len, m.video_thumb_dl, m.has_sticker, m.sticker_kind,
+            m.video_w, m.video_h, m.video_mime, (unsigned long)m.video_thumb_len, m.video_thumb_dl, m.has_image, m.image_kind,
+            m.image_download, m.image_w, m.image_h, m.image_size, (unsigned long)m.image_thumb_len, m.image_thumb_dl, m.has_sticker, m.sticker_kind,
             m.sticker_download, m.sticker_w, m.sticker_h, m.sticker_mask, (unsigned long)m.sticker_thumb_len, m.sticker_thumb_dl,
-            oneline(m.sticker_set, ss, sizeof ss), m.reply_to_id, m.rights.can_reply);
+            oneline(m.sticker_set, ss, sizeof ss), m.reply_to_id, m.rights.can_reply, m.has_gif, m.ttl, m.expired, rich_columns(&m, rc_, sizeof rc_));
     }
 }
 
@@ -908,6 +914,8 @@ static int chat_setup(tgl_client *c, int *exit_code)
         return -1;
     }
     g_chats = tgl_chats_new(c);
+    if (g_chats && getenv("TGL_VIDEO_DEV"))                      /* 0 3GS, 1 A4, 2 A5: the video version picked */
+        tgl_chats_set_video_device(g_chats, (tgl_vdev)atoi(getenv("TGL_VIDEO_DEV")));
     if (g_chats && getenv("TGL_CHATS_TIMEOUT_MS"))
         tgl_chats_set_timeout_ms(g_chats, atoi(getenv("TGL_CHATS_TIMEOUT_MS")));
     if (!g_chats) {
@@ -933,6 +941,8 @@ static int chat_setup_offline(tgl_client *c, int *exit_code)
         return -1;
     }
     g_chats = tgl_chats_new(c);
+    if (g_chats && getenv("TGL_VIDEO_DEV"))                      /* 0 3GS, 1 A4, 2 A5: the video version picked */
+        tgl_chats_set_video_device(g_chats, (tgl_vdev)atoi(getenv("TGL_VIDEO_DEV")));
     if (!g_chats) {
         say("ERR %d", TGL_ERR_MEM);
         *exit_code = 1;
@@ -1054,7 +1064,7 @@ static void mresult(const tgl_media_result *r)
             path = g_mreq[i].path;
             g_mreq[i].id = 0;
         }
-    if (r->result == TGL_OK && path) {
+    if (r->result == TGL_OK && path && r->data) {        /* no data: a "doc" request, already in its file */
         FILE *f = fopen(path, "wb");
         if (f) {
             fwrite(r->data, 1, r->len, f);
@@ -1102,6 +1112,37 @@ static void *intr_thread(void *p)
     return NULL;
 }
 
+/* One shared list (cat >= 0), or the totals of all of them. */
+static void print_shared(tgl_chats *s, tgl_peer p, int cat)
+{
+    tgl_shared_state st;
+    tgl_shared_item it;
+    tgl_message_view v;
+    size_t i;
+    if (cat < 0) {
+        int c;
+        for (c = 0; c < TGL_SHARED_CATS; c++) {
+            int open = tgl_chats_shared_state(s, p, c, &st);          /* before st is read */
+            say("SHTOTAL cat=%d open=%d total=%d", c, open, st.total);
+        }
+        return;
+    }
+    {
+        int open = tgl_chats_shared_state(s, p, cat, &st);
+        say("SHSTATE open=%d total=%d loaded=%d complete=%d count=%lu", open, st.total, st.loaded, st.complete, (unsigned long)st.count);
+    }
+    for (i = 0; tgl_chats_shared_at(s, p, cat, i, &it); i++) {
+        char t[600], n[600], u[1200], f[300];
+        size_t at = 0;
+        if (!tgl_chats_message_at(s, it.index, &v))
+            continue;
+        say("SH idx=%lu id=%d kind=%d out=%d size=%lld dur=%d photo=%d video=%d voice=%d image=%d found=%d\tname=%s\tinfo=%s\ttext=%s\tfrom=%s",
+            (unsigned long)it.index, v.id, (int)v.kind, v.out, (long long)it.size, it.duration, v.has_photo, v.has_video, v.has_voice,
+            v.has_image, tgl_chats_shared_index(s, p, v.id, &at), oneline(it.name, n, sizeof n), oneline(it.info, u, sizeof u),
+            oneline(v.text, t, sizeof t), oneline(v.from_name, f, sizeof f));
+    }
+}
+
 /* Returns 1 when `line` was a media command (the answer is complete), 0 otherwise. */
 static int media_cmd(tgl_client *c, const char *line)
 {
@@ -1117,7 +1158,9 @@ static int media_cmd(tgl_client *c, const char *line)
         strcmp(cmd, "mclose") && strcmp(cmd, "mstate") && strcmp(cmd, "thumb") && strcmp(cmd, "midle") &&
         strcmp(cmd, "mintr") && strcmp(cmd, "voice") && strcmp(cmd, "mvoice") && strcmp(cmd, "video") &&
         strcmp(cmd, "mvideo") && strcmp(cmd, "vthumb") && strcmp(cmd, "mvthumb") && strcmp(cmd, "mprog") &&
-        strcmp(cmd, "sticker") && strcmp(cmd, "msticker") && strcmp(cmd, "sthumb") && strcmp(cmd, "msthumb"))
+        strcmp(cmd, "sticker") && strcmp(cmd, "msticker") && strcmp(cmd, "sthumb") && strcmp(cmd, "msthumb") &&
+        strcmp(cmd, "image") && strcmp(cmd, "mimage") && strcmp(cmd, "ithumb") && strcmp(cmd, "mithumb") &&
+        strcmp(cmd, "doc") && strcmp(cmd, "mdoc") && strcmp(cmd, "secret"))
         return 0;
     if (!strcmp(cmd, "thumb")) {                         /* thumb IDX FILE: the stripped thumbnail as a JPEG file */
         tgl_message_view v;
@@ -1157,6 +1200,18 @@ static int media_cmd(tgl_client *c, const char *line)
                     media_run(m, 100000);
             }
         }
+    } else if (!strcmp(cmd, "secret") && sscanf(line, "%*s %d %255s", &i1, path) == 2) {   /* secret MSGID FILE: fetch and download */
+        tgl_secret_info si;
+        rc = tgl_chats_secret_fetch(g_chats, tgl_chats_opened(g_chats), i1, &ref, &si);
+        say("SECRET rc=%d expired=%d kind=%d ttl=%d dur=%d w=%d", rc, si.expired, si.kind, si.ttl, si.duration, si.w);
+        if (rc == TGL_OK) {
+            int64_t r = tgl_media_request(m, &ref, 2);
+            say("REQ id=%lld", (long long)r);
+            if (r > 0) {
+                mreq_set(r, path);
+                media_run(m, 100000);
+            }
+        }
     } else if ((!strcmp(cmd, "voice") || !strcmp(cmd, "mvoice")) && (n = sscanf(line, "%*s %d %255s %d", &i1, path, &prio)) >= 2) {
         rc = tgl_chats_message_voice(g_chats, (size_t)i1, &ref);
         if (rc != TGL_OK) {
@@ -1178,6 +1233,34 @@ static int media_cmd(tgl_client *c, const char *line)
             say("VIDEO rc=%d", rc);
         } else {
             int64_t r = tgl_media_request(m, &ref, n >= 3 ? prio : 1);
+            say("REQ id=%lld", (long long)r);
+            if (r > 0) {
+                mreq_set(r, path);
+                if (!async)
+                    media_run(m, 100000);
+            }
+        }
+    } else if ((!strcmp(cmd, "image") || !strcmp(cmd, "mimage") || !strcmp(cmd, "ithumb") || !strcmp(cmd, "mithumb")) &&
+               (n = sscanf(line, "%*s %d %255s %d", &i1, path, &prio)) >= 2) {
+        int thumb = cmd[0] == 'i' ? cmd[1] == 't' : cmd[1] == 'i' && cmd[2] == 't';
+        rc = thumb ? tgl_chats_message_image_thumb(g_chats, (size_t)i1, &ref) : tgl_chats_message_image(g_chats, (size_t)i1, &ref);
+        if (rc != TGL_OK) {
+            say("IMAGE rc=%d", rc);
+        } else {
+            int64_t r = tgl_media_request(m, &ref, n >= 3 ? prio : 1);
+            say("REQ id=%lld", (long long)r);
+            if (r > 0) {
+                mreq_set(r, path);
+                if (!async)
+                    media_run(m, 100000);
+            }
+        }
+    } else if ((!strcmp(cmd, "doc") || !strcmp(cmd, "mdoc")) && (n = sscanf(line, "%*s %d %255s", &i1, path)) == 2) {
+        rc = tgl_chats_message_file(g_chats, (size_t)i1, &ref);         /* any file, written to disk as it arrives */
+        if (rc != TGL_OK) {
+            say("FILE rc=%d", rc);
+        } else {
+            int64_t r = tgl_media_request_file(m, &ref, 1, path);
             say("REQ id=%lld", (long long)r);
             if (r > 0) {
                 mreq_set(r, path);
@@ -1268,6 +1351,311 @@ static int media_cmd(tgl_client *c, const char *line)
     return 1;
 }
 
+/* ---- sticker library commands (tests): "stk SUB [ARGS]" ---- */
+static tgl_stickers *g_stk;
+static tgl_sticker_set_view g_resolved;
+
+static void stk_print_docs(const char *tag, tgl_stk_source src, int64_t set_id)
+{
+    tgl_sticker_doc d;
+    size_t i;
+    for (i = 0; tgl_stickers_at(g_stk, src, set_id, i, &d); i++)
+        say("%s i=%lu id=%lld kind=%d set=%lld thumb=%d\talt=%s", tag, (unsigned long)i, (long long)d.id, d.kind,
+            (long long)d.set_id, d.thumb_type[0] != 0, d.alt);
+}
+
+static void stk_print(void)
+{
+    tgl_sticker_set_view v;
+    size_t i;
+    say("STKLIST loaded=%d sets=%lu recent=%lu faved=%lu", tgl_stickers_sets_loaded(g_stk), (unsigned long)tgl_stickers_set_count(g_stk),
+        (unsigned long)tgl_stickers_count(g_stk, TGL_STK_RECENT, 0), (unsigned long)tgl_stickers_count(g_stk, TGL_STK_FAVED, 0));
+    for (i = 0; tgl_stickers_set_at(g_stk, i, &v); i++)
+        say("STKSET id=%lld count=%d loaded=%d thumb=%d cover=%lld\ttitle=%s", (long long)v.id, v.count, v.loaded, v.has_thumb,
+            (long long)v.cover_id, v.title);
+    stk_print_docs("STKRECENT", TGL_STK_RECENT, 0);
+    stk_print_docs("STKFAVED", TGL_STK_FAVED, 0);
+}
+
+static void stk_cmd(tgl_client *c, const char *sub, const char *args)
+{
+    long long a = 0, b = 0, d = 0;
+    char path[256];
+    int rc = TGL_OK;
+    if (!g_stk)
+        g_stk = tgl_stickers_new(g_chats);
+    if (!strcmp(sub, "sets")) rc = tgl_stickers_load_sets(g_stk);
+    else if (!strcmp(sub, "recent")) rc = tgl_stickers_load_recent(g_stk);
+    else if (!strcmp(sub, "faved")) rc = tgl_stickers_load_faved(g_stk);
+    else if (!strcmp(sub, "set") && sscanf(args, "%lld", &a) == 1) {
+        rc = tgl_stickers_load_set(g_stk, a);
+        stk_print_docs("STKDOC", TGL_STK_SET, a);
+    } else if (!strcmp(sub, "list")) {
+        stk_print();
+    } else if (!strcmp(sub, "send") || !strcmp(sub, "begin")) {          /* stk send|begin DOCID [REPLYTO] */
+        tgl_sticker_doc doc;
+        int64_t id;
+        if (sscanf(args, "%lld %lld", &a, &b) < 1 || !tgl_stickers_find(g_stk, a, &doc)) {
+            rc = TGL_ERR_ARG;
+        } else {
+            id = tgl_chats_send_sticker_begin(g_chats, &doc);
+            if (id > 0 && b > 0) (void)tgl_chats_send_set_reply(g_chats, id, (int)b);
+            rc = id < 0 ? (int)id : !strcmp(sub, "send") ? tgl_chats_send_perform(g_chats, id) : TGL_OK;
+            say("STKSEND local=%lld", (long long)id);
+        }
+    } else if (!strcmp(sub, "resolve") && sscanf(args, "%lld", &a) == 1) {   /* the set of message row a */
+        tgl_sticker_doc doc;
+        memset(&g_resolved, 0, sizeof g_resolved);
+        rc = tgl_chats_message_sticker_doc(g_chats, (size_t)a, &doc);
+        if (rc == TGL_OK) rc = tgl_stickers_resolve(g_stk, &doc, &g_resolved);
+        if (rc == TGL_OK) say("STKRESOLVE installed=%d count=%d id=%lld\ttitle=%s", g_resolved.installed, g_resolved.count,
+                              (long long)g_resolved.id, g_resolved.title);
+    } else if (!strcmp(sub, "install")) {
+        rc = tgl_stickers_install(g_stk, g_resolved.id, g_resolved.access_hash);
+    } else if (!strcmp(sub, "dl") && sscanf(args, "%lld %lld %255s", &a, &d, path) == 3) {   /* DOCID THUMB FILE; DOCID 0: set icon of THUMB */
+        tgl_media_ref ref;
+        tgl_media *m = media_get(c);
+        rc = a ? tgl_stickers_ref(g_stk, a, (int)d, &ref) : tgl_stickers_set_thumb_ref(g_stk, d, &ref);
+        if (rc == TGL_OK && m) {
+            int64_t r = tgl_media_request(m, &ref, 1);
+            say("REQ id=%lld", (long long)r);
+            if (r > 0) { mreq_set(r, path); media_run(m, 100000); }
+        }
+    } else if ((!strcmp(sub, "save") || !strcmp(sub, "load")) && sscanf(args, "%255s", path) == 1) {
+        if (sub[0] == 's') {
+            uint8_t *p = NULL;
+            size_t n = 0;
+            FILE *f;
+            rc = tgl_stickers_export(g_stk, &p, &n);
+            if (rc == TGL_OK && (f = fopen(path, "wb")) != NULL) { fwrite(p, 1, n, f); fclose(f); }
+            free(p);
+        } else {
+            size_t n = 0;
+            char *p = read_file(path, &n);
+            rc = p ? tgl_stickers_import(g_stk, (const uint8_t *)p, n) : TGL_ERR_ARG;
+            free(p);
+        }
+    } else {
+        rc = TGL_ERR_ARG;
+    }
+    say("STK rc=%d", rc);
+    if (rc != TGL_OK)
+        report(c, rc);
+}
+
+/* Chat list extras (core/tgl_chats_more.h). 1: the command was one of them. */
+static int more_cmd(tgl_client *c, char **tok, int nt, const char *rest, int *rc)
+{
+    tgl_peer pr;
+    (void)c; (void)rest;
+    if (!strcmp(tok[0], "typing") && nt == 3 && parse_peer(tok[1], tok[2], &pr)) {           /* typing TYPE ID */
+        tgl_typing_view v;
+        if (tgl_chats_typing(g_chats, pr, &v))
+            say("TYPING count=%d action=%d\tname=%s", v.count, v.action, v.name);
+        else
+            say("TYPING count=0");
+    } else if (!strcmp(tok[0], "setdraft") && nt == 3 && parse_peer(tok[1], tok[2], &pr)) { /* setdraft TYPE ID REPLY [TEXT] */
+        const char *t = strchr(rest, ' ');
+        *rc = tgl_chats_set_draft(g_chats, pr, t ? t + 1 : "", atoi(rest));
+        say("SETDRAFT rc=%d", *rc);
+    } else if (!strcmp(tok[0], "draft") && nt == 3 && parse_peer(tok[1], tok[2], &pr)) {      /* draft TYPE ID */
+        tgl_draft_view v;
+        if (tgl_chats_draft(g_chats, pr, &v))
+            say("DRAFT has=1 reply=%d unsynced=%d\ttext=%s", v.reply_id, v.unsynced, v.text);
+        else
+            say("DRAFT has=0");
+    } else if (!strcmp(tok[0], "pin") && nt == 3 && rest && parse_peer(tok[1], tok[2], &pr)) { /* pin TYPE ID 0|1 */
+        *rc = tgl_chats_set_pinned(g_chats, pr, atoi(rest));
+        say("PIN rc=%d limit=%d", *rc, tgl_chats_pin_limit(g_chats, 0));
+    } else if (!strcmp(tok[0], "setunread") && nt == 3 && rest && parse_peer(tok[1], tok[2], &pr)) { /* setunread TYPE ID 0|1 */
+        *rc = tgl_chats_set_unread(g_chats, pr, atoi(rest));
+        say("UNREAD rc=%d", *rc);
+    } else if (!strcmp(tok[0], "pins") && nt == 3 && parse_peer(tok[1], tok[2], &pr)) {      /* pins TYPE ID (of the open chat) */
+        size_t i, n = tgl_chats_pin_count(g_chats, pr);
+        char ids[1024] = "";
+        for (i = 0; i < n; i++) {
+            tgl_pin_view v;
+            if (tgl_chats_pin_at(g_chats, pr, i, &v))
+                snprintf(ids + strlen(ids), sizeof ids - strlen(ids), "%s%d", i ? "," : "", v.id);
+        }
+        say("PINS n=%lu hidden=%d can=%d ids=%s", (unsigned long)n, tgl_chats_pins_hidden(g_chats, pr), tgl_chats_can_pin(g_chats, pr), ids);
+    } else if (!strcmp(tok[0], "loadpins") && nt == 1) {
+        *rc = tgl_chats_pins_load(g_chats);
+        say("LOADPINS rc=%d", *rc);
+    } else if (!strcmp(tok[0], "hidepins") && nt == 3 && parse_peer(tok[1], tok[2], &pr)) {
+        tgl_chats_hide_pins(g_chats, pr);
+    } else if (!strcmp(tok[0], "pinmsg") && nt == 3 && rest && parse_peer(tok[1], tok[2], &pr)) { /* pinmsg TYPE ID MSG PIN SILENT */
+        int msg = 0, on = 0, silent = 0;
+        sscanf(rest, "%d %d %d", &msg, &on, &silent);
+        *rc = tgl_chats_pin_message(g_chats, pr, msg, on, silent);
+        say("PINMSG rc=%d", *rc);
+    } else if (!strcmp(tok[0], "gsearch") && rest) {                                  /* gsearch WORDS */
+        tgl_peer none = { TGL_PEER_NONE, 0 };
+        char words[600];
+        snprintf(words, sizeof words, "%.100s%s%.100s%s%.300s", tok[1], nt > 2 ? " " : "", nt > 2 ? tok[2] : "", nt > 2 ? " " : "", nt > 2 ? rest : "");
+        *rc = tgl_chats_search(g_chats, none, words);
+        say("SEARCH rc=%d", *rc);
+    } else if (!strcmp(tok[0], "csearch") && nt == 3 && rest && parse_peer(tok[1], tok[2], &pr)) { /* csearch TYPE ID WORDS */
+        *rc = tgl_chats_search(g_chats, pr, rest);
+        say("SEARCH rc=%d", *rc);
+    } else if (!strcmp(tok[0], "searchmore")) {
+        *rc = tgl_chats_search_more(g_chats);
+        say("SEARCH rc=%d", *rc);
+    } else if (!strcmp(tok[0], "hits")) {
+        size_t i, n = tgl_chats_search_count(g_chats);
+        say("HITS n=%lu total=%d more=%d wait=%d", (unsigned long)n, tgl_chats_search_total(g_chats),
+            tgl_chats_search_has_more(g_chats), tgl_chats_search_wait(g_chats));
+        for (i = 0; i < n; i++) {
+            tgl_hit_view h;
+            if (tgl_chats_search_at(g_chats, i, &h))
+                say("HIT peer=%s:%lld id=%d\ttext=%s", ptype_name(h.peer.type), (long long)h.peer.id, h.msg.id, h.msg.text);
+        }
+    } else if ((!strcmp(tok[0], "jump") && nt == 2) || !strcmp(tok[0], "newer") || !strcmp(tok[0], "latest")) {
+        size_t n;
+        *rc = tok[0][0] == 'j' ? tgl_chats_jump(g_chats, atoi(tok[1]))
+              : tok[0][0] == 'n' ? tgl_chats_load_newer(g_chats) : tgl_chats_latest(g_chats);
+        n = tgl_chats_message_count(g_chats);
+        {
+            tgl_message_view a, b;
+            int ha = n && tgl_chats_message_at(g_chats, 0, &a), hb = n && tgl_chats_message_at(g_chats, n - 1, &b);
+            say("WINDOW rc=%d n=%lu first=%d last=%d detached=%d complete=%d", *rc, (unsigned long)n, ha ? a.id : 0, hb ? b.id : 0,
+                tgl_chats_history_detached(g_chats), tgl_chats_history_complete(g_chats));
+        }
+    } else if (!strcmp(tok[0], "settyping") && nt == 3 && parse_peer(tok[1], tok[2], &pr)) { /* settyping TYPE ID ACTION */
+        *rc = tgl_chats_send_typing(g_chats, pr, atoi(rest));
+        say("SETTYPING rc=%d", *rc);
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+static size_t parse_ids(const char *t, int64_t *out, size_t max)
+{
+    size_t n = 0;
+    char *end;
+    while (t && *t && *t != '-' && n < max) {
+        out[n++] = strtoll(t, &end, 10);
+        t = *end == ',' ? end + 1 : "";
+    }
+    return n;
+}
+
+/* g SUB TYPE ID [REST]: groups and channels (core/tgl_groups.h). */
+static void groups_cmd(char *args)
+{
+    char sub[32] = "", type[16] = "", id[32] = "", *p = args, *w[3] = { sub, type, id };
+    size_t cap[3] = { sizeof sub, sizeof type, sizeof id }, i, n = 0, nm = 0;
+    int64_t ids[TGL_GROUPS_MAX_PICK], missing[TGL_GROUPS_MAX_PICK];
+    tgl_peer pr, out;
+    char link[320] = "", hash[80];
+    int rc = TGL_ERR_ARG, v = 0;
+    memset(&pr, 0, sizeof pr);
+    memset(&out, 0, sizeof out);
+    for (i = 0; i < 3; i++) {
+        size_t k = strcspn(p, " ");
+        if (k >= cap[i]) k = cap[i] - 1;
+        memcpy(w[i], p, k);
+        w[i][k] = 0;
+        p += strcspn(p, " ");
+        while (*p == ' ') p++;
+        if (i == 0 && (!strcmp(sub, "parse") || !strcmp(sub, "check") || !strcmp(sub, "import") || !strcmp(sub, "channel") ||
+                       !strcmp(sub, "create")))
+            break;
+    }
+    if (type[0]) (void)parse_peer(type, id, &pr);
+    if (!strcmp(sub, "rights")) {
+        tgl_group_rights r;
+        v = tgl_groups_rights(g_chats, pr, &r);
+        if (!v) memset(&r, 0, sizeof r);
+        say("RIGHTS ok=%d broadcast=%d member=%d creator=%d edit=%d add=%d remove=%d promote=%d invite=%d delete=%d leave=%d list=%d public=%d migrated=%lld",
+            v, r.broadcast, r.member, r.creator, r.can_edit_info, r.can_add, r.can_remove, r.can_promote, r.can_invite, r.can_delete,
+            r.can_leave, r.can_list, r.is_public, (long long)r.migrated.id);
+        return;
+    } else if (!strcmp(sub, "create")) {          /* g create IDS TITLE */
+        char *t = strchr(p, ' ');
+        if (t) *t++ = 0;
+        n = parse_ids(p, ids, TGL_GROUPS_MAX_PICK);
+        rc = tgl_groups_create(g_chats, t ? t : "", ids, n, &out, missing, &nm);
+    } else if (!strcmp(sub, "channel")) {         /* g channel TITLE|ABOUT */
+        char *a = strchr(p, '|');
+        if (a) *a++ = 0;
+        rc = tgl_groups_create_channel(g_chats, p, a ? a : "", &out);
+    } else if (!strcmp(sub, "checkname")) {
+        rc = tgl_groups_check_username(g_chats, pr, p, &v);
+    } else if (!strcmp(sub, "setname")) {
+        rc = tgl_groups_set_username(g_chats, pr, p);
+    } else if (!strcmp(sub, "title")) {
+        rc = tgl_groups_set_title(g_chats, pr, p);
+    } else if (!strcmp(sub, "about")) {
+        rc = tgl_groups_set_about(g_chats, pr, p);
+    } else if (!strcmp(sub, "photo")) {
+        static uint8_t buf[1 << 20];
+        FILE *f = fopen(p, "rb");
+        size_t got = f ? fread(buf, 1, sizeof buf, f) : 0;
+        if (f) fclose(f);
+        rc = tgl_groups_set_photo(g_chats, pr, buf, got);
+    } else if (!strcmp(sub, "add")) {
+        n = parse_ids(p, ids, TGL_GROUPS_MAX_PICK);
+        rc = tgl_groups_add(g_chats, pr, ids, n, missing, &nm);
+    } else if (!strcmp(sub, "members")) {         /* g members TYPE ID OFFSET [QUERY] */
+        tgl_member m[TGL_GROUPS_PAGE];
+        int next = 0, more = 0, total = 0;
+        char *q = strchr(p, ' ');
+        if (q) *q++ = 0;
+        rc = tgl_groups_members(g_chats, pr, q ? q : "", atoi(p), m, &n, &next, &more, &total);
+        for (i = 0; rc == TGL_OK && i < n; i++)
+            say("MEMBER id=%lld role=%d self=%d edit=%d adm=%u\tname=%s", (long long)m[i].user_id, m[i].role, m[i].is_self,
+                m[i].can_edit, m[i].adm, m[i].name);
+        say("MEMBERS rc=%d n=%lu next=%d more=%d total=%d", rc, (unsigned long)n, next, more, total);
+        return;
+    } else if (!strcmp(sub, "remove")) {
+        rc = tgl_groups_remove(g_chats, pr, strtoll(p, NULL, 10));
+    } else if (!strcmp(sub, "admin")) {           /* g admin TYPE ID USER MASK */
+        char *m = strchr(p, ' ');
+        rc = tgl_groups_set_admin(g_chats, pr, strtoll(p, NULL, 10), m ? (unsigned)atoi(m + 1) : 0);
+    } else if (!strcmp(sub, "leave")) {
+        rc = tgl_groups_leave(g_chats, pr);
+    } else if (!strcmp(sub, "delete")) {
+        rc = tgl_groups_delete(g_chats, pr);
+    } else if (!strcmp(sub, "link")) {
+        rc = tgl_groups_invite_link(g_chats, pr, link, sizeof link);
+    } else if (!strcmp(sub, "revoke")) {
+        rc = tgl_groups_invite_revoke(g_chats, pr, p, link, sizeof link);
+    } else if (!strcmp(sub, "parse")) {
+        v = tgl_groups_parse_invite(p, hash, sizeof hash);
+        say("PARSE ok=%d hash=%s", v, v ? hash : "");
+        return;
+    } else if (!strcmp(sub, "check")) {
+        tgl_invite_info in;
+        rc = tgl_groups_check_invite(g_chats, p, &in);
+        if (rc != TGL_OK) memset(&in, 0, sizeof in);
+        say("INVITE rc=%d already=%d peer=%s:%lld broadcast=%d request=%d members=%d photo=%lld\ttitle=%s", rc, in.already,
+            ptype_name(in.peer.type), (long long)in.peer.id, in.broadcast, in.request_needed, in.members, (long long)in.photo_id, in.title);
+        if (in.photo_id) {
+            tgl_media_ref ref;
+            int ww, hh;
+            say("PREVIEWREF rc=%d", tgl_chats_profile_photo_ref(g_chats, in.photo_key, in.photo_id, 160, 160, &ref, &ww, &hh));
+        }
+        return;
+    } else if (!strcmp(sub, "import")) {
+        rc = tgl_groups_import_invite(g_chats, p, &out);
+    } else if (!strcmp(sub, "join")) {
+        rc = tgl_groups_join(g_chats, pr);
+    } else if (!strcmp(sub, "sendlink")) {
+        rc = tgl_groups_send_text(g_chats, pr, p);
+    } else if (!strcmp(sub, "nextmention")) {
+        rc = tgl_groups_next_mention(g_chats, pr, &v);
+    } else if (!strcmp(sub, "readmention")) {
+        rc = tgl_groups_mention_read(g_chats, pr, atoi(p));
+    } else if (!strcmp(sub, "clearmentions")) {
+        rc = tgl_groups_mentions_clear(g_chats, pr);
+    }
+    say("G rc=%d v=%d peer=%s:%lld link=%s", rc, v, ptype_name(out.type), (long long)out.id, link);
+    for (i = 0; i < nm; i++)
+        say("MISSING id=%lld", (long long)missing[i]);
+}
+
 static int repl_cmd(tgl_client *c, char *line)
 {
     char *tok[8];
@@ -1278,6 +1666,11 @@ static int repl_cmd(tgl_client *c, char *line)
         p++;
     if (media_cmd(c, p))
         return 0;
+    if (!strncmp(p, "g ", 2)) {
+        groups_cmd(p + 2);
+        say("DONE");
+        return 0;
+    }
     while (*p && nt < 3) {                           /* first words; "rest" is the free text of send/begin */
         tok[nt++] = p;
         while (*p && *p != ' ')
@@ -1286,9 +1679,9 @@ static int repl_cmd(tgl_client *c, char *line)
             *p++ = 0;
         while (*p == ' ')
             p++;
-        if ((nt == 1 && (!strcmp(tok[0], "send") || !strcmp(tok[0], "begin"))) ||
+        if ((nt == 1 && (!strcmp(tok[0], "send") || !strcmp(tok[0], "begin") || !strcmp(tok[0], "vidbegin") || !strcmp(tok[0], "fbegin") || !strcmp(tok[0], "abegin"))) ||
             (nt == 2 && (!strcmp(tok[0], "pbegin") || !strcmp(tok[0], "psend") || !strcmp(tok[0], "add") || !strcmp(tok[0], "bookadd") || !strcmp(tok[0], "edit"))) ||
-            (nt == 3 && (!strcmp(tok[0], "sendto")))) {
+            (nt == 3 && (!strcmp(tok[0], "sendto"))) || (nt == 2 && !strcmp(tok[0], "stk"))) {
             rest = p;
             break;
         }
@@ -1297,7 +1690,13 @@ static int repl_cmd(tgl_client *c, char *line)
         say("DONE");
         return 0;
     }
-    if (nt > 0 && book_cmd(c, tok, nt, rest, &rc)) {
+    if (!strcmp(tok[0], "stk") && nt >= 2) {
+        stk_cmd(c, tok[1], rest ? rest : "");
+    } else if (rich_cmd(g_chats, tok, nt)) {
+        /* handled */
+    } else if (nt > 0 && book_cmd(c, tok, nt, rest, &rc)) {
+        /* handled */
+    } else if (more_cmd(c, tok, nt, p, &rc)) {
         /* handled */
     } else if (!strcmp(tok[0], "quit")) {
         say("DONE");
@@ -1361,6 +1760,19 @@ static int repl_cmd(tgl_client *c, char *line)
         int id = atoi(tok[1]);
         rc = tgl_chats_calls_delete(g_chats, &id, 1);
         say("CALLDEL rc=%d n=%lu", rc, (unsigned long)tgl_chats_calls_count(g_chats));
+    } else if (!strncmp(tok[0], "sh", 2) && nt == 3 && parse_peer(tok[1], tok[2], &pr)) {   /* shared media */
+        int cat = 0, more = 0;
+        sscanf(p, "%d %d", &cat, &more);
+        if (!strcmp(tok[0], "shcount")) {
+            rc = tgl_chats_shared_counters(g_chats, pr);
+            say("SHCOUNT rc=%d", rc);
+        } else if (!strcmp(tok[0], "shload")) {
+            rc = tgl_chats_shared_load(g_chats, pr, cat, more);
+            say("SHLOAD rc=%d", rc);
+        } else if (!strcmp(tok[0], "shclose")) {
+            tgl_chats_shared_close(g_chats, pr);
+        }
+        print_shared(g_chats, pr, !strcmp(tok[0], "shcount") ? -1 : cat);
     } else if (!strcmp(tok[0], "older")) {
         rc = tgl_chats_load_older(g_chats);
         say("OLDER rc=%d", rc);
@@ -1465,7 +1877,7 @@ static int repl_cmd(tgl_client *c, char *line)
         tgl_reply_preview pv;
         char x[600], nm[300];
         tgl_chats_reply_preview(g_chats, tgl_chats_opened(g_chats), atoi(tok[1]), &pv);
-        say("RPREVIEW state=%d kind=%d from=%lld\tname=%s\ttext=%s", pv.state, (int)pv.kind, (long long)pv.from_id,
+        say("RPREVIEW state=%d kind=%d ttl=%d expired=%d from=%lld\tname=%s\ttext=%s", pv.state, (int)pv.kind, pv.ttl, pv.expired, (long long)pv.from_id,
             oneline(pv.from_name, nm, sizeof nm), oneline(pv.text, x, sizeof x));
     } else if (!strcmp(tok[0], "rfetch")) {
         say("RFETCH rc=%d", tgl_chats_reply_fetch(g_chats));
@@ -1478,10 +1890,65 @@ static int repl_cmd(tgl_client *c, char *line)
         }
         tgl_chats_send_progress(g_chats, atoll(tok[1]), &sent, &total);
         say("VSTEP rc=%d sent=%lu total=%lu", rc, (unsigned long)sent, (unsigned long)total);
+    } else if (!strcmp(tok[0], "vidbegin") && rest) {   /* vidbegin PATH THUMB W H MS ROUND AUDIO [CAPTION] */
+        char path[256], tpath[256], cap[256] = "";
+        tgl_video_out vo;
+        size_t tn = 0;
+        char *th;
+        int64_t id = TGL_ERR_ARG;
+        memset(&vo, 0, sizeof vo);
+        if (sscanf(rest, "%255s %255s %d %d %d %d %d %255[^\n]", path, tpath, &vo.w, &vo.h, &vo.duration_ms, &vo.round, &vo.has_audio, cap) >= 7) {
+            th = read_file(tpath, &tn);
+            vo.path = path; vo.thumb = (const uint8_t *)th; vo.thumb_len = tn; vo.caption = cap;
+            id = tgl_chats_send_video_begin(g_chats, &vo);
+            free(th);
+        }
+        say("VIDBEGIN local=%lld", (long long)id);
+    } else if (!strcmp(tok[0], "fbegin") && rest) {     /* fbegin TYPE ID PATH|NAME|MIME|CAPTION|THUMB|W H ; TYPE - = open chat */
+        char buf[900], *f[6] = { 0 }, *q, *th = NULL;
+        char ty[16], id_s[32];
+        tgl_file_out fo;
+        size_t tn = 0;
+        int64_t id = TGL_ERR_ARG;
+        int i, off = 0;
+        memset(&fo, 0, sizeof fo);
+        if (sscanf(rest, "%15s %31s %n", ty, id_s, &off) == 2 && off > 0 && (!strcmp(ty, "-") || parse_peer(ty, id_s, &fo.peer))) {
+            snprintf(buf, sizeof buf, "%s", rest + off);
+            for (i = 0, q = buf; i < 6 && q; i++) {
+                f[i] = q;
+                if ((q = strchr(q, '|')) != NULL) *q++ = 0;
+            }
+            if (i == 6) {
+                if (f[4][0]) th = read_file(f[4], &tn);
+                fo.path = f[0]; fo.name = f[1]; fo.mime = f[2]; fo.caption = f[3];
+                fo.thumb = (const uint8_t *)th; fo.thumb_len = tn;
+                (void)sscanf(f[5], "%d %d", &fo.w, &fo.h);
+                id = tgl_chats_send_file_begin(g_chats, &fo);
+                free(th);
+            }
+        }
+        say("FBEGIN local=%lld", (long long)id);
+    } else if (!strcmp(tok[0], "album") && nt == 3) {      /* album LOCAL ALBUM: join */
+        say("ALBUM rc=%d", tgl_chats_send_set_album(g_chats, atoll(tok[1]), atoll(tok[2])));
+    } else if (!strcmp(tok[0], "adiscard") && nt == 2) {
+        say("ADISCARD next=%lld", (long long)tgl_chats_send_album_discard(g_chats, atoll(tok[1])));
+    } else if (!strcmp(tok[0], "aretry") && nt == 2) {
+        say("ARETRY rc=%d", tgl_chats_send_album_retry(g_chats, atoll(tok[1])));
     } else if (!strcmp(tok[0], "vprog") && nt == 2) {
         size_t sent = 0, total = 0;
         int ok = tgl_chats_send_progress(g_chats, atoll(tok[1]), &sent, &total);
         say("VPROG ok=%d sent=%lu total=%lu", ok, (unsigned long)sent, (unsigned long)total);
+    } else if (!strcmp(tok[0], "secretshown") && nt == 2) {          /* the content of MSGID of the open chat is on screen */
+        rc = tgl_chats_secret_shown(g_chats, tgl_chats_opened(g_chats), atoi(tok[1]));
+        say("SECRETSHOWN rc=%d need=%d", rc, tgl_chats_needs_sync(g_chats));
+    } else if (!strcmp(tok[0], "snapdump") && nt == 2) {             /* the plaintext of the cache, to search it */
+        uint8_t *p = NULL;
+        size_t pn = 0;
+        FILE *f;
+        rc = tgl_chats_export(g_chats, &p, &pn);
+        if (rc == TGL_OK && (f = fopen(tok[1], "wb")) != NULL) { fwrite(p, 1, pn, f); fclose(f); }
+        free(p);
+        say("SNAPDUMP rc=%d bytes=%lu", rc, (unsigned long)pn);
     } else if (!strcmp(tok[0], "vlisten") && nt == 2) {              /* vlisten MSGID: in the open chat */
         rc = tgl_chats_voice_listened(g_chats, tgl_chats_opened(g_chats), atoi(tok[1]));
         say("VLISTEN rc=%d", rc);
@@ -1571,6 +2038,19 @@ static int repl_cmd(tgl_client *c, char *line)
         tgl_client_get_limits(c, &L);
         say("LIMITS edit=%d revoke=%d revoke_pm=%d inbox=%d fwd_max=%d server=%d", L.edit_time, L.revoke_time, L.revoke_pm_time,
             L.revoke_pm_inbox, L.forwarded_max, L.from_server);
+    } else if (!strcmp(tok[0], "seen") && nt == 3 && parse_peer(tok[1], tok[2], &pr)) {      /* seen TYPE ID MSG */
+        static tgl_seen_list sl;
+        tgl_seen_limits lim;
+        tgl_user_view u;
+        int i;
+        rc = tgl_seen_load(g_chats, pr, atoi(p), &sl);
+        tgl_seen_get_limits(g_chats, &lim);
+        say("SEEN rc=%d status=%d n=%d size=%d period=%d pm=%d loaded=%d", rc, rc ? 0 : (int)sl.status, rc ? 0 : sl.count,
+            lim.size_threshold, lim.expire_period, lim.pm_expire_period, lim.loaded);
+        for (i = 0; rc == 0 && i < sl.count; i++) {
+            int known = tgl_chats_user_find(g_chats, sl.e[i].user_id, &u);
+            say("READER id=%lld date=%d known=%d\tname=%s", (long long)sl.e[i].user_id, sl.e[i].date, known, known ? u.first_name : "");
+        }
     } else if (!strcmp(tok[0], "profile") && nt == 3 && parse_peer(tok[1], tok[2], &pr)) {
         tgl_profile_view v;
         char ab[2200], iv[400];
@@ -1829,6 +2309,8 @@ int main(int argc, char **argv)
         }
         tgl_media_free(g_media);
         g_media = NULL;
+        tgl_stickers_free(g_stk);
+        g_stk = NULL;
         tgl_book_free(g_book);
         g_book = NULL;
         book_in_clear();

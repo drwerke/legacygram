@@ -8,6 +8,8 @@ Compatibility conclusions (checked 2026-12):
 | Call emoji table (Telegram for Android `EncryptionKeyEmojifier.java`) | DrKLO/Telegram: `LICENSE` is the GPLv2 text and the source headers say "licensed under GNU GPL v. 2 or later" (e.g. `MessagesController.java`); the file itself has only an authorship comment (grishka), so the repository licence applies | yes (GPLv2-or-later allows v3); Telegram Desktop is GPLv3 with OpenSSL exception |
 | Opus | BSD 3-clause plus royalty-free patent licences | yes |
 | libwebp | BSD 3-clause plus the WebM patent grant | yes |
+| libvpx (VP8 only) | BSD 3-clause plus the WebM patent grant | yes |
+| FFmpeg libavcodec and libavutil (H.264 and HEVC decoders only) | LGPL-2.1-or-later | yes (LGPL 2.1 "or later" allows use under GPLv3; no GPL, version-3 or nonfree part is configured; LGPL code may be linked with OpenSSL) |
 | Twemoji graphics / code | CC-BY 4.0 / MIT | yes as separate image data files that keep their own licence, with attribution and a note of the changes (shown in the app); not mixed into GPL source code |
 | Unicode data and CLDR rules | Unicode License v3 | yes (permissive) |
 | OpenSSL 1.1.1w | OpenSSL + SSLeay licence | NOT compatible with the GPL without a permission: covered by `LICENSE-EXCEPTION` |
@@ -49,6 +51,89 @@ features (DRED, deep PLC), no float API, no NEON/assembly.
     COPYING file of the source).
 
 The app must show this notice (for instance in an About / licenses screen) when it is distributed.
+
+## libvpx 1.17.0 (VP8 encoder and decoder), BSD 3-clause and patent grant
+
+Used for video calls, built as a static VP8-only library by `ios/tools/build_vpx.sh` from the official source
+(`https://chromium.googlesource.com/webm/libvpx`, tag `v1.17.0`, commit `6df3ec34557879fff673706f4a1d9fbd0f3a6f0e`, `git archive`
+SHA-256 `294c81ca3ba7fd7e03839d9abff21b4b04190d20a77ef0be8de1b4f75a62c9cd`; the GitHub mirror `webmproject/libvpx` has the same commit)
+and linked into the app and into the host tests. The source is not modified. No VP9, no runtime CPU detection; NEON on armv7.
+
+    Copyright (c) 2010, The WebM Project authors. All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+
+      * Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+
+      * Redistributions in binary form must reproduce the above copyright
+        notice, this list of conditions and the following disclaimer in
+        the documentation and/or other materials provided with the
+        distribution.
+
+      * Neither the name of Google, nor the WebM Project, nor the names
+        of its contributors may be used to endorse or promote products
+        derived from this software without specific prior written
+        permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+    A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+    HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+    LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Patent grant (file `PATENTS` of the source):
+
+    Additional IP Rights Grant (Patents)
+    ------------------------------------
+
+    "These implementations" means the copyrightable works that implement the WebM
+    codecs distributed by Google as part of the WebM Project.
+
+    Google hereby grants to you a perpetual, worldwide, non-exclusive, no-charge,
+    royalty-free, irrevocable (except as stated in this section) patent license to
+    make, have made, use, offer to sell, sell, import, transfer, and otherwise
+    run, modify and propagate the contents of these implementations of WebM, where
+    such license applies only to those patent claims, both currently owned by
+    Google and acquired in the future, licensable by Google that are necessarily
+    infringed by these implementations of WebM. This grant does not include claims
+    that would be infringed only as a consequence of further modification of these
+    implementations. If you or your agent or exclusive licensee institute or order
+    or agree to the institution of patent litigation or any other patent
+    enforcement activity against any entity (including a cross-claim or
+    counterclaim in a lawsuit) alleging that any of these implementations of WebM
+    or any code incorporated within any of these implementations of WebM
+    constitute direct or contributory patent infringement, or inducement of
+    patent infringement, then any patent rights granted to you under this License
+    for these implementations of WebM shall terminate as of the date such
+    litigation is filed.
+
+## FFmpeg 7.1.6 (libavcodec, libavutil: H.264 and HEVC decoders), LGPL-2.1-or-later
+
+Used to play, on the CPU, received videos that the hardware decoder of the device refuses (H.264), and to show HEIC / HEIF pictures
+received as files, which iOS 6 cannot read (HEVC; the HEIF container is read by our own `core/tgl_heif.c`). One static build with
+these two decoders and nothing else, by `ios/tools/build_ffmpeg.sh`, from the official release
+`https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz` (SHA-256 `d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f`;
+signature checked with the FFmpeg release signing key `FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8`), linked into the app and
+into the host tests. The script changes the source in one way (function `eight_bit`): pictures of more than 8 bits are refused when
+their parameters are read and the code for them is left out. NEON assembly on armv7. Configuration: `--disable-everything
+--enable-decoder=h264,hevc`, with `CONFIG_GPL`, `CONFIG_VERSION3` and `CONFIG_NONFREE` all 0 (the script fails otherwise).
+
+Copyright (c) the FFmpeg developers. The library is free software; you can redistribute it and/or modify it under the terms of the
+GNU Lesser General Public License as published by the Free Software Foundation; either version 2.1 of the License, or (at your
+option) any later version. It is distributed WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. The licence text is in `COPYING.LGPLv2.1` of the release (copied beside the built libraries). The complete
+source of this app and the build script are published, so the app can be rebuilt with a changed version of the library.
+
+H.264 and HEVC are covered by patents in some countries, held by others than the FFmpeg developers; the licence above grants no patent rights.
 
 ## libwebp 1.5.0 (WebP decoder), BSD 3-clause
 

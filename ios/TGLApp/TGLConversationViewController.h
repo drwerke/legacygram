@@ -6,7 +6,9 @@
 #import "TGLChats.h"
 
 @interface TGLConversationViewController : UIViewController <UITableViewDataSource, UITableViewDelegate, UITextViewDelegate,
-                                                             UIActionSheetDelegate>
+                                                             UIActionSheetDelegate, UISearchBarDelegate>
 /* Opens the chat in TGLChats at once (history loads while the screen slides in) and closes it when popped. */
 - (id)initWithPeer:(TGLPeer *)peer;
+/* Closes the chat now (iPad: the screen is replaced, not popped). The screen is of no use afterwards. */
+- (void)closeChat;
 @end

@@ -31,7 +31,8 @@ Verified by the host tests and the hostile fake server (`tests/mtproto_server.py
   snapshot parsers are bounds-checked and fuzzed. Images and audio from other people are checked (type, size, headers) before any
   system decoder sees them; animated stickers and oversize pictures are refused.
 - **Transport errors:** a 4-byte transport error (for example `-404`) is **not authenticated** and can be forged by anyone who controls
-  the network, so the app never deletes a stored login because of it: it asks the user.
+  the network, so the app never deletes a stored login because of it: it retries silently on new connections and asks the user only
+  when the error lasts (5 times in a row over at least 20 s).
 - Randomness comes from the system (`SecRandomCopyBytes` on iOS, `getrandom` on Linux), never from `rand()`. No cryptographic
   primitive is implemented by the project except the AES-IGE mode, built on OpenSSL's AES-ECB and tested against independent vectors.
 
@@ -50,6 +51,21 @@ Verified by the host tests and the hostile fake server (`tests/mtproto_server.py
   re-encoded and their JPEG metadata (EXIF, GPS, maker notes) is stripped in the C core, so what is checked is exactly what is sent.
 - The address book is read only if you turn the sync on, after an explanation screen; names and numbers go only to Telegram.
 - The app-switcher snapshot is covered by an opaque view.
+
+## Disappearing media
+
+- Received media with a time limit (`ttl_seconds`) is never downloaded, cached or written to the chat cache before the user taps:
+  the store keeps only the kind, the limit and whether it expired. No thumbnail, not even the blurred one, and no file reference.
+- On the tap the message is read again from the server and the file goes into memory only. `messages.readMessageContents` is sent
+  when the content is really on screen or audible, not at download. Offline, only the chat and message ids are kept, in the
+  Keychain ("secret.seen", at most 128), until the server accepted the mark; they also stop the message from being opened again.
+- It cannot be saved, copied, forwarded or opened in another app, and it is not listed in shared media or the photo viewer. A
+  call, the lock button or leaving the app closes it at once; logout too.
+- Wiping: the app overwrites the buffers it owns (download, decoded pixels, audio). Copies made inside the network layer, ImageIO,
+  CoreAnimation and the media server are freed but cannot be overwritten. A video needs a file on iOS 6: in tmp, random name,
+  `NSFileProtectionComplete`, deleted on close, on leaving the app and at the next launch. Deleting a file does not overwrite flash.
+- Screenshots cannot be prevented, and iOS 6 has no public notification for them, so the sender is not told. Another camera can
+  always photograph the screen. A modified client can ignore all of this: it is a courtesy, not a protection.
 
 ## No logging
 

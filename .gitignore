@@ -17,7 +17,7 @@ ios/prova/
 *.dSYM/
 
 # Toolchain: downloaded archives and unpacked binaries. The scripts that fetch and verify them
-# (ios/tools/setup_toolchain.sh, build_opus.sh, build_webp.sh) stay in the repository.
+# (ios/tools/setup_toolchain.sh, build_opus.sh, build_webp.sh, build_ffmpeg.sh) stay in the repository.
 toolchain/
 
 # Caches and editor / OS noise

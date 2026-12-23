@@ -49,7 +49,7 @@ enum { kSecMain = 0, kSecBackground, kSecDisplay, kSecTools, kSecCount };
     if (ip.section == kSecTools) {                                  /* two plain rows: a button and a disclosure */
         cell = [tv dequeueReusableCellWithIdentifier:@"tool"];
         if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"tool"];
-        cell.textLabel.text = NSLocalizedString(ip.row == 0 ? @"notifications.test" : @"notifications.diagnostics", nil);
+        cell.textLabel.text = ip.row == 0 ? NSLocalizedString(@"notifications.test", nil) : NSLocalizedString(@"notifications.diagnostics", nil);
         cell.accessoryType = ip.row == 0 ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }

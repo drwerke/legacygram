@@ -53,6 +53,10 @@
     if ([m isEqualToString:@"CHAT_FORWARDS_RESTRICTED"]) return NSLocalizedString(@"error.forward_restricted", nil);
     if ([m isEqualToString:@"CHAT_WRITE_FORBIDDEN"] || [m isEqualToString:@"CHAT_SEND_PLAIN_FORBIDDEN"] ||
         [m isEqualToString:@"USER_BANNED_IN_CHANNEL"]) return NSLocalizedString(@"error.write_forbidden", nil);
+    if ([m isEqualToString:@"CHAT_SEND_STICKERS_FORBIDDEN"]) return NSLocalizedString(@"error.stickers_forbidden", nil);
+    if ([m isEqualToString:@"CHAT_SEND_DOCS_FORBIDDEN"]) return NSLocalizedString(@"error.files_forbidden", nil);
+    if ([m isEqualToString:@"CHAT_SEND_VIDEOS_FORBIDDEN"]) return NSLocalizedString(@"error.videos_forbidden", nil);
+    if ([m isEqualToString:@"CHAT_SEND_ROUNDVIDEOS_FORBIDDEN"]) return NSLocalizedString(@"error.round_forbidden", nil);
     if ([m isEqualToString:@"CHAT_SEND_MEDIA_FORBIDDEN"] || [m isEqualToString:@"CHAT_SEND_PHOTOS_FORBIDDEN"])
         return NSLocalizedString(@"error.media_forbidden", nil);
     if ([m isEqualToString:@"PHOTO_INVALID_DIMENSIONS"] || [m isEqualToString:@"PHOTO_CROP_SIZE_SMALL"]) return NSLocalizedString(@"error.photo_dimensions", nil);
@@ -90,6 +94,7 @@
         return NSLocalizedString(@"error.caption_long", nil);
     case -50:                             /* TGL_CHATS_ERR_RIGHTS: the core refused before asking the server */
         return NSLocalizedString(@"error.not_allowed", nil);
+    case -53: return NSLocalizedString(@"filesend.too_big", nil);       /* TGL_CHATS_ERR_TOO_BIG */
     case TGLClientErrorNotConfigured: return NSLocalizedString(@"error.not_configured", nil);
     case TGLClientErrorKeysNotSaved:  return NSLocalizedString(@"error.keys_not_saved", nil);
     case TGLClientErrorOffline:       return NSLocalizedString(@"error.offline", nil);

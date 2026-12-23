@@ -3,12 +3,14 @@
 /* TGLNotifier.m */
 #import "TGLPlural.h"
 #import "TGLNotifier.h"
+#import "TGLSecretMedia.h"
 #import "TGLCalls.h"
 #import "TGLClient.h"
 #import "TGLDiagnostics.h"
 #import "TGLImages.h"
 #import "TGLNotifySettings.h"
 #import "TGLRootViewController.h"
+#import "TGLSplitViewController.h"
 #import "TGLTheme.h"
 #import <AudioToolbox/AudioToolbox.h>
 #include "tgl_chats.h"
@@ -304,6 +306,7 @@
 static NSString *TGLEventBody(TGLNotifyEvent *e)
 {
     NSString *label = nil, *t = e.text ? e.text : @"";
+    if (e.secret) return TGLSecretLabel(e.kind, NO, e.expired);
     switch ((tgl_msg_kind)e.kind) {
     case TGL_MSG_TEXT:        return [t length] ? t : NSLocalizedString(@"msg.unsupported", nil);
     case TGL_MSG_PHOTO:       label = NSLocalizedString(@"msg.photo", nil); break;
@@ -412,7 +415,10 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
     [self hideBanner];                                                 /* a new one replaces the old one */
     _bannerPeer = peer;
     _bannerMessageID = e.summary ? 0 : e.messageID;
-    _banner = [[TGLBannerView alloc] initWithWidth:window.bounds.size.width title:title text:text avatar:img];
+    /* iPad rotates and iOS 6 does not rotate the window's own coordinates: there the banner goes into the root view, which
+     * already starts below the status bar. */
+    UIView *host = TGLIsPad() ? root.view : window;
+    _banner = [[TGLBannerView alloc] initWithWidth:host.bounds.size.width title:title text:text avatar:img];
     if (_bannerAvatar && d) {
         TGLBannerView *b = _banner;
         _bannerAvatar.changed = ^{ TGLNotifier *s = weakSelf; if (s && s->_banner == b) [b setAvatar:s->_bannerAvatar.image]; };
@@ -427,8 +433,9 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
     };
     top = [[UIApplication sharedApplication] statusBarFrame].size.height;
     if (top > 20) top = 20;                                            /* a taller status bar (call) overlaps: still readable */
-    _banner.frame = CGRectMake(0, top - 62, window.bounds.size.width, 62);
-    [window addSubview:_banner];
+    if (TGLIsPad()) top = 0;
+    _banner.frame = CGRectMake(0, top - 62, host.bounds.size.width, 62);
+    [host addSubview:_banner];
     {
         TGLBannerView *b = _banner;
         [UIView animateWithDuration:0.25 animations:^{ b.frame = CGRectMake(0, top, b.frame.size.width, 62); }];

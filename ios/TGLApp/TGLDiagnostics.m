@@ -6,15 +6,19 @@
 #import "TGLClient.h"
 #import "TGLKeepAlive.h"
 #import "TGLNotifySettings.h"
+#import "TGLVideoPlayer.h"
 #include "tgl_wakebudget.h"
+#include <sys/sysctl.h>
 
 static NSString *const kStore = @"org.legacygram.diagnostics";
+static NSString *const kOff = @"org.legacygram.diagnostics.off";
 
 @implementation TGLDiagnostics {
     NSLock *_lock;
     NSMutableDictionary *_d;          /* "n.<key>" count, "t.<key>" last time (since 1970), "v.<key>" number */
     NSTimeInterval _lastWrite;
     BOOL _dirty;
+    BOOL _off;
 }
 
 + (TGLDiagnostics *)shared
@@ -31,7 +35,8 @@ static NSString *const kStore = @"org.legacygram.diagnostics";
     if (self) {
         NSDictionary *saved = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kStore];
         _lock = [[NSLock alloc] init];
-        _d = saved ? [saved mutableCopy] : [NSMutableDictionary dictionary];
+        _off = [[NSUserDefaults standardUserDefaults] boolForKey:kOff];
+        _d = saved && !_off ? [saved mutableCopy] : [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -54,6 +59,7 @@ static NSString *const kStore = @"org.legacygram.diagnostics";
     NSString *nk = [@"n." stringByAppendingString:key];
     if (n <= 0) return;
     [_lock lock];
+    if (_off) { [_lock unlock]; return; }
     [_d setObject:[NSNumber numberWithLongLong:[[_d objectForKey:nk] longLongValue] + n] forKey:nk];
     [_d setObject:[NSNumber numberWithDouble:[[NSDate date] timeIntervalSince1970]] forKey:[@"t." stringByAppendingString:key]];
     [self touchLocked];
@@ -63,8 +69,18 @@ static NSString *const kStore = @"org.legacygram.diagnostics";
 - (void)setNumber:(double)value forKey:(NSString *)key
 {
     [_lock lock];
+    if (_off) { [_lock unlock]; return; }
     [_d setObject:[NSNumber numberWithDouble:value] forKey:[@"v." stringByAppendingString:key]];
     [_d setObject:[NSNumber numberWithDouble:[[NSDate date] timeIntervalSince1970]] forKey:[@"t." stringByAppendingString:key]];
+    [self touchLocked];
+    [_lock unlock];
+}
+
+- (void)setText:(NSString *)text forKey:(NSString *)key
+{
+    [_lock lock];
+    if (_off || !text) { [_lock unlock]; return; }
+    [_d setObject:[text copy] forKey:[@"s." stringByAppendingString:key]];
     [self touchLocked];
     [_lock unlock];
 }
@@ -108,11 +124,31 @@ static NSString *const kStore = @"org.legacygram.diagnostics";
     [[NSUserDefaults standardUserDefaults] synchronize];
 }
 
+- (BOOL)enabled
+{
+    BOOL on;
+    [_lock lock];
+    on = !_off;
+    [_lock unlock];
+    return on;
+}
+
+- (void)setEnabled:(BOOL)on
+{
+    [_lock lock];
+    _off = !on;
+    if (_off) [_d removeAllObjects];
+    [_lock unlock];
+    [[NSUserDefaults standardUserDefaults] setBool:!on forKey:kOff];
+    [self flush];
+}
+
 - (void)reset
 {
     [_lock lock];
     [_d removeAllObjects];
     [_lock unlock];
+    [TGLVideoPlayer forgetClasses];                /* also the way to make the app try a video class again */
     [self flush];
 }
 
@@ -175,6 +211,22 @@ static NSString *TGLEndText(NSInteger c)
     }
 }
 
+/* The counters of the last call, under their technical names (docs/CALLS.md explains them): a report for the developers. */
+- (NSString *)callReport
+{
+    NSMutableString *r = [NSMutableString string];
+    NSDictionary *d;
+    [_lock lock];
+    d = [_d copy];
+    [_lock unlock];
+    [r appendFormat:@"%@: %@\n", NSLocalizedString(@"diag.call", nil), [self timeText:[[d objectForKey:@"t.call.seconds"] doubleValue]]];
+    for (NSString *k in [[d allKeys] sortedArrayUsingSelector:@selector(compare:)])
+        if ([k hasPrefix:@"v.call."]) [r appendFormat:@"  %@ %.0f\n", [k substringFromIndex:7], [[d objectForKey:k] doubleValue]];
+    if ([d objectForKey:@"s.call.load"]) [r appendFormat:@"  load %@\n", [d objectForKey:@"s.call.load"]];
+    if ([d objectForKey:@"s.call.diary"]) [r appendFormat:@"  diary %@\n", [d objectForKey:@"s.call.diary"]];
+    return r;
+}
+
 - (NSString *)report
 {
     NSMutableString *r = [NSMutableString string];
@@ -183,7 +235,16 @@ static NSString *TGLEndText(NSInteger c)
     NSTimeInterval rem;
     NSUInteger types;
     NSString *ks;
+    if (![self enabled]) return NSLocalizedString(@"diag.disabled", nil);
     [r appendFormat:@"%@\n", NSLocalizedString(@"diag.title", nil)];
+    {
+        char model[64];
+        size_t n = sizeof model - 1;
+        memset(model, 0, sizeof model);
+        if (sysctlbyname("hw.machine", model, &n, NULL, 0) != 0) model[0] = 0;
+        [r appendFormat:@"%@, iOS %@, %@\n", [[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleShortVersionString"],
+            [[UIDevice currentDevice] systemVersion], [NSString stringWithUTF8String:model]];
+    }
     [r appendFormat:@"%@: %@\n", NSLocalizedString(@"diag.settings", nil),
         [NSString stringWithFormat:@"%@ / %@",
          [TGLNotifySettings enabled] ? NSLocalizedString(@"diag.on", nil) : NSLocalizedString(@"diag.off", nil),
@@ -210,6 +271,9 @@ static NSString *TGLEndText(NSInteger c)
     [r appendString:[self line:NSLocalizedString(@"diag.wbdisarmed", nil) count:@"wb.disarmed"]];
     [r appendString:[self line:NSLocalizedString(@"diag.reconnect", nil) count:@"bgreconnect"]];
     [r appendString:[self line:NSLocalizedString(@"diag.arm", nil) count:@"arm"]];
+    [r appendFormat:@"%@: %lld / %lld / %lld / %lld (%@)\n", NSLocalizedString(@"diag.key404", nil), [self countFor:@"key404.connect"],
+        [self countFor:@"key404.session"], [self countFor:@"key404.media"], [self countFor:@"key404.shown"],
+        [self timeText:MAX(MAX([self timeFor:@"key404.connect"], [self timeFor:@"key404.session"]), [self timeFor:@"key404.media"])]];
     [r appendString:@"\n"];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.received", nil) count:@"ev.received"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.silent", nil) count:@"ev.silent"]];
@@ -227,6 +291,21 @@ static NSString *TGLEndText(NSInteger c)
     [r appendString:[self line:NSLocalizedString(@"diag.test", nil) count:@"test"]];
     [r appendString:@"\n"];
     {
+        int works = 0, fails = 0;
+        [TGLVideoPlayer knownClassesWorking:&works failing:&fails];
+        [r appendString:[self line:NSLocalizedString(@"diag.video.try", nil) count:@"video.try"]];
+        [r appendString:[self line:NSLocalizedString(@"diag.video.ok", nil) count:@"video.ok"]];
+        [r appendString:[self line:NSLocalizedString(@"diag.video.fail", nil) count:@"video.fail"]];
+        [r appendString:[self line:NSLocalizedString(@"diag.video.hw", nil) count:@"video.hw"]];
+        [r appendString:[self line:NSLocalizedString(@"diag.video.sw", nil) count:@"video.sw"]];
+        [r appendFormat:@"%@: %lld ms\n", NSLocalizedString(@"diag.video.swtime", nil),
+                        [self countFor:@"video.sw.ms"] / MAX([self countFor:@"video.sw.frames"], 1)];
+        [r appendFormat:@"%@: %lld / %lld\n", NSLocalizedString(@"diag.video.swdrop", nil),
+                        [self countFor:@"video.sw.drop"], [self countFor:@"video.sw.frames"]];
+        [r appendFormat:@"%@: %d / %d\n", NSLocalizedString(@"diag.video.classes", nil), works, fails];
+        [r appendString:@"\n"];
+    }
+    {
         SEL sel = NSSelectorFromString(@"enabledRemoteNotificationTypes");       /* through the runtime: deprecated in newer SDKs */
         types = 0;
         if ([app respondsToSelector:sel]) types = ((NSUInteger (*)(id, SEL))[app methodForSelector:sel])(app, sel);
@@ -239,6 +318,8 @@ static NSString *TGLEndText(NSInteger c)
     [r appendFormat:@"%@: %@\n", NSLocalizedString(@"diag.state", nil),
         [app applicationState] == UIApplicationStateBackground ? [NSString stringWithFormat:NSLocalizedString(@"diag.state.bg", nil), rem > 100000 ? 0 : rem] :
                                                                   NSLocalizedString(@"diag.state.fg", nil)];
+    [r appendString:@"\n"];
+    [r appendString:[self callReport]];
     return r;
 }
 

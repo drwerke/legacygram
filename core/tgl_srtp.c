@@ -66,11 +66,17 @@ static tgl_srtp_stream *find(tgl_srtp_stream *t, uint32_t ssrc)
     for (i = 0; i < TGL_SRTP_MAX_SSRC; i++) if (t[i].init && t[i].ssrc == ssrc) return &t[i];
     return NULL;
 }
+/* A free slot, else the one unused for longest. Only reached by packets that authenticated (or are ours). */
 static tgl_srtp_stream *alloc(tgl_srtp_stream *t, uint32_t ssrc)
 {
-    int i;
-    for (i = 0; i < TGL_SRTP_MAX_SSRC; i++) if (!t[i].init) { memset(&t[i], 0, sizeof t[i]); t[i].ssrc = ssrc; t[i].init = 1; return &t[i]; }
-    return NULL;
+    int i, best = 0;
+    for (i = 0; i < TGL_SRTP_MAX_SSRC; i++) {
+        if (!t[i].init) { best = i; break; }
+        if (t[i].used < t[best].used) best = i;
+    }
+    memset(&t[best], 0, sizeof t[best]);
+    t[best].ssrc = ssrc; t[best].init = 1;
+    return &t[best];
 }
 
 /* RFC 3711 3.3.1: the rollover counter that goes with seq, given the highest sequence number so far. */
@@ -114,6 +120,7 @@ int tgl_srtp_protect(tgl_srtp *s, uint8_t *buf, size_t n, size_t cap, size_t *ou
         else if (v == st->roc + 1) { st->roc = v; st->last_seq = seq; }      /* the sequence number wrapped */
         /* v == roc - 1: a late packet of the previous cycle, protected with the old counter, no state change */
     }
+    st->used = ++s->clock;
     make_iv(iv, s->rtp_salt, ssrc, roc, seq);
     if (tgl_aes128_ctr(s->rtp_key, iv, buf + h, buf + h, n - h) != TGL_OK) return TGL_ERR_CRYPTO;
     if (mac_rtp(s, buf, n, roc, mac) != TGL_OK) return TGL_ERR_CRYPTO;
@@ -172,6 +179,7 @@ int tgl_srtp_unprotect(tgl_srtp *s, uint8_t *buf, size_t n, size_t *outn)
         replay_update(st, idx, hi);
         if (idx > hi) { st->roc = roc; st->last_seq = seq; }
     }
+    st->used = ++s->clock;
     make_iv(iv, s->rtp_salt, ssrc, roc, seq);
     if (tgl_aes128_ctr(s->rtp_key, iv, buf + h, buf + h, plain - h) != TGL_OK) return TGL_ERR_CRYPTO;
     *outn = plain;

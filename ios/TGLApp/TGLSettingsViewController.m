@@ -8,24 +8,30 @@
 #import "TGLApiKeysViewController.h"
 #import "TGLClient.h"
 #import "TGLConversationViewController.h"
+#import "TGLSplitViewController.h"
 #import "TGLCountries.h"
 #import "TGLErrorText.h"
+#import "TGLGifPlayer.h"
 #import "TGLTheme.h"
 #import "TGLChats.h"
 #import "TGLImages.h"
 #import "TGLServerViewController.h"
+#import "TGLStorage.h"
+#import "TGLStorageViewController.h"
 #import "TGLLanguageViewController.h"
 #import "TGLLicensesViewController.h"
 #import "TGLNotificationsViewController.h"
 #import "TGLProfileViewController.h"
+#import "TGLWallpaperViewController.h"
 
-enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionBook, kSectionConnection, kSectionLanguage, kSectionAbout, kSectionCount };
+enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionWallpaper, kSectionStorage, kSectionBook, kSectionConnection, kSectionLanguage, kSectionAbout, kSectionCount };
 
 @implementation TGLSettingsViewController {
     UIButton *_logoutButton;
     UIView *_footer;
     BOOL _busy;
     TGLAvatarSource *_avatarSource;
+    NSString *_storageTotal;           /* nil until measured */
 }
 
 - (id)init
@@ -67,6 +73,15 @@ enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionBook, 
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refresh)
                                                  name:TGLChatsSelfPhotoDidChangeNotification object:nil];
     [self.tableView reloadData];
+    {
+        __weak TGLSettingsViewController *weak = self;
+        [TGLStorage measure:^(TGLStorageUsage usage) {
+            TGLSettingsViewController *s = weak;
+            if (!s) return;
+            s->_storageTotal = [TGLStorage stringForBytes:usage.total];
+            [s refresh];
+        }];
+    }
 }
 
 - (void)viewWillDisappear:(BOOL)animated
@@ -83,7 +98,7 @@ enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionBook, 
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s
 {
-    return s == kSectionConnection ? 4 : s == kSectionAbout ? 2 : 1;
+    return s == kSectionConnection ? 4 : s == kSectionAbout || s == kSectionWallpaper ? 2 : 1;
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip
@@ -115,6 +130,8 @@ enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionBook, 
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.imageView.image = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.accessoryView = nil;
+    cell.textLabel.adjustsFontSizeToFitWidth = NO;
     return cell;
 }
 
@@ -147,6 +164,30 @@ enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionBook, 
     if (ip.section == kSectionBook) {
         cell.textLabel.text = NSLocalizedString(@"settings.book", nil);
         cell.detailTextLabel.text = [[TGLBook sharedBook] summaryText];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleBlue;
+        return cell;
+    }
+    if (ip.section == kSectionWallpaper && ip.row == 1) {
+        UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectZero];
+        sw.on = [TGLGifPlayer autoplay];
+        [sw addTarget:self action:@selector(gifSwitched:) forControlEvents:UIControlEventValueChanged];
+        cell.textLabel.text = NSLocalizedString(@"settings.gif.autoplay", nil);
+        cell.textLabel.adjustsFontSizeToFitWidth = YES;
+        cell.detailTextLabel.text = nil;
+        cell.accessoryView = sw;
+        return cell;
+    }
+    if (ip.section == kSectionWallpaper) {
+        cell.textLabel.text = NSLocalizedString(@"wallpaper.title", nil);
+        cell.detailTextLabel.text = nil;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleBlue;
+        return cell;
+    }
+    if (ip.section == kSectionStorage) {
+        cell.textLabel.text = NSLocalizedString(@"storage.title", nil);
+        cell.detailTextLabel.text = _storageTotal ? _storageTotal : NSLocalizedString(@"storage.calculating", nil);
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = UITableViewCellSelectionStyleBlue;
         return cell;
@@ -210,6 +251,8 @@ enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionBook, 
     return cell;
 }
 
+- (void)gifSwitched:(UISwitch *)sw { [TGLGifPlayer setAutoplay:sw.on]; }
+
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip
 {
     int64_t me = [[[TGLClient sharedClient] loginInfo] userID];
@@ -221,6 +264,14 @@ enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionBook, 
     }
     if (ip.section == kSectionNotifications && self.navigationController.topViewController == self) {
         [self.navigationController pushViewController:[[TGLNotificationsViewController alloc] init] animated:YES];
+        return;
+    }
+    if (ip.section == kSectionWallpaper && ip.row == 0 && self.navigationController.topViewController == self) {
+        [self.navigationController pushViewController:[[TGLWallpaperViewController alloc] init] animated:YES];
+        return;
+    }
+    if (ip.section == kSectionStorage && self.navigationController.topViewController == self) {
+        [self.navigationController pushViewController:[[TGLStorageViewController alloc] init] animated:YES];
         return;
     }
     if (ip.section == kSectionBook && self.navigationController.topViewController == self) {
@@ -250,6 +301,7 @@ enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionBook, 
         return;
     }
     if (ip.section != kSectionSaved || me <= 0 || self.navigationController.topViewController != self) return;
+    if ([TGLSplitViewController showPeer:[TGLPeer peerWithType:TGLPeerTypeUser peerID:me]]) return;
     [self.navigationController pushViewController:[[TGLConversationViewController alloc]
         initWithPeer:[TGLPeer peerWithType:TGLPeerTypeUser peerID:me]] animated:YES];
 }
@@ -263,7 +315,8 @@ enum { kSectionProfile = 0, kSectionSaved, kSectionNotifications, kSectionBook, 
     sheet = [[UIActionSheet alloc] initWithTitle:NSLocalizedString(@"settings.logout.confirm", nil) delegate:self
                                cancelButtonTitle:NSLocalizedString(@"alert.cancel", nil)
                           destructiveButtonTitle:NSLocalizedString(@"settings.logout", nil) otherButtonTitles:nil];
-    [sheet showFromTabBar:self.tabBarController.tabBar];
+    if (TGLIsPad()) [sheet showFromRect:_logoutButton.bounds inView:_logoutButton animated:YES];
+    else [sheet showFromTabBar:self.tabBarController.tabBar];
 }
 
 - (void)setBusy:(BOOL)busy

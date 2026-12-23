@@ -32,6 +32,7 @@ typedef struct {
     int outgoing;              /* 1 = we are the caller */
     int ready;
     uint32_t counter;          /* last seq used for sending */
+    uint32_t last_open;        /* counter of the last packet that opened: tells in which order the peer wrote its messages */
     uint32_t seen[TGL_CALLSIG_WINDOW + 2]; int nseen;      /* sorted, all within the window of the largest */
 } tgl_callsig;
 
@@ -59,6 +60,7 @@ typedef struct { char hash[16], setup[16], fingerprint[160]; } tgl_sig_fp;     /
 
 typedef struct {
     tgl_sig_type type;
+    uint32_t seq;              /* received messages only: the sender's packet counter, 0 = unknown */
     /* InitialSetup: ICE credentials and the DTLS fingerprint(s) of the sender (filled by phase 2) */
     char ufrag[64], pwd[128];
     int renomination;
@@ -80,18 +82,22 @@ int tgl_sig_build(const tgl_sig_msg *m, uint8_t *out, size_t cap, size_t *outn);
  * errors / ignored as there. TGL_ERR_PROTO on any failure (m is left empty). */
 int tgl_sig_parse(const uint8_t *in, size_t n, tgl_sig_msg *m);
 
-/* ---- NegotiateChannels contents (the media descriptions; audio is all we use) ----
+/* ---- NegotiateChannels contents (the media descriptions) ----
  * Wire shape (tgcalls signaling::MediaContent, keys sorted as json11 does): {"payloadTypes": [{"channels": 2, "clockrate": 48000,
  * "feedbackTypes": [{"subtype": "", "type": "transport-cc"}], "id": 111, "name": "opus", "parameters": {"minptime": "10",
  * "useinbandfec": "1"}}], "rtpExtensions": [{"id": 2, "uri": "..."}], "ssrc": "123456", "type": "audio"}. */
 #define TGL_SIG_MAX_CONTENTS 4
-#define TGL_SIG_MAX_PT 4
-#define TGL_SIG_MAX_EXT 4
+#define TGL_SIG_MAX_PT 40                /* a video offer lists several codecs, each with its RTX */
+#define TGL_SIG_MAX_EXT 8
+#define TGL_SIG_MAX_FB 8
+#define TGL_SIG_MAX_GROUP 2
+#define TGL_SIG_MAX_GROUP_SSRC 4
+typedef struct { char semantics[8]; int n; uint32_t ssrc[TGL_SIG_MAX_GROUP_SSRC]; } tgl_sig_group;     /* "FID": media, retransmission */
 typedef struct { char type[24], subtype[24]; } tgl_sig_fb;
 typedef struct { char key[24], value[40]; } tgl_sig_param;
-typedef struct { int id; char name[24]; int clockrate, channels, nfb; tgl_sig_fb fb[4]; int nparam; tgl_sig_param param[6]; } tgl_sig_pt;
+typedef struct { int id; char name[24]; int clockrate, channels, nfb; tgl_sig_fb fb[TGL_SIG_MAX_FB]; int nparam; tgl_sig_param param[6]; } tgl_sig_pt;
 typedef struct { int id; char uri[96]; } tgl_sig_ext;
-typedef struct { int video; uint32_t ssrc; int npt; tgl_sig_pt pt[TGL_SIG_MAX_PT]; int next; tgl_sig_ext ext[TGL_SIG_MAX_EXT]; } tgl_sig_content;
+typedef struct { int video; uint32_t ssrc; int npt; tgl_sig_pt pt[TGL_SIG_MAX_PT]; int next; tgl_sig_ext ext[TGL_SIG_MAX_EXT]; int ngroup; tgl_sig_group group[TGL_SIG_MAX_GROUP]; } tgl_sig_content;
 /* Serializes n contents into a malloc'd JSON array (for tgl_sig_msg.contents, which then owns it). TGL_ERR_ARG / TGL_ERR_MEM. */
 int tgl_sig_contents_build(const tgl_sig_content *c, int n, char **out);
 /* Reads up to max contents (extra ones are ignored; items that are not objects, or lack type or ssrc, make it fail like in tgcalls).

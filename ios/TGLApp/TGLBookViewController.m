@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Legacygram contributors */
 /* TGLBookViewController.m */
 #import "TGLBookViewController.h"
+#import "TGLSplitViewController.h"
 #import "TGLBook.h"
 #import "TGLBookConsentViewController.h"
 #import "TGLClient.h"
@@ -257,7 +258,10 @@ enum { kTagSwitchOff = 1, kTagDelete, kTagEraseAll };
 
 - (void)showSheet:(UIActionSheet *)sheet
 {
-    if (self.tabBarController) [sheet showFromTabBar:self.tabBarController.tabBar]; else [sheet showInView:self.view];
+    if (TGLIsPad()) [sheet showFromRect:CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1)
+                                inView:self.view animated:YES];
+    else if (self.tabBarController) [sheet showFromTabBar:self.tabBarController.tabBar];
+    else [sheet showInView:self.view];
 }
 
 - (void)syncNow
@@ -282,7 +286,7 @@ enum { kTagSwitchOff = 1, kTagDelete, kTagEraseAll };
 
 - (void)actionSheet:(UIActionSheet *)sheet clickedButtonAtIndex:(NSInteger)index
 {
-    if (index == [sheet cancelButtonIndex]) return;
+    if (index < 0 || index == [sheet cancelButtonIndex]) return;
     if (sheet.tag == kTagSwitchOff) {
         [[TGLBook sharedBook] stopSyncing];
         _pendingDelete = index == [sheet destructiveButtonIndex];          /* the second sheet comes after this one is gone */

@@ -263,7 +263,7 @@ static void test_emoji_table(void)
         }
         for (j = 0; j < i; j++) CHECK(strcmp(a, tgl_call_emoji_utf8(j)) != 0);   /* all distinct */
         switch (tgl_call_emoji_ios6_class(i)) { case 0: ok++; CHECK(tgl_call_emoji_ios6_ok(i)); break;
-                                                 case 1: c1++; CHECK(!tgl_call_emoji_ios6_ok(i)); break;
+                                                 case 1: c1++; CHECK(tgl_call_emoji_ios6_ok(i)); break;
                                                  case 2: c2++; CHECK(!tgl_call_emoji_ios6_ok(i)); break;
                                                  default: CHECK(0); }
     }
@@ -572,18 +572,19 @@ static void test_signalling(void)
     CHECK(bytes_of(q, "data", 300) && memcmp(tgl_get(q, "data")->bytes, pkt, 300) == 0);
     tgl_value_free(q);
     CHECK(tgl_call_build_signal(&a, pkt, 200000, &w) == TGL_ERR_ARG);
-    for (i = 0; i < 20; i++) {
+    for (i = 0; i < TGL_CALL_SIG_QUEUE + 4; i++) {
         u = obj("updatePhoneCallSignalingData");
         S_(u, "phone_call_id", tgl_v_int(CID)); S_(u, "data", tgl_v_bytes(pkt, (size_t)(i + 1)));
         CHECK(tgl_call_handle_signal(&b, u, &act) == TGL_OK);
-        CHECK(act == (i < 16 ? TGL_CALL_ACT_SIGNAL : 0));          /* queue holds 16, the rest is dropped */
+        CHECK(act == (i < TGL_CALL_SIG_QUEUE ? TGL_CALL_ACT_SIGNAL : 0));          /* the queue is bounded, the rest is dropped */
         tgl_value_free(u);
     }
     u = obj("updatePhoneCallSignalingData");
     S_(u, "phone_call_id", tgl_v_int(CID + 5)); S_(u, "data", tgl_v_bytes(pkt, 10));
     CHECK(tgl_call_handle_signal(&b, u, &act) == TGL_OK && act == 0);   /* other call */
     tgl_value_free(u);
-    for (i = 0; i < 16; i++) {
+    CHECK(b.sig_dropped == 4);
+    for (i = 0; i < TGL_CALL_SIG_QUEUE; i++) {
         CHECK(tgl_call_signal_pop(&b, &d, &n) == 1 && n == (size_t)(i + 1) && memcmp(d, pkt, n) == 0);
         free(d);
     }

@@ -6,7 +6,7 @@
 /* English: Legacygram reads a picture from your library only when you choose one to send, and saves a photo to it only when you choose Save to Photos. */
 "NSPhotoLibraryUsageDescription" = "Legacygram liest ein Bild aus deiner Mediathek nur, wenn du eines zum Senden auswählst, und sichert ein Foto dort nur, wenn du „In Fotos sichern“ wählst.";
 /* English: Legacygram uses the camera only when you choose Take Photo to send a picture. The photo is not saved to your library. */
-"NSCameraUsageDescription" = "Legacygram verwendet die Kamera nur, wenn du „Foto aufnehmen“ wählst, um ein Bild zu senden. Das Foto wird nicht in deiner Mediathek gesichert.";
+"NSCameraUsageDescription" = "Legacygram verwendet die Kamera nur, wenn du „Foto aufnehmen“ wählst, um ein Bild zu senden, oder im Anruf das Video einschaltest. Nichts wird in deiner Mediathek gesichert.";
 /* English: Legacygram reads the names and phone numbers of your address book only if you turn on address book sync, to find your friends on Telegram. */
 "NSContactsUsageDescription" = "Legacygram liest die Namen und Telefonnummern deines Adressbuchs nur, wenn du die Adressbuch-Synchronisierung aktivierst, um deine Freunde auf Telegram zu finden.";
 /* English: Legacygram uses the microphone only while you hold the microphone button to record a voice message. */

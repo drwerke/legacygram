@@ -1,8 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Legacygram contributors */
 /* TGLAppDelegate.m */
+#import "TGLVideoWriter.h"
 #import "TGLAppDelegate.h"
 #import "TGLVideoPlayer.h"
+#import "TGLFileOpener.h"
+#import "TGLFileFlow.h"
+#import "TGLSecretMedia.h"
+#import "TGLSendFiles.h"
 #import "TGLBook.h"
 #import "TGLCalls.h"
 #import "TGLClient.h"
@@ -11,6 +16,8 @@
 #import "TGLNotifier.h"
 #import "TGLNotifySettings.h"
 #import "TGLRootViewController.h"
+#import "TGLSplitViewController.h"
+#include "tgl_layout.h"
 #import "TGLTheme.h"
 #import <QuartzCore/QuartzCore.h>
 
@@ -30,7 +37,12 @@
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions
 {
+    (void)TGLVideoWriterIO();           /* deletes camera files a crash during a call may have left */
+    [TGLSecretMedia removeTemporaryFiles];
+    [TGLSendFiles removeAll];                       /* videos that were being recorded or sent */
     [TGLVideoPlayer removeTemporaryFiles];          /* a killed app may have left the fallback file of a video in tmp */
+    [TGLFileOpener removeAllFiles];                 /* and a file that was being opened elsewhere */
+    [TGLFileFlow cleanInboxExcept:[launchOptions objectForKey:UIApplicationLaunchOptionsURLKey]];
     _bgTask = UIBackgroundTaskInvalid;
     _wakeTask = UIBackgroundTaskInvalid;
     [TGLNotifySettings registerDefaults];
@@ -67,6 +79,12 @@
     });
 }
 
+/* "Open in Legacygram" from another app; also the way a launch for that ends up here. */
+- (BOOL)application:(UIApplication *)application openURL:(NSURL *)url sourceApplication:(NSString *)source annotation:(id)annotation
+{
+    return [[TGLFileFlow shared] receiveURL:url];
+}
+
 /* A tapped local notification (the app was in background or inactive; while active a notification is never presented). */
 - (void)application:(UIApplication *)application didReceiveLocalNotification:(UILocalNotification *)notification
 {
@@ -89,6 +107,9 @@
     emblem.center = CGPointMake(floor(self.window.bounds.size.width / 2), floor(self.window.bounds.size.height / 2));
     emblem.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
                               UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    if (TGLIsPad())                                  /* the window does not turn with the interface: turn the emblem */
+        emblem.transform = CGAffineTransformMakeRotation((CGFloat)(M_PI_2 *
+            tgl_layout_top_strip((int)[UIApplication sharedApplication].statusBarOrientation, 768, 1024).quarters));
     [_privacyCover addSubview:emblem];
     [self.window addSubview:_privacyCover];
     [CATransaction flush];

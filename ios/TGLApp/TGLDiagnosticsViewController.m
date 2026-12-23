@@ -9,6 +9,7 @@
 @implementation TGLDiagnosticsViewController {
     UITextView *_text;
     NSTimer *_timer;
+    UIBarButtonItem *_switch;
 }
 
 - (id)init
@@ -30,9 +31,12 @@
     [self.view addSubview:_text];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:NSLocalizedString(@"diag.copy", nil)
         style:UIBarButtonItemStyleBordered target:self action:@selector(copyReport)];
+    _switch = [[UIBarButtonItem alloc] initWithTitle:@" " style:UIBarButtonItemStyleBordered target:self action:@selector(toggle)];
     self.toolbarItems = [NSArray arrayWithObjects:
-        [[UIBarButtonItem alloc] initWithTitle:NSLocalizedString(@"notifications.test", nil) style:UIBarButtonItemStyleBordered
+        [[UIBarButtonItem alloc] initWithTitle:NSLocalizedString(@"diag.testbutton", nil) style:UIBarButtonItemStyleBordered
                                         target:self action:@selector(test)],
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
+        _switch,
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
         [[UIBarButtonItem alloc] initWithTitle:NSLocalizedString(@"diag.reset", nil) style:UIBarButtonItemStyleBordered
                                         target:self action:@selector(reset)], nil];
@@ -59,10 +63,12 @@
 {
     CGPoint off = _text.contentOffset;
     _text.text = [[TGLDiagnostics shared] report];
+    _switch.title = [TGLDiagnostics shared].enabled ? NSLocalizedString(@"diag.turnoff", nil) : NSLocalizedString(@"diag.turnon", nil);
     _text.contentOffset = off;
 }
 
 - (void)copyReport { [UIPasteboard generalPasteboard].string = [[TGLDiagnostics shared] report]; }
+- (void)toggle { [TGLDiagnostics shared].enabled = ![TGLDiagnostics shared].enabled; [self refresh]; }
 - (void)test { [[TGLNotifier sharedNotifier] scheduleTestNotification]; [self refresh]; }
 - (void)reset { [[TGLDiagnostics shared] reset]; [self refresh]; }
 

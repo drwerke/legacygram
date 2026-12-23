@@ -164,8 +164,46 @@ certificate to the sha-256 fingerprint from InitialSetup (no fingerprint or a mi
 ("EXTRACTOR-dtls_srtp", profile AES128_CM_SHA1_80 or _32); our send keys are the local ones, the receive keys the remote ones.
 
 State for the UI (`TGL_NET_*`, exported by the manager as `tgl_callmgr_info.net_state` and shown by the call screen): CONNECTING (ICE or DTLS running), CONNECTED
-(SRTP ready, path alive), RECONNECTING (SRTP ready, nothing received for 6 s; consent checks every 2.5 s), FAILED (never connected for 25 s, disconnected for 20 s,
+(SRTP ready, path alive), RECONNECTING (SRTP ready, nothing received for 5 s; a check of the selected path every 500 ms), FAILED (never connected for 25 s, disconnected for 20 s,
 DTLS failure, a bad fingerprint or a role clash). FAILED makes the manager discard the call with the network reason. The poll of the client loop is 20 ms while a call lives.
+
+### Leaving a bad path (`tgl_ice`, evidence from `tgl_callaudio`)
+Why: an outgoing call between two phones on one Wi-Fi was mute for the other side on a direct pair (host / peer-reflexive): about half
+of the incoming voice arrived, one RTCP packet in 16 s, two unanswered consent checks, and the selection never moved because the pair
+was never silent for long. A second call, same phones, on a server-reflexive pair was fine. That the path lost our packets is the likely
+cause, NOT proven.
+
+- Measure: every check of a working pair is one datagram with its own transaction id; unanswered after 800 ms = lost (a later answer
+  still counts). Selected pair: every 500 ms. Up to 2 other direct and 2 relayed working pairs: every 2 s (every 500 ms while the
+  selected one is suspect), so the target of a move is known to work. About 4 small datagrams a second when all is well.
+- Media evidence (hint every 100 ms): the peer's reports of loss on our voice, loss of its voice, its voice stopped while not muted,
+  its RTCP (or its report block on our voice) long overdue. Loss counts when three one-second figures in a row are 25 % or more.
+- Bad (controlling side only): 5 checks in a row lost and nothing for 3 s; or 5 of the last 8 lost; or sustained loss either way; or
+  media stopped with 2 of 8 checks lost; or voice AND RTCP stopped. A mute, or media stopped with clean checks, is not enough; a burst
+  of 2 s does not move the call.
+- Quick way out: the peer's voice stopped for 0.8 s, the selected pair left a check unanswered since, and another pair answered one:
+  the call moves to that pair at once.
+- Target: a pair that answered in the last 4.5 s and was not left lately; few losses first, then direct before relay. A path that still
+  carries something is left only for a clearly better one. The media moves at once; USE-CANDIDATE goes with that check and every later
+  one on the new pair. A left pair is avoided for 15 s, 30 s, 60 s, then 120 s. From the third move on the wait between moves doubles
+  (up to 24 s), so with every path bad the moves become rare.
+- A call goes back by itself only from a relay to a direct pair, never from one direct pair to another. Seen on 23 Dec 2026, two phones on
+  one Wi-Fi: the host pair went mute, the call left it for a server-reflexive one, returned when the 15 s were over because "host" ranked
+  higher, and went mute again. (Read from counters: 3 switches, 2 for quality; why that host pair goes mute is not known.)
+- The peer (libwebrtc, controlled; `basic_ice_controller.cc`, `connection.cc`): a nomination from USE-CANDIDATE is never withdrawn,
+  and between equally usable nominated pairs the one that received DATA last is used. So nominating plus sending the media there is the
+  renomination it accepts without the `nomination` attribute (we announce no renomination). Read in the current public sources, not in
+  the ones of the 7.0.0 build, and not tried against a real peer.
+- When we are controlled we may not nominate (RFC 8445): we send where the peer's media arrives (a nominated pair), and without media
+  where it nominates. A loss only we can see (our direction) is then up to the peer.
+- Controlled, one exception (`shun_mute`): a pair whose voice and checks both stopped for 0.8 s while the peer's packets arrived over another pair gets no
+  answers to its checks for 120 s, so the peer has no reason to come back to it. Checks are answered again as soon as the pair in use is silent for 1.5 s.
+  `call.path_shunned` counts them. Seen on 23 Dec 2026 (3GS): 7 switches, none of ours, 7 silences of up to 4.3 s; that the peer returned to a
+  mute pair each time is the likely reading, not proven. Tried against a simulated peer only.
+- `call.diary`: the last 40 events with their second (path, gap, vlevel, mic, video, state; meanings at `TGL_CE_*` in `tgl_callaudio.h`). Numbers only.
+- Diagnostics: `call.path_quality_switches`, `call.path_quality_reason` (1 checks, 2 peer lost our voice, 3 we lost its voice,
+  4 silent, 5 silent while another path answered), `call.path_quality_loss_pct`. No address.
+- Video needs no reset: its sender lowers its rate on reported loss and climbs again by itself.
 
 What phase 3 receives (`core/tgl_callnet.h`):
 - `tgl_callnet_set_ssrc(n, ssrc)`, then `tgl_callnet_send_rtp(n, payload, len, pt, ts, marker, ext, ext_len, now_ms)` (builds the header, next sequence number,
@@ -247,18 +285,73 @@ Single test compile (no make): `nice gcc -std=c99 -D_GNU_SOURCE -DTGL_OPENSSL_MI
 -o build/call/test_call tests/test_call.c core/tgl_call.c core/tgl_call_emoji.c core/tgl_crypto.c core/tgl_tl.c core/tgl_schema.c core/tgl_common.c <libcrypto.so.3> -lz -lm`
 (from the repo root; the test reads schema/api.tl). The real list is the `T=` variable of the Makefile.
 
+## Video (1:1)
+
+Code: `core/tgl_video` (engine: codec threads, pacer, retransmission, REMB, governor), `core/tgl_vp8rtp` (payload and reassembly),
+negotiation in `core/tgl_callaudio.c`, RTCP feedback in `core/tgl_rtcp`, `ios/TGLApp/TGLCallCamera` and `TGLCallVideoView`.
+libvpx 1.17.0 for VP8 (`ios/tools/build_vpx.sh`), H.264 on the hardware where there is one (see below). Audio always comes first: codec threads run at low priority and never on the
+audio or signalling path, late pictures are dropped, and the governor steps down (size, rate, peer cap), then stops our own camera and only
+then all video. It counts CPU time of the codec threads (not the clock) and knows whether there are two cores.
+A device without an earpiece (iPad, iPod touch) always plays calls on the loudspeaker, or on headphones when connected, and has no Speaker button.
+
+### Facts (tgcalls `development`)
+
+- Video is negotiated like audio: `NegotiateChannels` carries only the sender's own contents, all of them every time; the answer's
+  set defines the offerer's outgoing channels, so every answer holds audio and video. Caller wins a race.
+- Header extension ids of the official side: abs-send-time 2, transport-cc 3, video orientation 13.
+- Payload per RFC 7741, retransmissions per RFC 4588 (ssrc group FID), feedback NACK, PLI, FIR, REMB.
+- Their `sendMediaState` does nothing while the SCTP data channel is closed. We have no data channel, so a real peer is expected
+  never to send us MediaState: the remote picture is shown when pictures arrive and hidden when they stop, and the rotation comes
+  from the orientation extension. Ours does reach them over signalling.
+
+### Assumptions (to confirm with a real call)
+
+1. A real app accepts our offer of VP8 + rtx and answers it.
+2. What limits their sender is our answer (`video_offer()` in `tgl_callaudio.c`, one place): REMB, `x-google-max-bitrate` and
+   `x-google-start-bitrate`, `max-fs`, `max-fr`. `max-fs`/`max-fr` may be ignored; then REMB is what holds them.
+3. They use REMB when we do not negotiate transport-cc.
+4. They accept the orientation extension with id 13.
+5. Camera turn per device orientation (`TGLCallCamera orientationChanged`): the usual iOS table.
+
+### Limits by device class (send)
+
+| Class | Size | fps | kbps | cap asked of the peer (kbps) |
+|---|---|---|---|---|
+| 3GS | 160x120 | 6 | 90 | 220 |
+| iPhone 4 | 320x240 | 15 | 280 | 350 |
+| A5 and later | 480x360 | 18 | 600 | 800 |
+
+With hardware H.264: 320x240@12, 250 (cap 400); 480x360@18, 500 (900); 640x480@20, 900 (1500).
+
+Governor levels 0-3 lower size, rate and peer cap; level 4 is "video off" with a message. The user can turn it on again.
+
+### First real video call: checklist
+
+1. Voice call first, then camera on: audio must not change.
+2. Both pictures appear, the right way up in portrait and landscape, front and (where present) rear camera.
+3. Call started as video from each side; "Answer with Video"; camera off and on again; two calls in a row.
+4. Read the diagnostics: `call.video_frames_in/out/dropped`, `decode_us`, `encode_us`, `governor_level`, `nack`, `pli`.
+5. Leave the app during a video call: the camera stops, the voice goes on.
+
 ## Sources (public)
 core.telegram.org/api/calls, /api/end-to-end/video-calls, /api/end-to-end/group-calls; github.com/TelegramMessenger/tgcalls (LGPL-3.0, `development` branch);
 github.com/TelegramMessenger/Telegram-iOS; github.com/telegramdesktop/tdesktop; github.com/DrKLO/Telegram. Read as protocol references; no code was copied.
 
 ## Reliability and diagnostics (0.2.0)
-- **Own media thread (OFF in the app).** The first 0.2.0 build on a real iPhone 3GS never left "Connecting" with it on (the counters showed no
-  STUN answer, no consent, no packet in 14 s; the same engine connects on the host, with and without the thread, also while the client thread stalls:
-  `test_callmgr`, "real engine"). The cause on the phone was not found, so `TGLClient` sets `media_thread = 0` and the client thread ticks the engine
-  every 10 ms as in the build that worked. The code stays, tested on the host, for a later try. The counters `call.net_state`, `call.stun_packets_in`,
+- **Own media thread (ON again in 0.3.0).** The first 0.2.0 build on a real iPhone 3GS never left "Connecting" with it on. Likely cause,
+  NOT proven on the phone: this thread and the client thread turned `mach_absolute_time` into milliseconds with different formulas, and the one here
+  overflows 64 bits after minutes of uptime where the timebase has a large numerator, so the two halves of a call lived in different times. Now
+  both use the same steps. Turned on again because of the 3GS call of 23 Dec 2026: the client thread stood still for 1.5 s and 28 times
+  microphone frames were thrown away. Safety net: if after 4 s (`THREAD_TRIAL_MS`) the thread has brought in no STUN packet, the client thread
+  takes over for that call (`call.media_thread`: 1 own thread, 2 taken over, 0 off). The counters `call.net_state`, `call.stun_packets_in`,
   `call.ice_answers`, `call.dtls_packets_in`, `call.rtp_packets_in`, `call.audio_negotiated` say how far a call got. `tgl_callaudio` runs sockets, ICE, DTLS, Opus, the jitter buffer and RTCP on a thread of its own (5 ms steps, one mutex). The
   client thread keeps the signalling (candidates, offers, MediaState). Before this, any slow request on the client thread (a history page on a bad
   network, an avatar) stopped the voice both ways.
+- **Only the first call connected (fixed).** `tgl_callnet` lives as long as the app and `stop` left `got_setup`, `sent_setup` and `dtls_started` set, so
+  from the second call on the peer's InitialSetup was dropped as a repeat: no ICE password, no checks, "Connecting" until the timeout (TURN permissions
+  were still created, from the candidates). All per-call fields are now cleared as one block by `start`. Test: `test_callmgr`, "calls in a row" (same
+  manager and engine for every call). The media-thread failure described above has the same signature and may well have been a second call; not verified,
+  so the thread stays off.
 - **Liveness rules.** A consent check goes out every 1.5 s on the selected pair, retried every 500 ms (RFC 7675), without waiting for the previous one to
   give up. Any packet from the peer (media or answer) counts. DISCONNECTED (shown as "Reconnecting") after 5 s without any; FAILED after 30 s.
   "Weak connection" needs two seconds in a row with more than 15 % lost, or 4 s of silence; the call screen shows weak / reconnecting only after the
@@ -270,6 +363,132 @@ github.com/TelegramMessenger/Telegram-iOS; github.com/telegramdesktop/tdesktop; 
 - **Tests.** `test_callaudio`: 10 simulated minutes at 10 % loss with a 3 s media burst every 15 s (state stays connected, 40 gaps seen, none above 4.5 s),
   15 % loss for 5 minutes (no gap), a call on the media thread in real time. `test_ice`: 30 % loss and 3 s outages with the state staying connected for
   two minutes; a 9 s outage shows DISCONNECTED and recovers.
+
+## Hardware H.264
+
+**In the installed app VideoToolbox does not work.** It encodes and decodes only for programs outside the app sandbox: inside it,
+opening the codec driver is refused and `VTCompressionSessionCreate` returns -12907 (measured: iPhone 3GS iOS 6.1.6, iPad 4 iOS
+6.1.3; an IOKit user client entitlement did not help). We do not move the app out of the sandbox. So there are two backends behind
+`core/tgl_vhw.h`, chosen at the start of each call (`core/tgl_vwriter`):
+
+1. sessions (`ios/TGLApp/TGLVideoHW`, VideoToolbox through `dlopen`): tried first, used where one picture really goes through an
+   encoder and a decoder; encodes and decodes;
+2. writer (`ios/TGLApp/TGLVideoWriter`): `AVAssetWriter`, whose encoder runs in a system process, writes an MP4 file and the NAL
+   units are read back from its growing media data (`core/tgl_h264file`). Encodes only;
+3. otherwise VP8, as before; VP8 also takes over when the backend keeps failing, if the peer offered it.
+
+H.264 is offered (payload 102, rtx 103, packetization-mode 1) for our direction when we can encode, and accepted for the peer's
+when it can be decoded: by the sessions, or by the CPU (`core/tgl_swdec`, FFmpeg). The CPU is used because it is far cheaper than
+VP8 here (same pictures, same bit rate, CPU time per picture; synthetic noisy pictures, device locked):
+
+| | H.264 decode | VP8 decode |
+|---|---|---|
+| 3GS 160x120 | 1.7 ms | 40 ms |
+| iPad 4 160x120 / 320x240 / 480x360 | 0.6 / 1.2 / 2.5 ms | 7.9 / 26 / 58 ms |
+
+(The VP8 figures are higher than one would expect of libvpx with NEON; not looked into.) With the CPU decoder the peer gets the
+same allowance (REMB) as for VP8.
+
+### The writer
+Measured inside the sandbox, synthetic pictures, standalone program (no camera, no audio), in real time:
+
+| | iPhone 3GS | iPad 4 |
+|---|---|---|
+| append to readable, median (worst), 15 a second | 72-76 ms (109) | 72-75 ms (89) |
+| the same, 12 a second | 89-93 ms (95) | 89-91 ms (94) |
+| pictures held back | 1 | 1 |
+| new writer: `startWriting`, first picture readable | 90-210 ms, 170-290 ms | 8-50 ms, 90-125 ms |
+| second writer while one runs | works, 26 ms | works, 8 ms |
+| short finished file (parameter sets) | 150-210 ms | 65-90 ms |
+| CPU: our process (with drawing the pictures), per `append` | 7-11 %, 2.3-2.9 ms | 4-7 %, 1-1.4 ms |
+
+The bit rate is obeyed. `movieFragmentInterval` changes nothing, `shouldOptimizeForNetworkUse` makes nothing readable until the
+end. SPS and PPS are not in the media data: they come from the index of a finished file, so a one-picture grey file with the same
+settings is written first (kept per size).
+
+**The writer is not reliable.** In 12 of 24 short runs on the 3GS (in bursts) and 3 of about 25 on the iPad a call blocked for 27-40 s, or
+`startWriting` failed (-11800, -11840 "encoder temporarily unavailable"), or the writer stopped being ready. The cause is unknown
+(it happened with both devices locked and also did not happen with them locked); it went away by itself. Therefore: every
+AVFoundation call runs on the writer's own low priority queue and nothing waits for it; a writer that gives nothing for 700 ms
+(2.5 s when new) while pictures go in is abandoned; after 3 such faults with less than 150 good pictures between them, no more
+writers in this call (VP8). The voice never waits for any of it. What a stall does to the voice processing unit, or to the
+system's media server, has not been tried.
+
+**Priorities (3GS, call of 23 Dec 2026).** Sending alone, about 3 of 12 pictures a second left the phone, 500 ms late; sending and receiving, the
+decoder's queue of 4 overflowed again and again although a picture took it 4 ms, each time all of it was thrown away and a key frame asked for, and
+the governor turned the camera off within 15 s. Reading: camera, writer, encoder and decoder ran at low priority on the one core and did not run
+for long stretches (not measured directly). Now they run at the normal priority, the voice on its own thread above them; only libvpx still runs low, never
+while the lock is held. H.264 may queue 12 pictures. On one core we send at most 8 a second while the peer's picture arrives. `call.load`: every
+10 s the second, processor use of device / app, pictures from the camera / taken / sent, received.
+
+A writer cannot be told anything once running, so a key frame on request, a new bit rate (a quarter down after 3 s, half up after
+10 s) and the change of file every 30 s are a second writer beside the first, switched to when its first picture is there; at most
+one every 2 s. Where the second is refused, the next time one is closed before the other is opened. A new size (governor, rotation
+without the orientation extension) is a new encoder, with a gap of about 0.2 s. A reset of the media server or an interruption
+shows as a failed writer and is handled as a fault. In the background the encoder is closed and made again on return.
+
+**Privacy.** The file holds our own camera picture. It is written in `tmp/h264` (data protection: until first unlock), its name is
+removed as soon as it is opened (the writer goes on writing into it), it is replaced every 30 s, and the directory is emptied at
+launch. The parameter set file contains only grey. Nothing of either is logged or put into diagnostics.
+
+### Both
+- Repeated failures: our encoder gives way to VP8 (3 in a row); a failing decoder (5) withdraws H264 from what we accept.
+- Sessions, outside the sandbox (iPad 4, wall / CPU ms per frame): encode 480x360 10/5, 640x480 15/5, 1280x720 40/8; decode
+  480x360 6.5/1.7, 640x480 7/1.5, 1280x720 10/1.2. iOS 6 accepts the force-key-frame option and a new bit rate on a running
+  session and ignores both, so both are a new session (about 4 ms plus 39 ms).
+- Pictures are NV12 `CVPixelBuffer`s; the writer gets a copy of its own, so that a stalled one holds no camera buffer.
+- Diagnostics (numbers): `call.video_codec_sent`/`received` (1 VP8, 2 H.264), `call.video_backend` (0 none, 1 sessions,
+  2 writer), `call.video_writer_delay_ms`, `_writer_restarts`, `_writer_stalls`, `call.video_hardware`, `_hardware_errors`,
+  `_hardware_fallbacks`, `call.video_keyframes_sent`/`received`, `call.video_encode_wall_us`, `decode_wall_us`.
+- Not tried on a device: any of this in the app, a real call, the camera (the writer was fed synthetic pictures), with the audio
+  unit running, unlinking with the app's data protection, the background, devices unlocked.
+
+## Video on a bad network
+
+The voice has priority, and a network problem is not a CPU problem: it never walks the governor's one-way ladder.
+- `audio_trouble` is 1 for the network (weak path, peer reports over 10 % loss, speaker underruns) and 2 for this CPU
+  (audio governor stepped down, capture overruns). Only 2, slow codecs and overflowing queues raise the video level.
+- NACK: each packet at most 4 times with doubling pauses, not after 1.5 s, 60 requests a second in all; more than 120
+  missing at once means a new key frame instead; while one is awaited only its own packets are asked for.
+- PLI: 0.5 s, doubling to 4 s while unanswered; a key frame resets it. A peer's PLI gets at most one key frame a second.
+- REMB floor 80 kbit/s. Pause of the peer's picture (REMB 30, no NACK or PLI, nothing decoded) when the network is bad in
+  two 2 s windows, when packets arrive but no whole picture for 8 s, or after 5 s of over 25 % loss and 3 s without a picture.
+  After 6 s (doubling to 30 s) it probes for 8 s: floor REMB and one key frame request.
+- Our own camera pauses on the second bad window the same way and returns with a key frame.
+- Nothing is switched off for the network. Diagnostics: `call.video_paused`, `call.video_camera_paused`, `call.video_pauses`.
+- The peer may ignore a low REMB and go on sending; then only the recovery traffic and the decoding stop.
+
+## Lost and overtaken messages (one side heard nothing)
+
+Signalling V1 has no acknowledgement and no resend: a 7.0.0 peer writes each message once. It creates its voice and picture
+channels only when the offer IT made has been answered, so one lost message leaves a call that is up (ICE, DTLS) and silent.
+Causes found and closed:
+
+- our queues held 16 updates and were emptied only at the end of a step: a burst of candidates pushed out the peer's offer
+  (now 96, emptied after every update);
+- the caller ignored an offer of the peer that only overtook the answer to ours (now kept, and answered when its counter is
+  higher than the answer's);
+- a late duplicate of an answer was answered as if it were an offer;
+- the parser wrote up to 8 feedback types into room for 4.
+
+Recovery: a refused or unsent `phone.sendSignalingData` goes again, the same packet, three more times (0.5, 1, 2 s). Our last
+answer is kept: it is sent again before an offer of ours is repeated, and when the path is up for 5 s and not one RTP packet of
+the peer has come; a new offer follows, which also repairs a peer that had the answer and took the copy for an offer. While the
+negotiation is unfinished the screen says "connecting", and "weak" if nothing is heard 6 s after it.
+
+Not recoverable from our side: the peer's offer lost for good (we never learn its SSRC, it never repeats it, and while ours is
+the newer one it either ignores it or drops its own for good), and a lost InitialSetup.
+
+`tests/test_callpeer.c` runs the engine against a model of that behaviour and loses, delays and reorders single messages and
+DTLS datagrams, both roles.
+
+Paths: a working pair is left only when it is stale, or after 3 s for a more direct kind of pair (host, then reflexive, then
+relay); the controlled side takes the best of the pairs the peer named in the last 6 s.
+
+Diagnostics (numbers): `call.sig_*` (sent, resent, acked, received, rejected = undecryptable, duplicate, unparsed, dropped,
+gave_up), `call.neg_*` (offers and answers each way, held, resends, times in ms), `call.dtls_ms`, `call.rtp_first_ms`,
+`call.first_voice_ms`, `call.drop_early` / `drop_other`, `call.path_*` (candidate type + 1 of each end, 1 host, 2 srflx,
+3 prflx, 4 relay; reflector; pairs; time of the last switch), `call.p2p_allowed`.
 
 ## Call log
 The Calls tab is `messages.search` with `inputPeerEmpty` and `inputMessagesFilterPhoneCalls`, 40 per page, newest first (`tgl_chats_calls_load`);

@@ -5,7 +5,7 @@
 
 @interface TGLCallSnapshot ()
 @property (nonatomic, readwrite) TGLCallPhase phase;
-@property (nonatomic, readwrite) BOOL outgoing, muted, peerMuted, lowBattery, peerLowBattery;
+@property (nonatomic, readwrite) BOOL outgoing, muted, peerMuted, lowBattery, peerLowBattery, video, camera, peerCamera;
 @property (nonatomic, readwrite) int64_t peerID, photoID, callID;
 @property (nonatomic, readwrite, copy) NSString *name, *initials;
 @property (nonatomic, readwrite, copy) NSArray *emoji;

@@ -83,6 +83,8 @@ struct tgl_chats;                 /* tgl_chats.h */
 #define TGL_MEDIA_MAX_VOICE     (8 << 20)       /* bytes of one voice message (about 45 minutes at 24 kbit/s) */
 #define TGL_MEDIA_MAX_VIDEO     (24 << 20)      /* bytes of one video: it is held in memory (a 3GS has 256 MB), so the limit is low */
 #define TGL_MEDIA_MAX_ROUND     (12 << 20)      /* bytes of one round video message (a minute at 640x640 stays far under it) */
+#define TGL_MEDIA_MAX_IMAGE     (20 << 20)      /* bytes of one photo sent as a file (the original, held in memory while shown) */
+#define TGL_MEDIA_MAX_DOC       (500 << 20)     /* a file saved to disk (tgl_media_request_file): never held in memory */
 #define TGL_MEDIA_MAX_VTHUMB    (256 << 10)     /* the real thumbnail of a video */
 #define TGL_MEDIA_MAX_STICKER   (512 << 10)     /* a static WebP sticker (usually a few tens of KB; bigger is refused, never decoded) */
 #define TGL_MEDIA_MAX_STHUMB    (128 << 10)     /* the real thumbnail of a sticker (WebP or JPEG, at most 400 px) */
@@ -101,13 +103,27 @@ enum {
     TGL_MEDIA_ERR_BAD_DATA = -34,     /* garbage, oversized chunk, wrong size, not a complete JPEG, empty file */
     TGL_MEDIA_ERR_REJECTED = -35,     /* the server refuses this file (invalid location, not found, ...); res->detail */
     TGL_MEDIA_ERR_AUTH = -36,         /* the file's DC could not be authorized */
-    TGL_MEDIA_ERR_NET = -37           /* gave up after 3 failed attempts */
+    TGL_MEDIA_ERR_NET = -37,          /* gave up after 3 failed attempts */
+    TGL_MEDIA_ERR_DISK = -38          /* the file cannot be created or written (disk full, ...) */
 };
 
 typedef enum { TGL_MREF_NONE = 0, TGL_MREF_PHOTO, TGL_MREF_AVATAR, TGL_MREF_VOICE, TGL_MREF_VIDEO /* a video or round video document */,
                TGL_MREF_VIDEO_THUMB /* the real thumbnail (JPEG) of a video document, thumb_type = its size */,
                TGL_MREF_STICKER /* a static WebP sticker document */,
-               TGL_MREF_STICKER_THUMB /* the real thumbnail (WebP or JPEG) of a sticker document, thumb_type = its size */ } tgl_mref_kind;
+               TGL_MREF_STICKER_THUMB /* the real thumbnail (WebP or JPEG) of a sticker document, thumb_type = its size */,
+               TGL_MREF_IMAGE /* a photo sent as a file: the document itself */,
+               TGL_MREF_SET_THUMB /* the icon of a sticker set (tgl_stickers_set_thumb_ref): id and access_hash of the set */,
+               TGL_MREF_DOC /* any file of a message, written to disk as it arrives: tgl_media_request_file */ } tgl_mref_kind;
+
+/* The type of a photo sent as a file. OTHER: image/... that iOS 6 cannot read (HEIC, AVIF, ...): never downloaded. */
+typedef enum { TGL_IMAGE_NONE = 0, TGL_IMAGE_JPEG, TGL_IMAGE_PNG, TGL_IMAGE_GIF, TGL_IMAGE_WEBP, TGL_IMAGE_OTHER,
+               TGL_IMAGE_HEIC /* read by tgl_heic */, TGL_IMAGE_TIFF, TGL_IMAGE_BMP } tgl_image_kind;   /* values are stored: only add at the end */
+/* Largest file of that kind that is downloaded (a WebP must fit our decoder's limit). */
+int tgl_image_max_bytes(int kind);
+/* May a picture of these dimensions be handed to the decoder on a 256 MB device? Ask before decoding. A JPEG is read subsampled,
+ * so it may be large (less when progressive: the decoder then holds the whole picture's coefficients); PNG and GIF are decoded at
+ * full size first. */
+int tgl_image_decode_ok(int kind, int w, int h, int progressive);
 
 /* Everything needed to download one picture. Plain data: copy it freely; filled by tgl_chats_message_photo /
  * tgl_chats_avatar_ref, never by hand (it holds access hashes and a file reference: do not log or persist it). */
@@ -120,8 +136,10 @@ typedef struct {
     char thumb_type[8];                             /* PHOTO: size type such as "x" */
     int size_hint;                                  /* announced bytes, 0 = unknown */
     int big;                                        /* AVATAR: full size instead of the small one */
+    int thumb_version;                              /* SET_THUMB */
     int round;                                      /* VIDEO: a round video message (lower size limit) */
     int peer_type; int64_t peer_id, peer_hash;      /* AVATAR: whose picture (tgl_peer_type values) */
+    int secret;                                     /* disappearing media: never merged, buffers wiped before they are freed */
     int msg_peer_type; int64_t msg_peer_id; int msg_id;   /* PHOTO, VOICE, VIDEO, VIDEO_THUMB: the message, for the file reference refresh */
 } tgl_media_ref;
 
@@ -144,6 +162,12 @@ void tgl_media_free(tgl_media *m);          /* closes the media connection, drop
  * prio: higher goes first (suggestion: 0 = prefetch, 1 = on screen, 2 = full screen). Same priority: oldest first, preferring
  * the DC already connected. */
 int64_t tgl_media_request(tgl_media *m, const tgl_media_ref *ref, int prio);
+/* The same transfer for a file of any size up to TGL_MEDIA_MAX_DOC (ref->kind TGL_MREF_DOC): every chunk is written to `path` as it
+ * arrives (the file is created or emptied now; an existing file keeps its attributes), memory holds one chunk. The result has
+ * data == NULL and len = the size of the file, which is then complete and closed. A lost connection resumes where it stopped; a
+ * failed or cancelled transfer removes the file. Never merged with another request. TGL_MEDIA_ERR_DISK when `path` cannot be
+ * opened. */
+int64_t tgl_media_request_file(tgl_media *m, const tgl_media_ref *ref, int prio, const char *path);
 /* Changes the priority of a pending request (a picture scrolled into view); the transfer takes the highest of its requests. */
 int tgl_media_prioritize(tgl_media *m, int64_t id, int prio);
 /* Forgets a request, no result will be delivered for it; the transfer stops when no request wants it. 1 if it was pending. */

@@ -7,7 +7,7 @@
 #include <stdio.h>
 
 #define SIG_MAX_PKT (128u * 1024u)
-#define SIG_QUEUE 16
+#define SIG_QUEUE TGL_CALL_SIG_QUEUE
 
 /* ---------- small helpers ---------- */
 static int vi(const tgl_value *o, const char *path, int64_t def)
@@ -741,7 +741,7 @@ int tgl_call_handle_signal(tgl_call *c, const tgl_value *u, int *actp)
     if (c->state != TGL_CALL_ACCEPTING && c->state != TGL_CALL_ACCEPTED && c->state != TGL_CALL_CONFIRMED) return TGL_OK;
     d = vb(u, "data");
     if (!d || d->nbytes == 0 || d->nbytes > SIG_MAX_PKT) return TGL_ERR_PROTO;
-    if (c->sig_count >= SIG_QUEUE) return TGL_OK;                 /* full: drop */
+    if (c->sig_count >= SIG_QUEUE) { c->sig_dropped++; return TGL_OK; }      /* full: drop */
     copy = (uint8_t *)malloc(d->nbytes);
     if (!copy) return TGL_ERR_MEM;
     memcpy(copy, d->bytes, d->nbytes);

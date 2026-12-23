@@ -777,6 +777,7 @@ def sc_404_out(t):
 def sc_404_out2(t):
     srv = t.server()
     t.run('status')
+    t.check(srv.wait_quiet(), 'connections of the first run still open')
     srv.add_fault('*', ('transport', -404), dc=2, times=1, stage='packet')
     r2 = t.run('status')
     t.check(r2.rc == 0 and r2.has(r'^STATE PHONE'), 'rc=%s %s' % (r2.rc, r2.lines))

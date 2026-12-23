@@ -13,10 +13,14 @@
 #import "TGLFormat.h"
 #import "TGLStatusTitleView.h"
 #import "TGLContactsViewController.h"
+#import "TGLNewChatViewController.h"
 #import "TGLTheme.h"
 #import "TGLImages.h"
 #import "TGLEmojiText.h"
 #import "TGLErrorText.h"
+#import "TGLSplitViewController.h"
+#import "TGLMore.h"
+#import "TGLShared.h"
 
 #define TGL_ROW_HEIGHT 73.0
 #define TGL_AVATAR 56.0
@@ -166,11 +170,33 @@ static NSString *TGLFlatten(NSString *s)
         [pin drawAtPoint:CGPointMake(right - pin.size.width, 44)];
         previewRight = right - pin.size.width - 6;
     }
+    if (d.mentions > 0) {                                  /* someone mentioned us: "@", left of the count */
+        CGFloat x = previewRight - 22;
+        [[TGLTheme accentColor] set];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x, 38, 22, 22)] fill];
+        [[UIColor whiteColor] set];
+        [@"@" drawInRect:CGRectMake(x, 39, 22, 18) withFont:[UIFont boldSystemFontOfSize:14] lineBreakMode:NSLineBreakByClipping
+              alignment:NSTextAlignmentCenter];
+        previewRight = x - 6;
+    }
 
-    /* preview: group chats show the sender's name on its own line, other chats two lines of text */
-    if (last) {
+    /* preview: somebody typing takes its place; group chats show the sender's name on its own line, other chats two lines of
+     * text */
+    NSString *busy = [[TGLMore shared] typingTextForPeer:d.peer];
+    if (busy) {
+        [TGLEmojiText drawText:busy inRect:CGRectMake(TGL_TEXT_X, 32, MAX(10, previewRight - TGL_TEXT_X), 18) font:textFont
+                         color:(hi ? [UIColor whiteColor] : [TGLTheme accentColor]) maxLines:1];
+    } else if ([[TGLMore shared] draftForPeer:d.peer].text.length) {
+        /* an unsent text: "Draft:" in red, then the text */
+        NSString *head = NSLocalizedString(@"draft.prefix", nil);
+        CGFloat w = MAX(10, previewRight - TGL_TEXT_X), hw = MIN(w, ceil([head sizeWithFont:textFont].width + 4));
+        [(hi ? [UIColor whiteColor] : [UIColor colorWithRed:0.80 green:0.16 blue:0.13 alpha:1]) set];
+        [head drawInRect:CGRectMake(TGL_TEXT_X, 32, hw, 18) withFont:textFont lineBreakMode:NSLineBreakByClipping];
+        [TGLEmojiText drawText:TGLFlatten([[TGLMore shared] draftForPeer:d.peer].text) inRect:CGRectMake(TGL_TEXT_X + hw, 32, MAX(10, w - hw), 18)
+                          font:textFont color:grey maxLines:1];
+    } else if (last) {
         CGFloat w = previewRight - TGL_TEXT_X;
-        NSString *text = TGLFlatten(last.displayText);
+        NSString *text = TGLFlatten(last.maskedText);
         BOOL group = d.peer.type != TGLPeerTypeUser && !last.service && !d.broadcast;
         NSString *who = last.outgoing ? NSLocalizedString(@"chat.you", nil) : last.fromName;
         if (w < 10) w = 10;
@@ -190,6 +216,7 @@ static NSString *TGLFlatten(NSString *s)
 
 @interface TGLDialogCell : UITableViewCell
 - (void)setDialog:(TGLDialog *)d;
+- (void)redraw;
 @end
 
 @implementation TGLDialogCell {
@@ -214,6 +241,8 @@ static NSString *TGLFlatten(NSString *s)
     }
     return self;
 }
+
+- (void)redraw { [_content setNeedsDisplay]; }
 
 - (void)layoutSubviews
 {
@@ -241,8 +270,11 @@ static NSString *TGLFlatten(NSString *s)
     [parts addObject:d.title];
     if (d.unread > 0) [parts addObject:[TGLPlural stringForKey:@"a11y.unread.count" count:d.unread]];
     else if (d.unreadMark) [parts addObject:NSLocalizedString(@"a11y.marked_unread", nil)];
+    if (d.mentions > 0) [parts addObject:NSLocalizedString(@"a11y.mentions", nil)];
     if (d.muted) [parts addObject:NSLocalizedString(@"a11y.muted", nil)];
     if (d.pinned) [parts addObject:NSLocalizedString(@"a11y.pinned", nil)];
+    if ([[TGLMore shared] draftForPeer:d.peer].text.length)
+        [parts addObject:[NSString stringWithFormat:@"%@ %@", NSLocalizedString(@"draft.prefix", nil), [[TGLMore shared] draftForPeer:d.peer].text]];
     if (m) {
         if (m.outgoing && !m.service) {
             if (m.sendState == TGLSendStateFailed) [parts addObject:NSLocalizedString(@"a11y.failed", nil)];
@@ -250,7 +282,7 @@ static NSString *TGLFlatten(NSString *s)
             else [parts addObject:(m.read ? NSLocalizedString(@"a11y.read", nil) : NSLocalizedString(@"a11y.sent", nil))];
         }
         if (m.fromName.length && d.peer.type != TGLPeerTypeUser && !m.service) [parts addObject:m.fromName];
-        [parts addObject:m.displayText];
+        [parts addObject:m.maskedText];
         [parts addObject:[TGLFormat dialogDate:m.timestamp]];
     }
     self.accessibilityLabel = [parts componentsJoinedByString:@", "];
@@ -404,9 +436,14 @@ static void TGLDrawArchiveIcon(CGRect r)
     UIActivityIndicatorView *_firstSpinner, *_footerSpinner;
     UILabel *_emptyLabel;
     UISearchBar *_searchBar;
+    TGLDialog *_held;                              /* the chat of the long-press sheet */
+    UIActionSheet *_heldSheet;
     UISearchDisplayController *_searchController;
     TGLStatusTitleView *_titleView;
     NSArray *_dialogs, *_filtered;
+    NSArray *_hits;                                /* TGLHit: the messages section of the search table */
+    NSString *_searchedText;
+    BOOL _searchingMore;
     BOOL _loading, _loadFailed, _scrolledPastSearch, _footerShown;
     BOOL _archive;                 /* this instance lists the archive (folder 1) instead of the main list */
     BOOL _archiveShown;            /* main list: the "Archived chats" row is out of its hidden state (remembered) */
@@ -422,6 +459,8 @@ static void TGLDrawArchiveIcon(CGRect r)
         _archiveShown = [[NSUserDefaults standardUserDefaults] boolForKey:kArchiveShownKey];
         [nc addObserver:self selector:@selector(dialogsChanged) name:TGLChatsDialogsDidChangeNotification object:nil];
         [nc addObserver:self selector:@selector(connectionChanged) name:TGLClientConnectionDidChangeNotification object:nil];
+        [nc addObserver:self selector:@selector(syncSelection) name:TGLSplitSelectionDidChangeNotification object:nil];
+        [nc addObserver:self selector:@selector(extrasChanged) name:TGLMoreDidChangeNotification object:nil];
     }
     return self;
 }
@@ -470,6 +509,7 @@ static void TGLDrawArchiveIcon(CGRect r)
     _table.separatorColor = [UIColor colorWithWhite:0.82 alpha:1];
     [_table registerClass:[TGLDialogCell class] forCellReuseIdentifier:kDialogCell];
     [self.view addSubview:_table];
+    [_table addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(rowHeld:)]];
 
     _searchBar = [[UISearchBar alloc] initWithFrame:CGRectMake(0, 0, b.size.width, 44)];
     _searchBar.placeholder = NSLocalizedString(@"chats.search", nil);
@@ -525,7 +565,8 @@ static void TGLDrawArchiveIcon(CGRect r)
 {
     NSIndexPath *sel = [_table indexPathForSelectedRow];
     [super viewWillAppear:animated];
-    if (sel) [_table deselectRowAtIndexPath:sel animated:animated];
+    if (TGLIsPad()) [self syncSelection];
+    else if (sel) [_table deselectRowAtIndexPath:sel animated:animated];
     [self updateTitle];
     if (![self sourceLoaded]) { _loadFailed = NO; [self loadMore]; }
 }
@@ -559,8 +600,11 @@ static void TGLDrawArchiveIcon(CGRect r)
         TGLDialogsViewController *s = weakSelf;
         if (!s || !peer) return;
         [s dismissViewControllerAnimated:YES completion:nil];
-        [s.navigationController pushViewController:[[TGLConversationViewController alloc] initWithPeer:peer] animated:NO];
+        if (![TGLSplitViewController showPeer:peer])
+            [s.navigationController pushViewController:[[TGLConversationViewController alloc] initWithPeer:peer] animated:NO];
     }];
+    [picker setNewChatHandler:[TGLNewChatFlow handlerFrom:self picker:picker]];
+    if (TGLIsPad()) { [TGLSheetNavigationController presentScreen:picker from:self]; return; }
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
     [self presentViewController:nav animated:YES completion:nil];
 }
@@ -605,16 +649,49 @@ static void TGLDrawArchiveIcon(CGRect r)
     [self refresh];
 }
 
+/* "typing...": only the rows on screen draw again. */
+- (void)extrasChanged
+{
+    UITableView *results = _searchController.active ? _searchController.searchResultsTableView : nil;
+    if (results && _searchedText && ![[TGLMore shared] searchPeer]) {
+        NSArray *hits = [[TGLMore shared] searchHits];
+        if (hits != _hits) {
+            _hits = hits;
+            [results reloadData];
+        }
+    }
+    for (UITableViewCell *cell in [[_table visibleCells] arrayByAddingObjectsFromArray:results ? [results visibleCells] : [NSArray array]])
+        if ([cell isKindOfClass:[TGLDialogCell class]]) [(TGLDialogCell *)cell redraw];
+}
+
 /* Reloads the table, then the chrome. Never call this from a table delegate method. */
 - (void)refresh
 {
     if (![self isViewLoaded]) return;
     [_table reloadData];
+    [self syncSelection];
     [self updateChrome];
     if (!_scrolledPastSearch && [_dialogs count] > 0) {          /* the search bar starts hidden above the first row */
         _scrolledPastSearch = YES;
         _table.contentOffset = CGPointMake(0, TGL_SEARCH_HEIGHT);
     }
+}
+
+/* iPad: the row of the chat on the right stays highlighted. On iPhone there is no split and nothing happens. */
+- (void)syncSelection
+{
+    TGLPeer *open = [TGLSplitViewController current].shownPeer;
+    NSIndexPath *sel;
+    NSUInteger i;
+    if (!TGLIsPad() || ![self isViewLoaded]) return;
+    sel = [_table indexPathForSelectedRow];
+    for (i = 0; open && i < [_dialogs count]; i++) {
+        if (![[(TGLDialog *)[_dialogs objectAtIndex:i] peer] isEqual:open]) continue;
+        [_table selectRowAtIndexPath:[NSIndexPath indexPathForRow:(NSInteger)i + [self archiveRowCount] inSection:0]
+                            animated:NO scrollPosition:UITableViewScrollPositionNone];
+        return;
+    }
+    if (sel) [_table deselectRowAtIndexPath:sel animated:NO];
 }
 
 /* Spinners, footer and empty state; safe to call at any time. */
@@ -654,7 +731,77 @@ static void TGLDrawArchiveIcon(CGRect r)
 - (NSInteger)offsetForTable:(UITableView *)tv { return [self isSearchTable:tv] ? 0 : [self archiveRowCount]; }
 - (BOOL)isArchiveRow:(NSIndexPath *)ip table:(UITableView *)tv { return ![self isSearchTable:tv] && [self hasArchiveRow] && ip.row == 0; }
 
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return [[self listForTable:tv] count] + [self offsetForTable:tv]; }
+/* The search table has a second section: the messages found in all chats. */
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return [self isSearchTable:tv] && [_hits count] ? 2 : 1; }
+
+- (BOOL)isHit:(NSIndexPath *)ip table:(UITableView *)tv { return [self isSearchTable:tv] && ip.section == 1; }
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s
+{
+    if (![self isSearchTable:tv] || ![_hits count]) return nil;
+    if (s == 1) return NSLocalizedString(@"search.messages", nil);
+    return [_filtered count] ? NSLocalizedString(@"search.chats", nil) : nil;
+}
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s
+{
+    if (s == 1) return [_hits count];
+    return [[self listForTable:tv] count] + [self offsetForTable:tv];
+}
+
+- (UITableViewCell *)hitCell:(UITableView *)tv at:(NSIndexPath *)ip
+{
+    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"hit"];
+    TGLHit *h;
+    UILabel *date;
+    NSString *who;
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"hit"];
+        cell.textLabel.font = [UIFont boldSystemFontOfSize:16];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:14];
+        date = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 70, 18)];
+        date.font = [UIFont systemFontOfSize:12];
+        date.textColor = [UIColor grayColor];
+        date.textAlignment = NSTextAlignmentRight;
+        date.backgroundColor = [UIColor clearColor];
+        cell.accessoryView = date;
+    }
+    if ((NSUInteger)ip.row >= [_hits count]) return cell;
+    h = [_hits objectAtIndex:ip.row];
+    who = h.outgoing ? NSLocalizedString(@"chat.you", nil) : h.peer.type == TGLPeerTypeUser ? nil : h.senderName;
+    cell.textLabel.text = h.chatTitle;
+    cell.detailTextLabel.text = [who length] ? [NSString stringWithFormat:@"%@: %@", who, h.text] : h.text;
+    ((UILabel *)cell.accessoryView).text = [TGLFormat dialogDate:h.date];
+    return cell;
+}
+
+/* Messages are asked for a moment after the typing stops. */
+- (void)runMessageSearch
+{
+    NSString *q = [_searchBar.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    __weak TGLDialogsViewController *weakSelf = self;
+    if (!_searchController.active || [q length] < 2 || [q isEqualToString:_searchedText]) return;
+    _searchedText = [q copy];
+    [[TGLMore shared] search:q inPeer:nil completion:^(NSError *error) {
+        TGLDialogsViewController *s = weakSelf;
+        if (s && error) s->_searchedText = nil;                /* offline or asked to wait: the next change tries again */
+    }];
+}
+
+- (void)forgetMessageSearch
+{
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(runMessageSearch) object:nil];
+    if (_searchedText) [[TGLMore shared] clearSearch];
+    _searchedText = nil;
+    _hits = nil;
+}
+
+- (void)openHit:(TGLHit *)h
+{
+    if (![TGLSplitViewController showPeer:h.peer])
+        [self.navigationController pushViewController:[[TGLConversationViewController alloc] initWithPeer:h.peer] animated:YES];
+    TGLSharedShowInChat(h.peer, h.messageID);
+}
 
 /* Names of the first archived chats, as the row's second line (what the official clients show). */
 - (NSString *)archiveSubtitle
@@ -672,6 +819,7 @@ static void TGLDrawArchiveIcon(CGRect r)
     NSArray *list = [self listForTable:tv];
     NSInteger idx = ip.row - [self offsetForTable:tv];
     TGLDialogCell *cell;
+    if ([self isHit:ip table:tv]) return [self hitCell:tv at:ip];
     if ([self isArchiveRow:ip table:tv]) {
         TGLArchiveCell *ac = [tv dequeueReusableCellWithIdentifier:kArchiveCell];
         if (!ac) ac = [[TGLArchiveCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kArchiveCell];
@@ -693,6 +841,14 @@ static void TGLDrawArchiveIcon(CGRect r)
 
 - (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip
 {
+    if ([self isHit:ip table:tv] && (NSUInteger)ip.row + 1 == [_hits count] && !_searchingMore && [[TGLMore shared] searchHasMore]) {
+        __weak TGLDialogsViewController *weakSelf = self;
+        _searchingMore = YES;
+        [[TGLMore shared] searchMoreWithCompletion:^(NSError *error) {
+            TGLDialogsViewController *s = weakSelf;
+            if (s) s->_searchingMore = NO;
+        }];
+    }
     if (![self isSearchTable:tv] && !_loadFailed && ip.row - [self offsetForTable:tv] >= (NSInteger)[_dialogs count] - 10) [self loadMore];
 }
 
@@ -701,6 +857,11 @@ static void TGLDrawArchiveIcon(CGRect r)
     NSArray *list = [self listForTable:tv];
     NSInteger idx = ip.row - [self offsetForTable:tv];
     TGLDialog *d;
+    if ([self isHit:ip table:tv]) {
+        if ((NSUInteger)ip.row < [_hits count]) [self openHit:[_hits objectAtIndex:ip.row]];
+        [tv deselectRowAtIndexPath:ip animated:YES];
+        return;
+    }
     if ([self isArchiveRow:ip table:tv]) {
         if (_archiveShown) [self.navigationController pushViewController:[[TGLDialogsViewController alloc] initArchive] animated:YES];
         [tv deselectRowAtIndexPath:ip animated:YES];
@@ -708,16 +869,17 @@ static void TGLDrawArchiveIcon(CGRect r)
     }
     if (idx < 0 || (NSUInteger)idx >= [list count]) return;
     d = [list objectAtIndex:idx];
-    [self.navigationController pushViewController:[[TGLConversationViewController alloc] initWithPeer:d.peer] animated:YES];
+    if (![TGLSplitViewController showPeer:d.peer])
+        [self.navigationController pushViewController:[[TGLConversationViewController alloc] initWithPeer:d.peer] animated:YES];
 }
 
 /* ---- archive / unarchive: the iOS 6 swipe-to-delete gesture with another word on the red button ---- */
 
-- (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip { return ![self isArchiveRow:ip table:tv]; }
+- (BOOL)tableView:(UITableView *)tv canEditRowAtIndexPath:(NSIndexPath *)ip { return ![self isArchiveRow:ip table:tv] && ![self isHit:ip table:tv]; }
 
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tv editingStyleForRowAtIndexPath:(NSIndexPath *)ip
 {
-    return [self isArchiveRow:ip table:tv] ? UITableViewCellEditingStyleNone : UITableViewCellEditingStyleDelete;
+    return [self isArchiveRow:ip table:tv] || [self isHit:ip table:tv] ? UITableViewCellEditingStyleNone : UITableViewCellEditingStyleDelete;
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForDeleteConfirmationButtonForRowAtIndexPath:(NSIndexPath *)ip
@@ -729,11 +891,63 @@ static void TGLDrawArchiveIcon(CGRect r)
 {
     NSArray *list = [self listForTable:tv];
     NSInteger idx = ip.row - [self offsetForTable:tv];
+    if (style != UITableViewCellEditingStyleDelete || idx < 0 || (NSUInteger)idx >= [list count]) return;
+    [self archiveDialog:[list objectAtIndex:idx]];
+}
+
+/* ---- long press: pin, read or unread, archive ---- */
+
+- (void)rowHeld:(UILongPressGestureRecognizer *)g
+{
+    NSIndexPath *ip;
+    NSInteger idx;
+    UIActionSheet *s;
+    if (g.state != UIGestureRecognizerStateBegan || _heldSheet) return;
+    ip = [_table indexPathForRowAtPoint:[g locationInView:_table]];
+    if (!ip || [self isArchiveRow:ip table:_table]) return;
+    idx = ip.row - [self offsetForTable:_table];
+    if (idx < 0 || (NSUInteger)idx >= [_dialogs count]) return;
+    _held = [_dialogs objectAtIndex:idx];                          /* the row may move before the answer */
+    s = [[UIActionSheet alloc] initWithTitle:_held.title delegate:self cancelButtonTitle:nil destructiveButtonTitle:nil
+                           otherButtonTitles:
+         _held.pinned ? NSLocalizedString(@"chats.unpin", nil) : NSLocalizedString(@"chats.pin", nil),
+         (_held.unread > 0 || _held.unreadMark) ? NSLocalizedString(@"chats.mark_read", nil) : NSLocalizedString(@"chats.mark_unread", nil),
+         _archive ? NSLocalizedString(@"archive.unarchive", nil) : NSLocalizedString(@"archive.archive", nil), nil];
+    s.cancelButtonIndex = [s addButtonWithTitle:NSLocalizedString(@"alert.cancel", nil)];
+    _heldSheet = s;
+    if (TGLIsPad()) [s showFromRect:[_table rectForRowAtIndexPath:ip] inView:_table animated:YES];
+    else [s showInView:self.tabBarController ? self.tabBarController.view : self.view];
+}
+
+- (void)actionSheet:(UIActionSheet *)sheet clickedButtonAtIndex:(NSInteger)index
+{
+    TGLDialog *d = _held;
+    __weak TGLDialogsViewController *weakSelf = self;
+    void (^report)(NSError *) = ^(NSError *error) {
+        TGLDialogsViewController *s = weakSelf;
+        if (s && error && ![TGLErrorText isHandledGlobally:error] && [error code] != TGLClientErrorInterrupted)
+            [s showActionError:[TGLMore pinErrorText:error]];
+    };
+    _held = nil;
+    _heldSheet = nil;
+    if (!d || index < 0 || index == sheet.cancelButtonIndex) return;
+    index -= sheet.firstOtherButtonIndex;
+    if (index == 0) [[TGLMore shared] setChatPinned:!d.pinned peer:d.peer completion:report];
+    else if (index == 1) [[TGLMore shared] setChatUnread:!(d.unread > 0 || d.unreadMark) peer:d.peer completion:report];
+    else if (index == 2) [self archiveDialog:d];
+}
+
+- (void)showActionError:(NSString *)text
+{
+    UIAlertView *a = [[UIAlertView alloc] initWithTitle:nil message:text delegate:nil
+                                      cancelButtonTitle:NSLocalizedString(@"alert.ok", nil) otherButtonTitles:nil];
+    [a show];
+}
+
+- (void)archiveDialog:(TGLDialog *)d
+{
     __weak TGLDialogsViewController *weakSelf = self;
     BOOL archive = !_archive;
-    TGLDialog *d;
-    if (style != UITableViewCellEditingStyleDelete || idx < 0 || (NSUInteger)idx >= [list count]) return;
-    d = [list objectAtIndex:idx];
     /* Nothing leaves the screen before the server confirmed: the lists change when the snapshot arrives. */
     [[TGLChats sharedChats] setArchived:archive forPeer:d.peer completion:^(NSError *error) {
         TGLDialogsViewController *s = weakSelf;
@@ -813,6 +1027,9 @@ static void TGLDrawArchiveIcon(CGRect r)
 - (BOOL)searchDisplayController:(UISearchDisplayController *)c shouldReloadTableForSearchString:(NSString *)s
 {
     [self filterForString:s];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(runMessageSearch) object:nil];
+    if ([s length] < 2) [self forgetMessageSearch];
+    else [self performSelector:@selector(runMessageSearch) withObject:nil afterDelay:0.7];
     return YES;
 }
 
@@ -823,7 +1040,11 @@ static void TGLDrawArchiveIcon(CGRect r)
     [tv registerClass:[TGLDialogCell class] forCellReuseIdentifier:kDialogCell];
 }
 
-- (void)searchDisplayControllerDidEndSearch:(UISearchDisplayController *)c { _filtered = nil; }
+- (void)searchDisplayControllerDidEndSearch:(UISearchDisplayController *)c
+{
+    _filtered = nil;
+    [self forgetMessageSearch];
+}
 
 - (void)didReceiveMemoryWarning { [super didReceiveMemoryWarning]; }
 

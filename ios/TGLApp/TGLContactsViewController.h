@@ -14,4 +14,6 @@
 /* Picker presented modally: Saved Messages on top, Cancel button; the handler runs on the main thread with the chosen peer
  * and the presenter dismisses the picker. */
 - (id)initPickerWithHandler:(void (^)(TGLPeer *peer))handler;
+/* Picker only (compose): adds "New group" and "New channel" rows on top. */
+- (void)setNewChatHandler:(void (^)(BOOL channel))handler;
 @end

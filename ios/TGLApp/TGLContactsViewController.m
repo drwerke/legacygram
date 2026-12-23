@@ -7,6 +7,7 @@
 #import "TGLChatsExtras.h"
 #import "TGLClient.h"
 #import "TGLConversationViewController.h"
+#import "TGLSplitViewController.h"
 #import "TGLErrorText.h"
 #import "TGLNewContactViewController.h"
 #import "TGLProfileViewController.h"
@@ -188,6 +189,7 @@ static NSString *TGLInitialsOf(NSString *title)
 @implementation TGLContactsViewController {
     void (^_pickHandler)(TGLPeer *);
     BOOL _picker;
+    void (^_newChat)(BOOL);                              /* compose: "New group" / "New channel" rows on top */
     UITableView *_table;
     UISearchBar *_searchBar;
     UISearchDisplayController *_searchController;
@@ -473,6 +475,8 @@ static NSString *TGLLetterFor(NSString *name)
 
 - (NSInteger)topRows { return _picker ? 1 : 0; }
 
+- (void)setNewChatHandler:(void (^)(BOOL channel))handler { _newChat = [handler copy]; }
+
 /* A TGLContact, or the NSString @"" for the Saved Messages row. */
 - (id)itemAtIndexPath:(NSIndexPath *)ip inTable:(UITableView *)tv
 {
@@ -493,7 +497,7 @@ static NSString *TGLLetterFor(NSString *name)
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s
 {
     if (tv != _table) return [_filtered count];
-    if ([self topRows] && s == 0) return 1;
+    if ([self topRows] && s == 0) return _newChat ? 3 : 1;
     return [[_sections objectAtIndex:s - [self topRows]] count];
 }
 
@@ -514,7 +518,15 @@ static NSString *TGLLetterFor(NSString *name)
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip
 {
-    id item = [self itemAtIndexPath:ip inTable:tv];
+    id item;
+    if (_newChat && tv == _table && ip.section == 0 && ip.row > 0) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        cell.textLabel.text = (ip.row == 1 ? NSLocalizedString(@"groups.new.group", nil) : NSLocalizedString(@"groups.new.channel", nil));
+        cell.textLabel.textColor = [TGLTheme accentColor];
+        cell.textLabel.font = [UIFont boldSystemFontOfSize:17];
+        return cell;
+    }
+    item = [self itemAtIndexPath:ip inTable:tv];
     if ([item isKindOfClass:[NSString class]] && [(NSString *)item length]) {          /* "Search on Telegram" */
         UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:kPlainCell];
         if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kPlainCell];
@@ -563,6 +575,7 @@ static NSString *TGLLetterFor(NSString *name)
         _pickHandler(peer);
         return;
     }
+    if ([TGLSplitViewController showPeer:peer]) return;
     if (self.navigationController.topViewController != self) return;
     [self.navigationController pushViewController:[[TGLConversationViewController alloc] initWithPeer:peer] animated:YES];
 }
@@ -577,7 +590,13 @@ static NSString *TGLLetterFor(NSString *name)
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip
 {
-    id item = [self itemAtIndexPath:ip inTable:tv];
+    id item;
+    if (_newChat && tv == _table && ip.section == 0 && ip.row > 0) {
+        [tv deselectRowAtIndexPath:ip animated:YES];
+        _newChat(ip.row == 2);
+        return;
+    }
+    item = [self itemAtIndexPath:ip inTable:tv];
     [tv deselectRowAtIndexPath:ip animated:YES];
     if ([item isKindOfClass:[TGLContact class]]) {
         [self openPeer:[(TGLContact *)item peer]];
@@ -629,7 +648,8 @@ static NSString *TGLLetterFor(NSString *name)
                                         delegate:self cancelButtonTitle:NSLocalizedString(@"alert.cancel", nil)
                           destructiveButtonTitle:NSLocalizedString(@"contacts.delete", nil) otherButtonTitles:nil];
     sheet.tag = kSheetDelete;
-    [sheet showFromTabBar:self.tabBarController.tabBar];
+    if (TGLIsPad()) [sheet showFromRect:[tv rectForRowAtIndexPath:ip] inView:tv animated:YES];
+    else [sheet showFromTabBar:self.tabBarController.tabBar];
 }
 
 - (void)actionSheet:(UIActionSheet *)sheet clickedButtonAtIndex:(NSInteger)index

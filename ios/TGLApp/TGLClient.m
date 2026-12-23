@@ -29,7 +29,14 @@
  * Generations keep the two worlds apart: the main thread bumps `_envGen` at the call and drops every state publication of the
  * thread that still carries the old `_threadEnv` (completions are never dropped: each command completes exactly once). */
 #import "TGLClient.h"
+#import "TGLSendFiles.h"
+#import "TGLFileSend.h"
+#import "TGLAlbumViewControllers.h"
+#import "TGLVideoPrep.h"
+#import "TGLShared.h"
+#import "TGLVideoHW.h"
 #import "TGLCallsInternal.h"
+#import "TGLAudio.h"
 #import "TGLCallAudio.h"
 #include "tgl_callmgr.h"
 #include "tgl_callaudio.h"
@@ -40,8 +47,16 @@
 #import "TGLCache.h"
 #import "TGLBook.h"
 #import "TGLChatsInternal.h"
+#import "TGLSeen.h"
+#import "TGLGroups.h"
+#import "TGLRich.h"
+#include "tgl_chats_react.h"
 #import "TGLImagesInternal.h"
+#import "TGLVideoPlayer.h"
 #import "TGLImages.h"
+#import "TGLWallpaper.h"
+#include "tgl_model.h"
+#include <sys/sysctl.h>
 #import "TGLDiagnostics.h"
 #import "TGLKeepAlive.h"
 #import "TGLNotifier.h"
@@ -50,13 +65,21 @@
 #include "tgl_client.h"
 #include "tgl_common.h"
 #include "tgl_chats.h"
+#import "TGLMore.h"
+#import "TGLStickers.h"
 #include "tgl_media.h"
+#import "TGLFileOpener.h"
 #include "tgl_voice.h"
 #include "tgl_book.h"
 #include "tgl_wakebudget.h"
+#include <mach/mach.h>
+#include <pthread.h>
+#include <sys/resource.h>
 #include "tgl_cache.h"
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 /* The api_id / api_hash pair is resolved by TGLApiKeys (Keychain, then the optional TGLSecrets.h of a personal build). This file
  * never keeps a copy of the hash: every use reads it into a local buffer that is wiped right after tgl_client_new. */
@@ -109,7 +132,8 @@ static BOOL TGLResolveLaunchTest(void)
     return NO;
 }
 
-#define TGL_POLL_SLICE_MS 200      /* a queued command waits at most this long */
+#define TGL_POLL_SLICE_MS 1000     /* idle wake-ups only: commands and messages end the poll at once (see signalThread) */
+#define TGL_CACHE_QUIET_S 60       /* a busy account is saved this often; going to background always saves */
 #define TGL_BACKOFF_MAX_S 30
 
 static void TGLOnUpdate(void *ctx, const tgl_value *update);
@@ -177,10 +201,14 @@ typedef NS_ENUM(NSInteger, TGLCommandKind) {
     TGLCmdConnect, TGLCmdSendCode, TGLCmdResend, TGLCmdSignIn, TGLCmdPassword, TGLCmdSignUp,
     TGLCmdCancel, TGLCmdLogOut, TGLCmdReset, TGLCmdSetKeys,
     TGLCmdChatLoadDialogs, TGLCmdChatOpen, TGLCmdChatClose, TGLCmdChatLoadOlder, TGLCmdChatMarkRead,
-    TGLCmdChatSend, TGLCmdChatRetry, TGLCmdChatDiscard, TGLCmdChatSendVoice, TGLCmdChatSendPhoto, TGLCmdChatVoiceListened,
+    TGLCmdChatSend, TGLCmdChatRetry, TGLCmdChatDiscard, TGLCmdChatSendVoice, TGLCmdChatSendPhoto, TGLCmdChatSendVideo, TGLCmdChatSendFile, TGLCmdChatSendAlbum, TGLCmdChatVoiceListened,
     TGLCmdContactsLoad, TGLCmdContactAdd, TGLCmdContactDelete, TGLCmdContactResolve,
     TGLCmdActEdit, TGLCmdActDelete, TGLCmdActForward, TGLCmdProfileLocal, TGLCmdProfileLoad, TGLCmdProfilePhotos, TGLCmdActMute,
     TGLCmdChatLoadArchive, TGLCmdActArchive,
+    TGLCmdSharedLocal, TGLCmdShared, TGLCmdActSeen, TGLCmdActGroups, TGLCmdGroupsLocal, TGLCmdReactLocal, TGLCmdReact,
+    TGLCmdStkLocal, TGLCmdStkNet, TGLCmdStkSend,
+    TGLCmdSecretShown,
+    TGLCmdStore, TGLCmdStoreLocal,                       /* a block of TGLMore on the chat store */
     TGLCmdBookPrepare, TGLCmdBookCancel, TGLCmdBookDelete
 };
 
@@ -194,6 +222,8 @@ typedef NS_ENUM(NSInteger, TGLCommandKind) {
 @property (nonatomic, copy) TGLActionCompletion actionCompletion;
 @property (nonatomic, strong) id actionResult;
 @property (nonatomic, strong) NSMutableData *blob;              /* voice message: the OGG file; photo: the JPEG; wiped after use */
+@property (nonatomic, strong) TGLOutFile *file;                  /* the same for a file sent as it is */
+@property (nonatomic, strong) TGLOutVideo *video;                /* a video to send: its file is ours until the core takes it */
 @property (nonatomic, copy) NSData *blob2;                       /* voice message: the packed waveform */
 @property (nonatomic) NSInteger targetType, seconds;
 @property (nonatomic) int64_t targetID;
@@ -206,6 +236,7 @@ typedef NS_ENUM(NSInteger, TGLCommandKind) {
 /* address book commands */
 @property (nonatomic, copy) NSArray *entries;                    /* names and numbers: cleared after use */
 @property (nonatomic) BOOL flag;
+@property (nonatomic, copy) int (^work)(struct tgl_chats *chats);
 @property (nonatomic, copy) TGLBookPrepareCompletion bookCompletion;
 - (BOOL)isBook;
 - (BOOL)isChat;
@@ -214,11 +245,11 @@ typedef NS_ENUM(NSInteger, TGLCommandKind) {
 @implementation TGLClientCommand
 @synthesize blob, blob2, actionCompletion, actionResult, targetType, seconds, targetID;
 @synthesize kind, arg1, arg2, arg3, completion, chatCompletion, peerCompletion, resultType, resultID, peerType, peerID, localID, generation, env;
-@synthesize entries, flag, bookCompletion;
+@synthesize entries, flag, bookCompletion, work;
 - (BOOL)isBook { return kind >= TGLCmdBookPrepare; }
 - (BOOL)isChat { return kind >= TGLCmdChatLoadDialogs && kind < TGLCmdBookPrepare; }
 /* Book commands only touch the in-memory book (no network), so they also run in background, in order. */
-- (BOOL)isLocal { return kind == TGLCmdSetKeys || kind == TGLCmdProfileLocal || kind == TGLCmdChatOpen || kind == TGLCmdChatClose || kind == TGLCmdChatSend || kind == TGLCmdChatSendVoice || kind == TGLCmdChatSendPhoto || kind == TGLCmdChatDiscard || [self isBook]; }
+- (BOOL)isLocal { return kind == TGLCmdReactLocal || kind == TGLCmdGroupsLocal || kind == TGLCmdStoreLocal || kind == TGLCmdSetKeys || kind == TGLCmdProfileLocal || kind == TGLCmdSharedLocal || kind == TGLCmdChatOpen || kind == TGLCmdChatClose || kind == TGLCmdChatSend || kind == TGLCmdChatSendVoice || kind == TGLCmdChatSendPhoto || kind == TGLCmdChatSendVideo || kind == TGLCmdChatSendFile || kind == TGLCmdChatSendAlbum || kind == TGLCmdChatDiscard || kind == TGLCmdStkLocal || kind == TGLCmdStkSend || kind == TGLCmdSecretShown || [self isBook]; }
 @end
 
 /* The recorded speech (or the picture) of a media command: zeroed as soon as nobody needs it any more (the core keeps its own copy once begun). */
@@ -239,6 +270,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
 @implementation TGLClient {
     /* shared, guarded by _cond */
     NSCondition *_cond;
+    int _wakeRead, _wakeWrite;               /* pipe that ends the socket poll of the client thread; -1 when not available */
     NSMutableArray *_queue;
     NSMutableArray *_suspendWaiters;
     BOOL _foreground;
@@ -274,10 +306,16 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     BOOL _forceSelf;
     NSError *_initError;
     tgl_chats *_chats;
+    tgl_stickers *_stickers;                 /* sticker library over _chats; same lifetime */
+    BOOL _stickersLoaded;                    /* the sealed file was read (or there is none): only then may it be rewritten */
+    unsigned _stickersSavedRev;
     int64_t _callDiagAt;
+    BOOL _callOwnThread;                   /* the voice does not need this thread every 10 ms */
+    BOOL _callDiagLive;                    /* the voice engine was running at the last look: its final numbers are still to be saved */
     size_t _callLogSent;                     /* how many rows of the store's call log the UI already has */                     /* last time the call counters went to TGLDiagnostics */
     tgl_callaudio *_callaudio;               /* the voice of a call: network layer (ICE, DTLS, SRTP), Opus, jitter buffer; plugged into _callmgr, freed AFTER it */
     BOOL _callAudioOn;                       /* the audio unit was started for the current call */
+    NSObject *_videoLock;                    /* guards _callaudio against the camera and render threads (withCallVideo:) */
     tgl_callmgr *_callmgr;                   /* one call at a time; borrows c through the rpc adapter, so it is freed before the client */
     NSMutableArray *_callInbox;              /* guarded by _cond: NSDictionary {k: TGLCallCommand, u: user id, f: flag} from the main thread */
     unsigned _callPubRev;
@@ -301,6 +339,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     BOOL _unsentTurn;                        /* the previous loop turn did a send step: the pictures get this one */
     BOOL _forceDialogs, _forceMessages;
     unsigned _pubDialogsRev, _pubMessagesRev, _pubContactsRev;
+    unsigned _pubSharedRev;
     int _pubDialogsFlags, _pubMessagesFlags, _pubContactsFlags;
     BOOL _forceContacts, _forceInfo, _contactsStale;
     NSTimeInterval _contactsRetryAt;
@@ -312,7 +351,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     BOOL _restored, _cacheDone, _bootPending;
     int _bootTries;
     NSTimeInterval _bootRetryAt;
-    BOOL _cacheDirty;
+    BOOL _cacheDirty, _cacheUrgent;          /* urgent: an unsent message is involved, save soon */
     unsigned _cacheSeenRev;
     NSTimeInterval _cacheLastChange, _cacheDirtySince, _cacheLastSave;
     NSUInteger _threadGen;                   /* generation of the open chat, set by the open/close commands */
@@ -350,6 +389,18 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     self = [super init];
     if (self) {
         _cond = [[NSCondition alloc] init];
+        _videoLock = [[NSObject alloc] init];
+        int fds[2];
+        _wakeRead = _wakeWrite = -1;
+        if (pipe(fds) == 0) {
+            if (fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0 && fcntl(fds[1], F_SETFL, O_NONBLOCK) == 0) {
+                _wakeRead = fds[0];
+                _wakeWrite = fds[1];
+            } else {
+                close(fds[0]);
+                close(fds[1]);
+            }
+        }
         _queue = [NSMutableArray array];
         _suspendWaiters = [NSMutableArray array];
         _wakeWaiters = [NSMutableArray array];
@@ -397,6 +448,15 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
 
 /* ---- public API (main thread) --------------------------------------------------------------------------- */
 
+/* Called with _cond held. The thread sleeps either on the condition or in the socket poll: reach it in both places. A full
+ * pipe already means "wake up". */
+- (void)signalThread
+{
+    uint8_t b = 0;
+    [_cond broadcast];
+    if (_wakeWrite >= 0) (void)write(_wakeWrite, &b, 1);
+}
+
 /* Main thread. The command belongs to the server in use now: a later switch fails it, a switch that was asked for earlier
  * leaves it alone. */
 - (void)push:(TGLClientCommand *)cmd
@@ -404,7 +464,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     cmd.env = _envGen;
     [_cond lock];
     [_queue addObject:cmd];
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
 }
 
@@ -477,13 +537,107 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     [self push:cmd];
 }
 
+- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+          peerID:(int64_t)peerID generation:(NSUInteger)generation
+{
+    TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
+    cmd.kind = TGLCmdChatSendVideo;
+    cmd.targetID = replyTo;
+    cmd.video = video;
+    cmd.arg1 = caption;
+    cmd.peerType = peerType;
+    cmd.peerID = peerID;
+    cmd.generation = generation;
+    [self push:cmd];
+}
+
+- (void)sendAlbum:(NSArray *)items caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+           peerID:(int64_t)peerID generation:(NSUInteger)generation completion:(TGLChatOpCompletion)completion
+{
+    TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
+    cmd.kind = TGLCmdChatSendAlbum;
+    cmd.targetID = replyTo;
+    cmd.entries = items;
+    cmd.arg1 = caption;
+    cmd.peerType = peerType;
+    cmd.peerID = peerID;
+    cmd.generation = generation;
+    cmd.chatCompletion = completion;
+    [self push:cmd];
+}
+
+/* Every item becomes a pending message, or none: a refused one (rights, size) takes the others with it, so that nothing goes out
+ * that is less than what the user confirmed. Returns 0 or the error. */
+- (NSInteger)beginAlbum:(NSArray *)items caption:(NSString *)caption replyTo:(int)replyTo
+{
+    NSMutableArray *made = [NSMutableArray array];
+    const char *u = [(caption ? caption : @"") UTF8String];
+    int64_t album = (int64_t)(((uint64_t)arc4random() << 30) ^ arc4random()) + 1;
+    int64_t lid = 0;
+    NSUInteger i;
+    for (i = 0; i < [items count]; i++) {
+        TGLAlbumItem *item = [items objectAtIndex:i];
+        TGLOutVideo *ov = item.video;
+        const char *words = i == 0 && u ? u : "";
+        if (lid < 0) { [item discard]; continue; }
+        if (ov) {
+            tgl_video_out o;
+            memset(&o, 0, sizeof o);
+            o.path = [ov.path fileSystemRepresentation];
+            o.thumb = (const uint8_t *)[ov.thumb bytes]; o.thumb_len = [ov.thumb length];
+            o.caption = words;
+            o.w = (int)ov.width; o.h = (int)ov.height; o.duration_ms = (int)ov.durationMs;
+            o.has_audio = ov.hasAudio;
+            lid = tgl_chats_send_video_begin(_chats, &o);
+            item.video = nil;                                    /* the file is the core's now, whatever happens */
+        } else {
+            lid = tgl_chats_send_photo_begin(_chats, (const uint8_t *)[item.jpeg bytes], [item.jpeg length], words);
+        }
+        [item discard];
+        if (lid < 0) continue;
+        [made addObject:[NSNumber numberWithLongLong:lid]];
+        if ([items count] > 1) (void)tgl_chats_send_set_album(_chats, lid, album);
+        if (i == 0 && replyTo > 0) (void)tgl_chats_send_set_reply(_chats, lid, replyTo);
+    }
+    for (NSNumber *n in made) {
+        if (lid < 0) (void)tgl_chats_send_discard(_chats, [n longLongValue]);
+        else [self queueUnsent:[n longLongValue]];
+    }
+    return lid < 0 ? (NSInteger)lid : 0;
+}
+
+- (void)sendFile:(TGLOutFile *)file caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+          peerID:(int64_t)peerID completion:(TGLChatOpCompletion)completion
+{
+    TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
+    cmd.kind = TGLCmdChatSendFile;
+    cmd.targetID = replyTo;
+    cmd.file = file;
+    cmd.arg1 = caption;
+    cmd.peerType = peerType;
+    cmd.peerID = peerID;
+    cmd.chatCompletion = completion;
+    [self push:cmd];
+}
+
+/* Videos are uploaded for minutes: everything else goes in front of them. */
+- (void)queueUnsent:(int64_t)lid
+{
+    NSUInteger at = 0;
+    if (!tgl_chats_send_is_file(_chats, lid))
+        while (at < [_unsent count] && !tgl_chats_send_is_file(_chats, [[_unsent objectAtIndex:at] longLongValue])) at++;
+    else
+        at = [_unsent count];
+    [_unsent insertObject:[NSNumber numberWithLongLong:lid] atIndex:at];
+}
+
 - (void)actionOp:(TGLActionOp)op peerType:(NSInteger)peerType peerID:(int64_t)peerID messageIDs:(NSArray *)ids text:(NSString *)text
       targetType:(NSInteger)targetType targetID:(int64_t)targetID flag:(BOOL)flag seconds:(NSInteger)seconds
       completion:(TGLActionCompletion)completion
 {
     static const TGLCommandKind kinds[] = {
         TGLCmdActEdit, TGLCmdActDelete, TGLCmdActForward, TGLCmdProfileLocal, TGLCmdProfileLoad, TGLCmdProfilePhotos, TGLCmdActMute,
-        TGLCmdActArchive
+        TGLCmdActArchive, TGLCmdSharedLocal, TGLCmdShared, TGLCmdActSeen, TGLCmdActGroups, TGLCmdGroupsLocal, TGLCmdReactLocal, TGLCmdReact
     };
     TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
     cmd.kind = kinds[op];
@@ -495,6 +649,34 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     cmd.targetID = targetID;
     cmd.flag = flag;
     cmd.seconds = seconds;
+    cmd.actionCompletion = completion;
+    [self push:cmd];
+}
+
+- (void)stickerOp:(TGLStickerOp)op setID:(int64_t)setID accessHash:(int64_t)accessHash messageID:(int32_t)messageID
+         peerType:(NSInteger)peerType peerID:(int64_t)peerID completion:(TGLActionCompletion)completion
+{
+    TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
+    cmd.kind = op == TGLStickerOpCached ? TGLCmdStkLocal : TGLCmdStkNet;
+    cmd.seconds = op;
+    cmd.localID = setID;
+    cmd.targetID = op == TGLStickerOpResolve ? messageID : accessHash;
+    cmd.peerType = peerType;
+    cmd.peerID = peerID;
+    cmd.actionCompletion = completion;
+    [self push:cmd];
+}
+
+- (void)sendSticker:(int64_t)docID replyTo:(int32_t)replyTo peerType:(NSInteger)peerType peerID:(int64_t)peerID
+         generation:(NSUInteger)generation completion:(TGLActionCompletion)completion
+{
+    TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
+    cmd.kind = TGLCmdStkSend;
+    cmd.localID = docID;
+    cmd.targetID = replyTo;
+    cmd.peerType = peerType;
+    cmd.peerID = peerID;
+    cmd.generation = generation;
     cmd.actionCompletion = completion;
     [self push:cmd];
 }
@@ -617,7 +799,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
      * With keep NEVER interrupt: that would shut the very socket we want to keep. */
     if (_c && !keep) tgl_client_interrupt(_c);
     if (completion) [_suspendWaiters addObject:[completion copy]];
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
 }
 
@@ -629,7 +811,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     _bgEnterRequested = NO;
     _serveUntil = 0;
     _serveStop = YES;
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
     _keepsBackground = NO;
 }
@@ -639,7 +821,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     [_cond lock];
     _serveStop = YES;
     _serveExpired = YES;
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
 }
 
@@ -663,7 +845,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         _wakeRequested = YES;
         _wakeReasons |= reason;
         if (completion) [_wakeWaiters addObject:[completion copy]];
-        [_cond broadcast];
+        [self signalThread];
     }
     [_cond unlock];
     if (!run && completion) completion();                    /* nothing to do: the caller ends its background task */
@@ -697,7 +879,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     [_cond lock];
     bg = _keepBackground && !_foreground;
     if (reason == TGLWakeNetwork && !bg) _networkHint = YES;
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
     if (!bg) return;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -710,7 +892,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
 {
     [_cond lock];
     _hookRefresh = YES;
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
 }
 
@@ -733,7 +915,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     _pendingSwitch = test ? 2 : 1;
     _pendingGen = _envGen;
     if (_c) tgl_client_interrupt(_c);               /* a blocking call of the old server ends within a second */
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
     [[NSNotificationCenter defaultCenter] postNotificationName:TGLClientEnvironmentDidChangeNotification object:self];
 }
@@ -822,7 +1004,13 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     langs = [NSLocale preferredLanguages];
     lang = [langs count] ? [langs objectAtIndex:0] : @"en";
     if ([lang length] > 2 && [lang characterAtIndex:2] == '-') lang = [lang substringToIndex:2];
-    model = [[[UIDevice currentDevice] model] UTF8String];
+    {
+        char machine[64];
+        size_t n = sizeof machine - 1;
+        memset(machine, 0, sizeof machine);
+        model = sysctlbyname("hw.machine", machine, &n, NULL, 0) == 0 ? tgl_model_name(machine) : NULL;     /* "iPhone 3GS" */
+        if (!model) model = [[[UIDevice currentDevice] model] UTF8String];                                   /* "iPhone" */
+    }
     sys = [[[UIDevice currentDevice] systemVersion] UTF8String];
     ver = [[[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleShortVersionString"] UTF8String];     /* "0.1.0" */
     lc = [lang UTF8String];
@@ -838,6 +1026,8 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     cfg.storage = [TGLKeychain storage];
     cfg.on_update = TGLOnUpdate;
     cfg.on_socket = TGLOnSocket;               /* only the main connection: see -socketEvent:up: */
+    cfg.reject_strikes = TGL_REJECT_STRIKES;    /* a passing -404 is retried silently with the usual backoff */
+    cfg.reject_window_ms = TGL_REJECT_WINDOW_MS;
     cfg.cb_ctx = (__bridge void *)self;        /* the client is a singleton that is never released */
     c = tgl_client_new(&cfg, (const char *)[schema bytes], [schema length], err, sizeof err);
     tgl_wipe(hash, sizeof hash);
@@ -849,7 +1039,10 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     [_cond lock];
     _c = c;
     [_cond unlock];
+    tgl_client_set_wake_fd(c, _wakeRead);
     _chats = tgl_chats_new(c);                 /* NULL: chat commands fail with an internal error */
+    tgl_chats_set_video_device(_chats, TGLVideoDevice());   /* which version of a video is downloaded */
+    _stickers = tgl_stickers_new(_chats);      /* NULL: sticker commands fail */
     _media = tgl_media_new(c, _chats);         /* NULL: pictures fail, nothing else is affected */
     _callmgr = tgl_callmgr_new(tgl_client_schema(c), TGLCallRpc, (__bridge void *)self);   /* NULL: calls are refused, nothing else is affected */
     if (_callmgr) {
@@ -857,8 +1050,14 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         tgl_callmedia media;
         memset(&aopt, 0, sizeof aopt);
         aopt.net.enable_ipv6 = 1;
-        aopt.media_thread = 0;                       /* 0.2.0 ran the voice on its own thread and no call ever left "connecting" on the 3GS; back to the client thread, which ticks it every 10 ms (see docs/CALLS.md) */
-        _callaudio = tgl_callaudio_new(&aopt);       /* NULL: the call is ended with "no voice" as before */
+        aopt.media_thread = 1;                       /* the voice must not wait for a request, the cache or the screen; the engine goes back to this thread by itself if its own brings nothing in (docs/CALLS.md) */
+        aopt.video = 1;
+        aopt.video_opts.device_class = TGLVideoDevice() == TGL_VDEV_3GS ? 0 : TGLVideoDevice() == TGL_VDEV_A4 ? 1 : 2;      /* 3GS, A4, A5 and later */
+        aopt.video_opts.cores = (int)[[NSProcessInfo processInfo] processorCount];
+        aopt.video_opts.threads = 1;                 /* the codec never runs on this thread */
+        aopt.video_opts.hw = TGLVideoHWOps();        /* H.264 where the device can, decided when a call starts */
+        aopt.video_opts.soft_h264 = 1;               /* decoding it by CPU costs a twentieth of VP8 */
+        @synchronized (_videoLock) { _callaudio = tgl_callaudio_new(&aopt); }       /* NULL: the call is ended with "no voice" as before */
         if (_callaudio) { tgl_callaudio_media(_callaudio, &media); tgl_callmgr_set_media(_callmgr, &media); }
     }
     _book = _chats ? tgl_book_new(_chats) : NULL;   /* NULL: address book sync reports "not ready", nothing else is affected */
@@ -953,6 +1152,8 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         [_cache deleteAll];
         [self clearBook];
         [TGLImages wipeAllForTest:_testEnv];
+        [TGLFileOpener removeAllFiles];
+        if (!_testEnv) [TGLWallpaper removePersonal];      /* the test server has its own login: it does not own the picture */
     }
 }
 
@@ -976,6 +1177,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     NSTimeInterval now;
     if (!_chats || !_cache || !_cacheDone || ![self isReady]) return;
     rev = tgl_chats_cache_rev(_chats);
+    if ([_unsent count]) _cacheUrgent = YES;
     if (rev == _cacheSeenRev) return;
     _cacheSeenRev = rev;
     now = [NSDate timeIntervalSinceReferenceDate];
@@ -989,22 +1191,35 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
 /* When the next save is due, 0 if none. */
 - (NSTimeInterval)cacheDue
 {
-    NSTimeInterval due;
+    NSTimeInterval due, most;
     if (!_cacheDirty) return 0;
+    /* Every save rewrites the whole snapshot. In an account with busy groups it is never quiet, so the upper bound is what
+     * sets the rate; only the user's own unsent messages need it short. */
+    most = _cacheUrgent ? 15 : TGL_CACHE_QUIET_S;
     due = _cacheLastChange + 5;
-    if (_cacheDirtySince + 15 < due) due = _cacheDirtySince + 15;
-    if (_cacheLastSave + 15 > due) due = _cacheLastSave + 15;
+    if (_cacheDirtySince + most < due) due = _cacheDirtySince + most;
+    if (_cacheLastSave + most > due) due = _cacheLastSave + most;
     return due;
+}
+
+/* Small (ids and titles): written whenever it changed, which is rarely. */
+- (void)saveStickersIfDirty
+{
+    const tgl_login_info *li;
+    if (!_stickers || !_cache || !_stickersLoaded || ![self isReady] || tgl_stickers_rev(_stickers) == _stickersSavedRev) return;
+    li = tgl_login_get(_c);
+    if (li && [_cache saveStickers:_stickers userID:li->user_id]) _stickersSavedRev = tgl_stickers_rev(_stickers);
 }
 
 - (void)saveCacheIfDirty
 {
     const tgl_login_info *li;
+    [self saveStickersIfDirty];
     [self noteCache];
     if (!_cacheDirty || !_chats || !_cache || ![self isReady]) return;
     li = tgl_login_get(_c);
     _cacheLastSave = [NSDate timeIntervalSinceReferenceDate];
-    if (li && [_cache saveFrom:_chats userID:li->user_id]) _cacheDirty = NO;
+    if (li && [_cache saveFrom:_chats userID:li->user_id]) _cacheDirty = _cacheUrgent = NO;
     /* else: stays dirty and is tried again after the minimum interval */
 }
 
@@ -1039,6 +1254,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     _pubState = TGLConnectionStateIdle;
     _pubDC = 0;
     _initError = nil;
+    _stickers = NULL; _stickersLoaded = NO;
     _chats = NULL; _book = NULL; _media = NULL; _cache = nil; _callmgr = NULL; _callaudio = NULL; _callAudioOn = NO;
     _bookRestored = _bookActive = _bookRunIsDelete = NO;
     _bookSavedRev = 0;
@@ -1103,6 +1319,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     [self callReset];
     if (_media) tgl_media_free(_media);
     if (_book) tgl_book_free(_book);
+    if (_stickers) tgl_stickers_free(_stickers);
     if (_chats) tgl_chats_free(_chats);
     [_cond lock];
     dead = _c;
@@ -1495,7 +1712,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     dr = tgl_chats_dialogs_rev(_chats);
     pend = tgl_chats_notify_pending(_chats);
     voiceDue = [self voiceBackgroundDue:now];
-    rc = tgl_client_poll(_c, voiceDue ? 0 : (_callmgr && _callPubAny ? 10 : 1000));
+    rc = tgl_client_poll(_c, voiceDue ? 0 : (_callmgr && _callPubAny ? (_callOwnThread ? 40 : 10) : 1000));
     if (rc != TGL_OK) {
         [self noteFailure:rc];
         _backoff = 0; _nextAttempt = 0;                       /* an established link died: reconnect at once, then the backoff applies */
@@ -1717,6 +1934,15 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     const tgl_login_info *li;
     size_t i, n;
     int64_t uid;
+    if (_c) {
+        unsigned rj[TGL_REJECT_COUNT];
+        TGLDiagnostics *dg = [TGLDiagnostics shared];
+        tgl_client_reject_stats_take(_c, rj);
+        [dg count:@"key404.connect" by:(NSInteger)rj[TGL_REJECT_CONNECT]];
+        [dg count:@"key404.session" by:(NSInteger)rj[TGL_REJECT_SESSION]];
+        [dg count:@"key404.media" by:(NSInteger)rj[TGL_REJECT_MEDIA]];
+        [dg count:@"key404.shown" by:(NSInteger)rj[TGL_REJECT_SHOWN]];
+    }
     if (!_chats) return;
     {
         /* what the core's rules decided since the last call: counters for the diagnostics, nothing else leaves */
@@ -1749,6 +1975,8 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         e.messageID = ev[i].msg_id;
         e.count = ev[i].count;
         e.kind = (NSInteger)ev[i].kind;
+        e.secret = ev[i].ttl || ev[i].expired;
+        e.expired = ev[i].expired != 0;
         e.summary = ev[i].summary != 0;
         e.silent = ev[i].silent != 0;
         e.group = ev[i].is_group != 0;
@@ -1879,7 +2107,7 @@ static void TGLOnSocket(void *ctx, int fd, int up)
         if (rc != TGL_OK) [self noteFailure:rc];
         return;
     }
-    rc = tgl_client_poll(_c, ([self mediaDue] || [self bookDue] || [self sendDue]) ? 0 : (_callmgr && _callPubAny ? 10 : TGL_POLL_SLICE_MS));      /* a call: the voice ticks every 10 ms */      /* a chunk, batch or upload step is due: do not wait */
+    rc = tgl_client_poll(_c, ([self mediaDue] || [self bookDue] || [self sendDue]) ? 0 : (_callmgr && _callPubAny ? (_callOwnThread ? 40 : 10) : TGL_POLL_SLICE_MS));      /* a call: the voice ticks every 10 ms */      /* a chunk, batch or upload step is due: do not wait */
     if (rc != TGL_OK) [self noteFailure:rc];
 }
 
@@ -2018,15 +2246,25 @@ static void TGLOnSocket(void *ctx, int fd, int up)
 {
     [_cond lock];
     [_mediaInbox addObject:job];
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
+}
+
+- (void)secretShownPeerType:(NSInteger)peerType peerID:(int64_t)peerID messageID:(int32_t)messageID
+{
+    TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
+    cmd.kind = TGLCmdSecretShown;
+    cmd.peerType = peerType;
+    cmd.peerID = peerID;
+    cmd.localID = messageID;
+    [self push:cmd];
 }
 
 - (void)cancelMediaJobKey:(NSString *)key
 {
     [_cond lock];
     [_mediaInbox addObject:[key copy]];
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
 }
 
@@ -2043,8 +2281,24 @@ static TGLMediaStatus TGLMediaStatusForCode(int rc)
     switch (rc) {
     case TGL_MEDIA_ERR_NET: case TGL_ERR_NET: case TGL_ERR_TIMEOUT: case TGL_MEDIA_ERR_FLOOD: return TGLMediaStatusNet;
     case TGL_ERR_LOGGED_OUT: case TGL_ERR_INTERRUPTED: return TGLMediaStatusAborted;
+    case TGL_MEDIA_ERR_DISK: return TGLMediaStatusDisk;
     default: return TGLMediaStatusFailed;
     }
+}
+
+- (int)resolveSharedJob:(TGLMediaJob *)job index:(size_t)i ref:(tgl_media_ref *)ref
+{
+    tgl_message_view v;
+    int rc;
+    if (!tgl_chats_message_at(_chats, i, &v)) return TGL_ERR_ARG;
+    if (job.path) rc = tgl_chats_message_file(_chats, i, ref);
+    else if (job.voice) rc = tgl_chats_message_voice(_chats, i, ref);
+    else if (job.imageFile) rc = tgl_chats_message_image(_chats, i, ref);
+    else if (job.videoThumb && v.has_image) rc = tgl_chats_message_image_thumb(_chats, i, ref);
+    else if (job.videoThumb) rc = tgl_chats_message_video_thumb(_chats, i, ref);
+    else if (job.video) rc = tgl_chats_message_video(_chats, i, ref);
+    else rc = v.photo_id == job.photoID ? tgl_chats_message_photo(_chats, i, job.boxW, job.boxH, ref, NULL, NULL) : TGL_ERR_ARG;
+    return rc == TGL_OK ? TGL_OK : TGL_ERR_ARG;
 }
 
 /* The file reference for a job, from the store (so it is as fresh as the store). TGL_OK or an error. */
@@ -2052,6 +2306,23 @@ static TGLMediaStatus TGLMediaStatusForCode(int rc)
 {
     memset(ref, 0, sizeof *ref);
     if (!_chats) return TGL_ERR_ARG;
+    if (job.secret) {
+        /* The store holds no reference: the message is read from the server now (one network call). */
+        tgl_secret_info info;
+        tgl_peer p;
+        p.type = (tgl_peer_type)job.peerType;
+        p.id = job.peerID;
+        if (![self isReady] || !_connected) return TGL_ERR_NET;
+        return tgl_chats_secret_fetch(_chats, p, job.messageID, ref, &info);
+    }
+    if (job.messageID > 0 && !job.avatar && !job.profile && !job.sticker && !job.stickerThumb && !job.setThumb) {
+        /* A message of the shared lists (the profile): its chat need not be open. */
+        tgl_peer p;
+        size_t at;
+        p.type = (tgl_peer_type)job.peerType;
+        p.id = job.peerID;
+        if (tgl_chats_shared_index(_chats, p, job.messageID, &at)) return [self resolveSharedJob:job index:at ref:ref];
+    }
     if (job.voice) {
         /* A voice message of the open chat, looked up by its server id. */
         tgl_peer o = tgl_chats_opened(_chats);
@@ -2063,6 +2334,12 @@ static TGLMediaStatus TGLMediaStatusForCode(int rc)
             return tgl_chats_message_voice(_chats, i, ref) == TGL_OK ? TGL_OK : TGL_ERR_ARG;
         }
         return TGL_ERR_ARG;
+    }
+    if (job.setThumb || ((job.sticker || job.stickerThumb) && job.messageID == 0)) {
+        /* Stickers of the library (the picker, a pending sticker), not of a message. */
+        if (!_stickers) return TGL_ERR_ARG;
+        if (job.setThumb) return tgl_stickers_set_thumb_ref(_stickers, job.photoID, ref) == TGL_OK ? TGL_OK : TGL_ERR_ARG;
+        return tgl_stickers_ref(_stickers, job.photoID, job.stickerThumb ? 1 : 0, ref) == TGL_OK ? TGL_OK : TGL_ERR_ARG;
     }
     if (job.sticker || job.stickerThumb) {
         /* A sticker message of the open chat (the WebP file, or its real thumbnail), looked up by its server id. */
@@ -2078,7 +2355,7 @@ static TGLMediaStatus TGLMediaStatusForCode(int rc)
         }
         return TGL_ERR_ARG;
     }
-    if (job.video || job.videoThumb) {
+    if (job.video || job.videoThumb || job.imageFile || job.path) {
         /* A video message (the file or its real thumbnail) of the open chat, looked up by its server id. */
         tgl_peer o = tgl_chats_opened(_chats);
         size_t i = tgl_chats_message_count(_chats);
@@ -2086,6 +2363,9 @@ static TGLMediaStatus TGLMediaStatusForCode(int rc)
         if ((NSInteger)o.type != job.peerType || o.id != job.peerID || job.messageID <= 0) return TGL_ERR_ARG;
         while (i-- > 0) {
             if (!tgl_chats_message_at(_chats, i, &v) || v.id != job.messageID) continue;
+            if (job.path) return tgl_chats_message_file(_chats, i, ref) == TGL_OK ? TGL_OK : TGL_ERR_ARG;
+            if (job.imageFile) return tgl_chats_message_image(_chats, i, ref) == TGL_OK ? TGL_OK : TGL_ERR_ARG;
+            if (job.videoThumb && v.has_image) return tgl_chats_message_image_thumb(_chats, i, ref) == TGL_OK ? TGL_OK : TGL_ERR_ARG;
             return (job.videoThumb ? tgl_chats_message_video_thumb(_chats, i, ref) : tgl_chats_message_video(_chats, i, ref)) == TGL_OK
                    ? TGL_OK : TGL_ERR_ARG;
         }
@@ -2142,13 +2422,16 @@ static TGLMediaStatus TGLMediaStatusForCode(int rc)
     for (TGLMediaJob *j in list) {
         tgl_media_ref ref;
         int64_t id_;
-        if ([self resolveJob:j ref:&ref] != TGL_OK) {
+        int rrc = [self resolveJob:j ref:&ref];
+        if (rrc != TGL_OK) {
             [_mediaWaiting removeObject:j];
             [_mediaTasks removeObjectForKey:j.key];
-            [self finishJob:j data:nil status:TGLMediaStatusFailed];
+            [self finishJob:j data:nil status:j.secret ? TGLMediaStatusForCode(rrc) : TGLMediaStatusFailed];
+            if (j.secret) [self publishChats];            /* it may have turned out expired */
             continue;
         }
-        id_ = tgl_media_request(_media, &ref, j.priority);
+        id_ = j.path ? tgl_media_request_file(_media, &ref, j.priority, [j.path fileSystemRepresentation])
+                     : tgl_media_request(_media, &ref, j.priority);
         memset(&ref, 0, sizeof ref);                   /* holds an access hash */
         if (id_ > 0) {
             j.requestID = id_;
@@ -2159,7 +2442,7 @@ static TGLMediaStatus TGLMediaStatusForCode(int rc)
         } else {
             [_mediaWaiting removeObject:j];
             [_mediaTasks removeObjectForKey:j.key];
-            [self finishJob:j data:nil status:TGLMediaStatusFailed];
+            [self finishJob:j data:nil status:TGLMediaStatusForCode((int)id_)];
         }
     }
 }
@@ -2267,7 +2550,9 @@ static TGLMediaStatus TGLMediaStatusForCode(int rc)
         NSData *data = nil;
         TGLMediaStatus st = TGLMediaStatusFailed;
         _mediaBackoff = 0;
-        if (res.result == TGL_OK && res.data) {
+        if (res.result == TGL_OK && job.path && !res.data) {
+            st = TGLMediaStatusOK;                   /* the file is where the job asked for it */
+        } else if (res.result == TGL_OK && res.data) {
             data = [NSData dataWithBytesNoCopy:res.data length:res.len freeWhenDone:YES];
             st = TGLMediaStatusOK;
         } else {
@@ -2565,13 +2850,20 @@ static int TGLCallRpc(void *ctx, const tgl_wbuf *req, int timeout_ms, tgl_value 
 
 - (tgl_client *)callClient { return _connected ? _c : NULL; }
 
+- (void)withCallVideo:(void (^)(void *video))block
+{
+    @synchronized (_videoLock) {
+        if (_callaudio && tgl_callaudio_video(_callaudio)) block(tgl_callaudio_video(_callaudio));
+    }
+}
+
 - (void)callCommand:(TGLCallCommand)command userID:(int64_t)userID flag:(BOOL)flag
 {
     NSDictionary *d = [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInteger:command], @"k",
                        [NSNumber numberWithLongLong:userID], @"u", [NSNumber numberWithBool:flag], @"f", nil];
     [_cond lock];
     [_callInbox addObject:d];
-    [_cond broadcast];
+    [self signalThread];
     [_cond unlock];
 }
 
@@ -2598,10 +2890,12 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     s.cause = (TGLCallEnd)info->cause;
     s.duration = info->duration_s;
     s.net = (TGLCallNet)info->net_state;
+    s.video = info->video != 0; s.camera = info->camera != 0; s.peerCamera = info->peer_camera != 0;
     s.published = [NSDate date];
     s.revision = info->rev;
     if (_chats && tgl_chats_user_find(_chats, info->peer_id, &u)) {
-        name = [[NSString stringWithFormat:@"%s %s", u.first_name ? u.first_name : "", u.last_name ? u.last_name : ""]
+        /* never %s: NSString reads it as Mac Roman, which turns emoji and accents into other letters */
+        name = [[NSString stringWithFormat:@"%@ %@", TGLStr(u.first_name), TGLStr(u.last_name)]
                 stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         s.initials = TGLCallInitials(u.first_name, u.last_name);
         s.photoID = u.photo_id;
@@ -2612,10 +2906,9 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         NSMutableArray *e = [NSMutableArray arrayWithCapacity:4];
         for (i = 0; i < 4; i++) {
             const char *u8 = tgl_call_emoji_utf8(info->emoji[i]);
-            /* A glyph iOS 6 cannot draw would show as an empty box: the number of the table entry is shown instead (both sides
-             * can still compare, the other phone shows the same entry as a picture or as the same number). */
-            [e addObject:(u8 && tgl_call_emoji_ios6_ok(info->emoji[i])) ? [NSString stringWithUTF8String:u8]
-                                                                         : [NSString stringWithFormat:@"#%u", (unsigned)info->emoji[i] + 1]];
+            /* The family joined from three people would show as three pictures: iOS 6 has the same family as one character. */
+            if (u8 && !tgl_call_emoji_ios6_ok(info->emoji[i])) u8 = "\xf0\x9f\x91\xaa";
+            [e addObject:u8 ? [NSString stringWithUTF8String:u8] : @"?"];
         }
         s.emoji = e;
     }
@@ -2664,12 +2957,16 @@ static NSString *TGLCallInitials(const char *first, const char *last)
                 [self callPublish:[self callSnapshotFrom:&fake]];
                 break;
             }
-            (void)tgl_callmgr_start(_callmgr, uid, hash, 0, tgl_client_now_ms());
+            if (tgl_callmgr_start(_callmgr, uid, hash, flag, tgl_client_now_ms()) == TGL_OK && flag)
+                (void)tgl_callmgr_set_video(_callmgr, 1, 90, tgl_client_now_ms());      /* the camera controller corrects the turn */
             break;
         }
         case TGLCallCmdLogLoad: [self callLogLoadMore:flag]; break;
         case TGLCallCmdLogDelete: [self callLogDelete:(int)uid]; break;
-        case TGLCallCmdAccept: (void)tgl_callmgr_accept(_callmgr, tgl_client_now_ms()); break;
+        case TGLCallCmdAccept:
+            if (tgl_callmgr_accept(_callmgr, tgl_client_now_ms()) == TGL_OK && flag) (void)tgl_callmgr_set_video(_callmgr, 1, 90, tgl_client_now_ms());
+            break;
+        case TGLCallCmdVideo:  (void)tgl_callmgr_set_video(_callmgr, flag, (int)uid, tgl_client_now_ms()); break;
         case TGLCallCmdHangup: (void)tgl_callmgr_hangup(_callmgr, tgl_client_now_ms()); break;
         case TGLCallCmdMute:   (void)tgl_callmgr_set_muted(_callmgr, flag, tgl_client_now_ms()); break;
         case TGLCallCmdBattery: (void)tgl_callmgr_set_low_battery(_callmgr, flag, tgl_client_now_ms()); break;
@@ -2683,10 +2980,17 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         BOOL wantAudio = _callaudio && (info.phase == TGL_CM_CALLING || info.phase == TGL_CM_RINGING_OUT || info.phase == TGL_CM_CONNECTING || info.phase == TGL_CM_ACTIVE);
         if (wantAudio && !_callAudioOn) { _callAudioOn = YES; [[TGLCallAudio shared] startWithEngine:_callaudio rate:tgl_callaudio_rate(_callaudio)]; }
         else if (!wantAudio && _callAudioOn) { _callAudioOn = NO; [[TGLCallAudio shared] stop]; }
+        if (_callAudioOn) [[TGLCallAudio shared] setRingback:info.phase == TGL_CM_RINGING_OUT];
     }
-    if (_callaudio && (_callAudioOn || info.phase == TGL_CM_ENDED) && (now = tgl_client_now_ms()) - _callDiagAt >= 2000) {
-        _callDiagAt = now;
-        [self callPublishDiagnostics];
+    /* While the voice engine runs, and once more when it has stopped. Never otherwise: the engine keeps the counters of the last call,
+     * and saving them again later, while ringing or after a call without voice, would give old numbers a new time. */
+    if (_callaudio) {
+        tgl_callaudio_stats st;
+        tgl_callaudio_stats_get(_callaudio, &st);
+        now = tgl_client_now_ms();
+        if (st.active ? now - _callDiagAt >= 10000 : _callDiagLive) { _callDiagAt = now; [self callPublishDiagnostics]; }
+        _callDiagLive = st.active != 0;
+        _callOwnThread = st.active && st.own_thread;
     }
     if (changed || info.rev != _callPubRev) {
         _callPubRev = info.rev;
@@ -2711,7 +3015,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         e.userID = v.user_id; e.outgoing = v.outgoing != 0; e.missed = v.missed != 0;
         e.name = @""; e.initials = @"";
         if (tgl_chats_user_find(_chats, v.user_id, &u)) {
-            e.name = [[NSString stringWithFormat:@"%s %s", u.first_name ? u.first_name : "", u.last_name ? u.last_name : ""]
+            e.name = [[NSString stringWithFormat:@"%@ %@", TGLStr(u.first_name), TGLStr(u.last_name)]
                       stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
             e.initials = TGLCallInitials(u.first_name, u.last_name);
             e.photoID = u.photo_id;
@@ -2739,10 +3043,119 @@ static NSString *TGLCallInitials(const char *first, const char *last)
 /* The counters of the call that is running (or just ended) for the diagnostics record: numbers only, the last call overwrites the previous one. */
 - (void)callPublishDiagnostics
 {
-    tgl_callaudio_diag d;
+    tgl_callaudio_diag now;
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("org.legacygram.calldiag", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(q, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0));
+    });
+    tgl_callaudio_diag_get(_callaudio, &now);
+    if (now.seconds == 0 && now.pump_stall_max_ms == 0 && now.main_stall_max_ms == 0) return;
+    /* A hundred values and a file: never on the thread that serves the call. */
+    int route = _callAudioOn ? TGLAudioRouteCode() : -1;
+    dispatch_async(q, ^{ [TGLClient storeCallDiagnostics:now route:route]; });
+}
+
+/* How busy the processor was since the last sample: the whole device (the camera and the video chip are served by another process), this app, and
+ * its main thread, in percent. */
++ (void)sampleProcessor:(TGLDiagnostics *)g
+{
+    static double wall0, app0, main0; static unsigned busy0, idle0;
+    static mach_port_t mainThread;                   /* asked of the main thread itself: pthread_main_thread_np is not in iOS 6 */
+    static dispatch_once_t once;
+    host_cpu_load_info_data_t h;
+    struct rusage ru;
+    thread_basic_info_data_t t;
+    mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT;
+    double wall = CFAbsoluteTimeGetCurrent(), app, mt = 0, dt = wall - wall0;
+    mach_port_t mth;
+    mach_port_t host = mach_host_self();
+    BOOL ok = host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)&h, &n) == KERN_SUCCESS;
+    unsigned busy = ok ? h.cpu_ticks[CPU_STATE_USER] + h.cpu_ticks[CPU_STATE_SYSTEM] + h.cpu_ticks[CPU_STATE_NICE] : 0, idle = ok ? h.cpu_ticks[CPU_STATE_IDLE] : 0;
+    mach_port_deallocate(mach_task_self(), host);
+    dispatch_once(&once, ^{ dispatch_async(dispatch_get_main_queue(), ^{ __atomic_store_n(&mainThread, pthread_mach_thread_np(pthread_self()), __ATOMIC_RELEASE); }); });
+    mth = __atomic_load_n(&mainThread, __ATOMIC_ACQUIRE);
+    if (getrusage(RUSAGE_SELF, &ru) != 0) return;
+    app = ru.ru_utime.tv_sec + ru.ru_stime.tv_sec + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e6;
+    n = THREAD_BASIC_INFO_COUNT;
+    if (mth && thread_info(mth, THREAD_BASIC_INFO, (thread_info_t)&t, &n) == KERN_SUCCESS)
+        mt = t.user_time.seconds + t.system_time.seconds + (t.user_time.microseconds + t.system_time.microseconds) / 1e6;
+    if (dt > 1 && dt < 30) {
+        unsigned b = busy - busy0, all = b + (idle - idle0);
+        if (ok && all) [g setNumber:100.0 * b / all forKey:@"call.cpu_device_pct"];
+        [g setNumber:100 * (app - app0) / dt forKey:@"call.cpu_app_pct"];
+        if (mt > 0 && main0 > 0) [g setNumber:100 * (mt - main0) / dt forKey:@"call.cpu_main_thread_pct"];
+    }
+    wall0 = wall; app0 = app; main0 = mt; busy0 = busy; idle0 = idle;
+}
+
++ (void)storeCallDiagnostics:(tgl_callaudio_diag)d route:(int)route
+{
     TGLDiagnostics *g = [TGLDiagnostics shared];
-    tgl_callaudio_diag_get(_callaudio, &d);
-    if (d.seconds == 0 && d.pump_stall_max_ms == 0 && d.main_stall_max_ms == 0) return;
+    static const char *const what[] = { "?", "path", "gap", "vlevel", "mic", "video", "state" };
+    NSMutableString *diary = [NSMutableString string];
+    unsigned i = d.nev > TGL_CALL_EVENTS ? d.nev - TGL_CALL_EVENTS : 0;
+    for (; i < d.nev; i++) {
+        unsigned k = i % TGL_CALL_EVENTS;
+        [diary appendFormat:@"%.1f %@ %d/%d; ", d.ev[k].ms / 1000.0, [NSString stringWithUTF8String:what[d.ev[k].what <= TGL_CE_STATE ? d.ev[k].what : 0]], d.ev[k].a, d.ev[k].b];
+    }
+    [g setText:diary forKey:@"call.diary"];
+    [TGLClient sampleProcessor:g];
+    {   /* every 10 s: second, processor of the device and of the app in percent; pictures since the last line: from the camera, taken, sent, received */
+        static NSMutableString *load;
+        static tgl_callaudio_diag was;
+        if (!load || d.seconds < was.seconds || d.v_camera < was.v_camera || d.v_in < was.v_in) { load = [NSMutableString string]; memset(&was, 0, sizeof was); }
+        if ([load length] < 1500 && d.seconds >= was.seconds + 5) {
+            [load appendFormat:@"%u: %.0f/%.0f cam %u/%u/%u in %u; ", d.seconds, [g numberForKey:@"call.cpu_device_pct"], [g numberForKey:@"call.cpu_app_pct"],
+                d.v_camera - was.v_camera, d.v_taken - was.v_taken, d.v_out - was.v_out, d.v_in - was.v_in];
+            was = d;
+            [g setText:load forKey:@"call.load"];
+        }
+    }
+    [g setNumber:d.outgoing forKey:@"call.outgoing"];
+    [g setNumber:d.media_thread forKey:@"call.media_thread"];
+    [g setNumber:d.path_shunned forKey:@"call.path_shunned"];
+    [g setNumber:d.sig_in forKey:@"call.sig_in"];
+    [g setNumber:d.sig_rejected forKey:@"call.sig_rejected"];
+    [g setNumber:d.sig_dropped forKey:@"call.sig_dropped"];
+    [g setNumber:d.sig_send_failed forKey:@"call.sig_send_failed"];
+    [g setNumber:d.sig_sent forKey:@"call.sig_sent"];
+    [g setNumber:d.sig_resent forKey:@"call.sig_resent"];
+    [g setNumber:d.sig_acked forKey:@"call.sig_acked"];
+    [g setNumber:d.sig_duplicate forKey:@"call.sig_duplicate"];
+    [g setNumber:d.sig_unparsed forKey:@"call.sig_unparsed"];
+    [g setNumber:d.sig_gave_up forKey:@"call.sig_gave_up"];
+    [g setNumber:d.neg_offers_out forKey:@"call.neg_offers_out"];
+    [g setNumber:d.neg_offers_in forKey:@"call.neg_offers_in"];
+    [g setNumber:d.neg_offers_held forKey:@"call.neg_offers_held"];
+    [g setNumber:d.neg_answers_in forKey:@"call.neg_answers_in"];
+    [g setNumber:d.neg_answers_out forKey:@"call.neg_answers_out"];
+    [g setNumber:d.neg_resends forKey:@"call.neg_resends"];
+    [g setNumber:d.neg_offer_sent_ms forKey:@"call.neg_offer_sent_ms"];
+    [g setNumber:d.neg_answer_in_ms forKey:@"call.neg_answer_in_ms"];
+    [g setNumber:d.neg_offer_in_ms forKey:@"call.neg_offer_in_ms"];
+    [g setNumber:d.neg_answered_ms forKey:@"call.neg_answered_ms"];
+    [g setNumber:d.dtls_ms forKey:@"call.dtls_ms"];
+    [g setNumber:d.rtp_first_ms forKey:@"call.rtp_first_ms"];
+    [g setNumber:d.first_voice_ms forKey:@"call.first_voice_ms"];
+    [g setNumber:d.rtcp_in forKey:@"call.rtcp_in"];
+    [g setNumber:d.peer_reports forKey:@"call.peer_reports"];
+    [g setNumber:d.peer_lost forKey:@"call.peer_lost_packets"];
+    [g setNumber:d.peer_loss_max_pct forKey:@"call.peer_loss_max_pct"];
+    [g setNumber:d.mic_voice_s forKey:@"call.mic_voice_seconds"];
+    [g setNumber:d.drop_early forKey:@"call.drop_early"];
+    [g setNumber:d.drop_other forKey:@"call.drop_other"];
+    [g setNumber:d.path_local forKey:@"call.path_local"];
+    [g setNumber:d.path_remote forKey:@"call.path_remote"];
+    [g setNumber:d.path_reflector forKey:@"call.path_reflector"];
+    [g setNumber:d.p2p_allowed forKey:@"call.p2p_allowed"];
+    [g setNumber:d.path_pairs forKey:@"call.path_pairs"];
+    [g setNumber:d.path_switch_ms forKey:@"call.path_switch_ms"];
+    [g setNumber:d.path_unknown forKey:@"call.path_unknown"];
+    [g setNumber:d.path_quality_switches forKey:@"call.path_quality_switches"];
+    [g setNumber:d.path_quality_reason forKey:@"call.path_quality_reason"];     /* 1 checks unanswered, 2 peer lost our voice, 3 we lost its voice, 4 silent, 5 silent while another path answered */
+    [g setNumber:d.path_quality_loss_pct forKey:@"call.path_quality_loss_pct"];
     [g setNumber:d.seconds forKey:@"call.seconds"];
     [g setNumber:d.pkts_in_s forKey:@"call.pkts_in_per_s"];
     [g setNumber:d.pkts_out_s forKey:@"call.pkts_out_per_s"];
@@ -2766,7 +3179,51 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     [g setNumber:d.ice_answers forKey:@"call.ice_answers"];
     [g setNumber:d.dtls_in forKey:@"call.dtls_packets_in"];
     [g setNumber:d.rtp_in forKey:@"call.rtp_packets_in"];
+    [g setNumber:d.v_in forKey:@"call.video_frames_in"];
+    [g setNumber:d.v_out forKey:@"call.video_frames_out"];
+    [g setNumber:d.v_dropped forKey:@"call.video_frames_dropped"];
+    [g setNumber:d.v_lost forKey:@"call.video_frames_lost"];
+    [g setNumber:d.v_dec_us forKey:@"call.video_decode_us"];
+    [g setNumber:d.v_enc_us forKey:@"call.video_encode_us"];
+    [g setNumber:d.v_level forKey:@"call.video_governor_level"];      /* 4 = video turned off */
+    [g setNumber:d.v_cause forKey:@"call.video_governor_cause"];      /* 1 CPU, 2 decoder behind, 3 the voice */
+    [g setNumber:d.v_tx_off forKey:@"call.video_camera_stopped"];
+    [g setNumber:d.v_paused forKey:@"call.video_paused"];
+    [g setNumber:d.v_tx_paused forKey:@"call.video_camera_paused"];
+    [g setNumber:d.v_pauses forKey:@"call.video_pauses"];
+    [g setNumber:d.v_codec_tx forKey:@"call.video_codec_sent"];          /* 0 none, 1 VP8, 2 H.264 */
+    [g setNumber:d.v_codec_rx forKey:@"call.video_codec_received"];
+    [g setNumber:d.v_hw forKey:@"call.video_hardware"];
+    [g setNumber:d.v_hw_errors forKey:@"call.video_hardware_errors"];
+    [g setNumber:d.v_hw_backend forKey:@"call.video_backend"];
+    [g setNumber:d.v_hw_delay_ms forKey:@"call.video_writer_delay_ms"];
+    [g setNumber:d.v_hw_restarts forKey:@"call.video_writer_restarts"];
+    [g setNumber:d.v_hw_stalls forKey:@"call.video_writer_stalls"];
+    [g setNumber:d.v_fallbacks forKey:@"call.video_hardware_fallbacks"];
+    [g setNumber:d.v_keys_tx forKey:@"call.video_keyframes_sent"];
+    [g setNumber:d.v_keys_rx forKey:@"call.video_keyframes_received"];
+    [g setNumber:d.v_enc_wall_us forKey:@"call.video_encode_wall_us"];
+    [g setNumber:d.v_dec_wall_us forKey:@"call.video_decode_wall_us"];
+    [g setNumber:d.a_in forKey:@"call.voice_packets_in"];
+    [g setNumber:d.a_ignored forKey:@"call.packets_ignored"];
+    [g setNumber:d.connected_s forKey:@"call.connected_at_s"];
+    [g setNumber:d.first_voice_s forKey:@"call.first_voice_at_s"];
+    [g setNumber:d.mic_peak forKey:@"call.mic_peak"];                 /* 0..32768: silence on one side shows here */
+    [g setNumber:d.out_peak forKey:@"call.speaker_peak"];
+    if (route >= 0) [g setNumber:route forKey:@"call.route"];        /* 1 earpiece, 2 loudspeaker, 3 external */
+    [g setNumber:d.v_nack_in forKey:@"call.video_nack_in"];
+    [g setNumber:d.v_nack_out forKey:@"call.video_nack_out"];
+    [g setNumber:d.v_pli_in forKey:@"call.video_pli_in"];
+    [g setNumber:d.v_pli_out forKey:@"call.video_pli_out"];
+    [g setNumber:d.v_tx_kbps forKey:@"call.video_send_kbps"];
+    [g setNumber:d.v_remb_kbps forKey:@"call.video_remb_kbps"];
+    [g setNumber:d.v_rx_w forKey:@"call.video_in_width"];
+    [g setNumber:d.v_rx_h forKey:@"call.video_in_height"];
     [g setNumber:d.gov_level forKey:@"call.governor_level"];
+    [g setNumber:d.voice_enc_us forKey:@"call.voice_encode_us"];            /* CPU time per 20 ms of voice */
+    [g setNumber:d.voice_dec_us forKey:@"call.voice_decode_us"];
+    [g setNumber:d.mic_overruns forKey:@"call.mic_overruns"];
+    [g setNumber:d.dtls_first_ms forKey:@"call.dtls_first_ms"];             /* the first handshake packet of the peer: before it the path, after it the keys */
     [g setNumber:d.gov_level_max forKey:@"call.governor_level_max"];
     [g setNumber:d.pump_stall_max_ms forKey:@"call.media_thread_stall_max_ms"];
     [g setNumber:d.main_stall_max_ms forKey:@"call.client_thread_stall_max_ms"];       /* written to disk by TGLDiagnostics within seconds */
@@ -2778,8 +3235,10 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     if (_callAudioOn || _callaudio) { [[TGLCallAudio shared] stopAndWait]; _callAudioOn = NO; }   /* the device must be gone before the engine it points at */
     if (_callmgr) tgl_callmgr_free(_callmgr);
     _callmgr = NULL;
-    if (_callaudio) tgl_callaudio_free(_callaudio);
-    _callaudio = NULL;
+    @synchronized (_videoLock) {
+        if (_callaudio) tgl_callaudio_free(_callaudio);
+        _callaudio = NULL;
+    }
     _callPubAny = NO;
     _callPubRev = 0;
     [_cond lock];
@@ -2842,12 +3301,17 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     int df, mf, cf;
     tgl_peer o;
     if (!_chats) return;
+    if (tgl_chats_shared_rev(_chats) != _pubSharedRev) {
+        _pubSharedRev = tgl_chats_shared_rev(_chats);
+        [self postMain:^{ [[NSNotificationCenter defaultCenter] postNotificationName:TGLSharedDidChangeNotification object:nil]; }];
+    }
     dr = tgl_chats_dialogs_rev(_chats);
     mr = tgl_chats_messages_rev(_chats);
     cr = tgl_chats_contacts_rev(_chats);
     df = tgl_chats_dialogs_loaded(_chats) | (tgl_chats_dialogs_complete(_chats) << 1) | (tgl_chats_archive_loaded(_chats) << 2) |
          (tgl_chats_archive_complete(_chats) << 3);
     cf = tgl_chats_contacts_loaded(_chats);
+    TGLMorePublish(_chats, _threadEnv);
     o = tgl_chats_opened(_chats);
     mf = tgl_chats_history_loaded(_chats) | (tgl_chats_history_complete(_chats) << 1) | ((int)o.type << 2);
     if (_forceDialogs || dr != _pubDialogsRev || df != _pubDialogsFlags) {
@@ -2900,9 +3364,14 @@ static NSString *TGLCallInitials(const char *first, const char *last)
 {
     [self mediaReset];                      /* before the store: the loader reads it to renew references */
     [TGLImages wipeAllForTest:_testEnv];
+    [TGLFileOpener removeAllFiles];         /* a file downloaded to be opened elsewhere */
+    [TGLWallpaper removePersonal];          /* the user's own picture */
+    tgl_chats_secret_forget(_chats);
     [self clearBook];                       /* before the store: the book merges into it; the file goes with deleteAll below */
     if (_chats) tgl_chats_clear(_chats);
     [_cache deleteAll];
+    _stickersSavedRev = _stickers ? tgl_stickers_rev(_stickers) : 0;
+    _stickersLoaded = YES;
     _cacheDirty = NO;
     _cacheSeenRev = _chats ? tgl_chats_cache_rev(_chats) : 0;
     _cacheDone = YES;
@@ -2951,8 +3420,9 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             return;
         }
         [_unsent removeObjectAtIndex:0];
-        [TGLChats submitVoiceProgress:lid fraction:-1 environment:_threadEnv];       /* sent, or failed: no bar any more */
-        if (rc == 1) return;
+        if (rc == TGL_CHATS_ALBUM_WAIT) [self publishVoiceProgress:lid];             /* uploaded: full until the album goes */
+        else [TGLChats submitVoiceProgress:lid fraction:-1 environment:_threadEnv];  /* sent, or failed: no bar any more */
+        if (rc > 0) return;
     } else {
         [_unsent removeObjectAtIndex:0];
         rc = tgl_chats_send_perform(_chats, lid);       /* on error the message becomes FAILED */
@@ -2960,12 +3430,14 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     /* Left the app or lost the network: try again after the reconnect. The random_id does not change, so the server drops a
      * duplicate; a voice message resumes after the parts already uploaded. Any other error waits for the user. */
     if (rc == TGL_ERR_INTERRUPTED || rc == TGL_ERR_NET) {
-        [_unsent insertObject:[NSNumber numberWithLongLong:lid] atIndex:0];
+        /* a big file goes back to the end of the line: texts written while offline must not wait for it */
+        if (tgl_chats_send_is_file(_chats, lid)) [self queueUnsent:lid];
+        else [_unsent insertObject:[NSNumber numberWithLongLong:lid] atIndex:0];
         _unsentRetryAt = [NSDate timeIntervalSinceReferenceDate] + 1;
     }
-    if (rc == TGL_ERR_RPC && media) {                    /* the reason of a refusal (dimensions, forbidden, ...) is shown with the failed message */
+    if (rc == TGL_ERR_RPC) {                             /* the reason of a refusal of media (dimensions, forbidden, ...) is shown with the failed message */
         const tgl_rpc_error *e = tgl_client_last_rpc_error(_c);
-        NSString *why = e ? [TGLErrorText messageForRPC:[NSString stringWithUTF8String:e->message]] : nil;
+        NSString *why = e && (media || strstr(e->message, "STICKER")) ? [TGLErrorText messageForRPC:[NSString stringWithUTF8String:e->message]] : nil;
         if (why) dispatch_async(dispatch_get_main_queue(), ^{ [[TGLChats sharedChats] noteSendFailureReason:why forLocalID:lid]; });
     }
     if (rc != TGL_OK && rc != TGL_ERR_ARG) [self noteChatFailure:rc];
@@ -3002,7 +3474,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
                 _contactsRetryAt = now + _contactsBackoff;
             }
         } else if (now >= _syncRetryAt && !tgl_chats_needs_sync(_chats) && tgl_chats_history_loaded(_chats) &&
-                   tgl_chats_reply_fetch(_chats) > 0) {
+                   (tgl_chats_reply_fetch(_chats) > 0 || tgl_chats_react_poll(_chats) > 0)) {
             busy = YES;                                      /* quoted originals that no cache held: one batched, rate limited request */
         } else if (now >= _syncRetryAt && tgl_chats_needs_sync(_chats)) {
             int rc = tgl_chats_sync(_chats);
@@ -3053,6 +3525,67 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     [_unsent removeObject:[NSNumber numberWithLongLong:lid]];
 }
 
+/* The sealed lists, read once, on the first sticker command. */
+- (void)loadStickersIfNeeded
+{
+    const tgl_login_info *li;
+    if (_stickersLoaded || !_stickers || !_cache || ![self isReady]) return;
+    li = tgl_login_get(_c);
+    if (!li || [_cache loadStickers:_stickers userID:li->user_id] < 0) return;     /* the Keychain is locked: next time */
+    _stickersLoaded = YES;
+    _stickersSavedRev = tgl_stickers_rev(_stickers);
+}
+
+/* One sticker library operation; the result is what is known after it. */
+- (int)runStickerCommand:(TGLClientCommand *)cmd
+{
+    int rc = TGL_OK;
+    int64_t setID = cmd.localID;
+    tgl_sticker_set_view v;
+    TGLStickerLibrary *lib;
+    BOOL resolved = NO;
+    if (!_stickers) return TGL_ERR_MEM;
+    switch ((TGLStickerOp)cmd.seconds) {
+    case TGLStickerOpCached: break;
+    case TGLStickerOpSets:   rc = tgl_stickers_load_sets(_stickers); break;
+    case TGLStickerOpRecent: rc = tgl_stickers_load_recent(_stickers); break;
+    case TGLStickerOpFaved:  rc = tgl_stickers_load_faved(_stickers); break;
+    case TGLStickerOpSet:    rc = tgl_stickers_load_set(_stickers, setID); break;
+    case TGLStickerOpInstall: rc = tgl_stickers_install(_stickers, setID, cmd.targetID); break;
+    case TGLStickerOpResolve: {
+        tgl_peer o = tgl_chats_opened(_chats);
+        size_t i = tgl_chats_message_count(_chats);
+        tgl_message_view m;
+        tgl_sticker_doc doc;
+        rc = TGL_ERR_ARG;
+        if ((NSInteger)o.type != cmd.peerType || o.id != cmd.peerID) break;
+        while (i-- > 0) {
+            if (!tgl_chats_message_at(_chats, i, &m) || m.id != (int)cmd.targetID) continue;
+            rc = tgl_chats_message_sticker_doc(_chats, i, &doc);
+            if (rc == TGL_OK) rc = tgl_stickers_resolve(_stickers, &doc, &v);
+            resolved = rc == TGL_OK;
+            break;
+        }
+        break;
+    }
+    }
+    if (rc == TGL_OK) {
+        lib = TGLStickerLibraryFromStore(_stickers, setID);
+        if (resolved) lib.resolved = TGLStickerSetFromView(&v);
+        cmd.actionResult = lib;
+    }
+    return rc;
+}
+
+- (void)storeLocal:(BOOL)local work:(int (^)(struct tgl_chats *chats))work completion:(TGLChatOpCompletion)completion
+{
+    TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
+    cmd.kind = local ? TGLCmdStoreLocal : TGLCmdStore;
+    cmd.work = work;
+    cmd.chatCompletion = completion;
+    [self push:cmd];
+}
+
 - (void)runChatCommand:(TGLClientCommand *)cmd
 {
     NSError *err = nil;
@@ -3066,6 +3599,8 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     if (!_chats) {
         cmd.arg1 = nil;
         TGLWipeBlob(cmd);
+        [cmd.file discard];
+        if (cmd.kind == TGLCmdChatSendAlbum) for (TGLAlbumItem *item in cmd.entries) [item discard];
         [self completeChat:cmd error:[self simpleError:TGLClientErrorInternal]];
         return;
     }
@@ -3086,6 +3621,9 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         _forceInfo = YES;
         (void)tgl_chats_open(_chats, none);
         break;
+    case TGLCmdSecretShown:                               /* also offline: the core keeps the ids until the server has them */
+        (void)tgl_chats_secret_shown(_chats, peer, (int)cmd.localID);
+        break;
     case TGLCmdChatSend:
         if (![self isOpenChatForCommand:cmd]) {
             err = [self simpleError:TGLClientErrorInterrupted];
@@ -3093,7 +3631,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             const char *u = [(cmd.arg1 ? cmd.arg1 : @"") UTF8String];
             int64_t lid = tgl_chats_send_begin(_chats, u ? u : "");
             if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);   /* before the first try */
-            if (lid > 0) [_unsent addObject:[NSNumber numberWithLongLong:lid]];     /* performed when connected */
+            if (lid > 0) [self queueUnsent:lid];     /* performed when connected */
             else err = [self simpleError:(NSInteger)lid];
         }
         break;
@@ -3104,7 +3642,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             int64_t lid = tgl_chats_send_voice_begin(_chats, (const uint8_t *)[cmd.blob bytes], [cmd.blob length], (int)cmd.seconds,
                                                      [cmd.blob2 length] == TGL_VOICE_WAVE_BYTES ? (const uint8_t *)[cmd.blob2 bytes] : NULL);
             if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);
-            if (lid > 0) [_unsent addObject:[NSNumber numberWithLongLong:lid]];     /* uploaded step by step when connected */
+            if (lid > 0) [self queueUnsent:lid];     /* uploaded step by step when connected */
             else err = [self simpleError:(NSInteger)lid];
         }
         TGLWipeBlob(cmd);
@@ -3117,19 +3655,112 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             const char *u = [(cmd.arg1 ? cmd.arg1 : @"") UTF8String];
             int64_t lid = tgl_chats_send_photo_begin(_chats, (const uint8_t *)[cmd.blob bytes], [cmd.blob length], u ? u : "");
             if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);
-            if (lid > 0) [_unsent addObject:[NSNumber numberWithLongLong:lid]];
+            if (lid > 0) [self queueUnsent:lid];
             else err = [self simpleError:(NSInteger)lid];
         }
         TGLWipeBlob(cmd);
         break;
+    case TGLCmdChatSendVideo: {
+        TGLOutVideo *ov = cmd.video;
+        if (![self isOpenChatForCommand:cmd]) {
+            [TGLSendFiles remove:ov.path];
+            err = [self simpleError:TGLClientErrorInterrupted];
+        } else {
+            const char *u = [(cmd.arg1 ? cmd.arg1 : @"") UTF8String];
+            tgl_video_out o;
+            int64_t lid;
+            memset(&o, 0, sizeof o);
+            o.path = [ov.path fileSystemRepresentation];
+            o.thumb = (const uint8_t *)[ov.thumb bytes]; o.thumb_len = [ov.thumb length];
+            o.caption = u ? u : "";
+            o.w = (int)ov.width; o.h = (int)ov.height; o.duration_ms = (int)ov.durationMs;
+            o.round = ov.round; o.has_audio = ov.hasAudio;
+            lid = tgl_chats_send_video_begin(_chats, &o);                        /* the file is the core's now, whatever happens */
+            if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);
+            if (lid > 0) [self queueUnsent:lid];
+            else err = [self simpleError:(NSInteger)lid];
+        }
+        break;
+    }
+    case TGLCmdChatSendAlbum:
+        if (![self isOpenChatForCommand:cmd]) {
+            for (TGLAlbumItem *item in cmd.entries) [item discard];
+            err = [self simpleError:TGLClientErrorInterrupted];
+        } else {
+            NSInteger code = [self beginAlbum:cmd.entries caption:cmd.arg1 replyTo:(int)cmd.targetID];
+            if (code) err = [self simpleError:code];
+        }
+        break;
+    case TGLCmdChatSendFile: {
+        TGLOutFile *of = cmd.file;
+        const char *u = [(cmd.arg1 ? cmd.arg1 : @"") UTF8String], *mime = [of.mime UTF8String], *name = [of.name UTF8String];
+        tgl_file_out o;
+        int64_t lid;
+        memset(&o, 0, sizeof o);
+        o.peer = peer;
+        o.path = [of.path fileSystemRepresentation];
+        o.name = name ? name : "file"; o.mime = mime; o.caption = u ? u : "";
+        o.thumb = (const uint8_t *)[of.thumb bytes]; o.thumb_len = [of.thumb length];
+        o.w = (int)of.width; o.h = (int)of.height;
+        lid = tgl_chats_send_file_begin(_chats, &o);                          /* the file is the core's now, whatever happens */
+        if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);
+        if (lid > 0) [self queueUnsent:lid];
+        else err = [self simpleError:(NSInteger)lid];
+        break;
+    }
     case TGLCmdChatDiscard:
         [self removeUnsent:cmd.localID];
         [TGLChats submitVoiceProgress:cmd.localID fraction:-1 environment:_threadEnv];
-        rc = tgl_chats_send_discard(_chats, cmd.localID);
-        if (rc != TGL_OK) err = [self simpleError:rc];
+        if (tgl_chats_send_album_of(_chats, cmd.localID)) {
+            int64_t next = tgl_chats_send_album_discard(_chats, cmd.localID);     /* the item that now carries the rest */
+            if (next < 0) err = [self simpleError:(NSInteger)next];
+            if (next > 0) {
+                [self removeUnsent:next];
+                [self queueUnsent:next];
+                _unsentRetryAt = 0;
+            }
+        } else {
+            rc = tgl_chats_send_discard(_chats, cmd.localID);
+            if (rc != TGL_OK) err = [self simpleError:rc];
+        }
+        break;
+    case TGLCmdStkLocal:
+        [self loadStickersIfNeeded];
+        rc = [self runStickerCommand:cmd];
+        if (rc != TGL_OK) err = [self errorForRC:rc];
+        break;
+    case TGLCmdStkSend:
+        if (![self isOpenChatForCommand:cmd]) {
+            err = [self simpleError:TGLClientErrorInterrupted];
+        } else {
+            tgl_sticker_doc doc;
+            int64_t lid = TGL_ERR_ARG;
+            if (_stickers && tgl_stickers_find(_stickers, cmd.localID, &doc)) lid = tgl_chats_send_sticker_begin(_chats, &doc);
+            if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);
+            if (lid > 0) [self queueUnsent:lid];
+            else err = [self simpleError:(NSInteger)lid];
+        }
         break;
     case TGLCmdProfileLocal:                              /* what is known, no network: the screen shows it at once */
         cmd.actionResult = [_builder profileFromStore:_chats peer:peer];
+        break;
+    case TGLCmdStoreLocal:
+        rc = cmd.work ? cmd.work(_chats) : TGL_ERR_ARG;
+        cmd.work = nil;
+        if (rc != TGL_OK) err = [self errorForRC:rc];
+        break;
+    case TGLCmdGroupsLocal:
+        cmd.actionResult = TGLGroupsPerform(_chats, peer, [cmd.entries lastObject], &rc);
+        break;
+    case TGLCmdReactLocal: {
+        int lrc;
+        cmd.actionResult = TGLReactPerform(_chats, peer, cmd.seconds, (int)cmd.targetID, cmd.arg1, _builder, &lrc);
+        if (lrc != TGL_OK) err = [self errorForRC:lrc];
+        break;
+    }
+    case TGLCmdSharedLocal:
+        if (cmd.seconds == TGLSharedOpClose) tgl_chats_shared_close(_chats, peer);
+        else cmd.actionResult = [_builder sharedFromStore:_chats peer:peer category:cmd.targetType];
         break;
     default:                                              /* network commands */
         if ((cmd.kind == TGLCmdChatLoadOlder || cmd.kind == TGLCmdChatMarkRead) && ![self isOpenChatForCommand:cmd]) {
@@ -3143,11 +3774,13 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         case TGLCmdChatLoadArchive: rc = tgl_chats_archive_load_more(_chats); break;
         case TGLCmdChatLoadOlder:   rc = tgl_chats_load_older(_chats); break;
         case TGLCmdChatMarkRead:    rc = tgl_chats_mark_read(_chats); break;
+        case TGLCmdStore:           rc = cmd.work ? cmd.work(_chats) : TGL_ERR_ARG; cmd.work = nil; break;
         case TGLCmdChatRetry:
             [self removeUnsent:cmd.localID];
             if (tgl_chats_send_progress(_chats, cmd.localID, NULL, NULL)) {
                 /* A voice message: back into the queue, uploaded one step per loop turn (resumes where it stopped). */
-                [_unsent addObject:[NSNumber numberWithLongLong:cmd.localID]];
+                (void)tgl_chats_send_album_retry(_chats, cmd.localID);      /* an album item: the uploaded ones wait again */
+                [self queueUnsent:cmd.localID];
                 _unsentRetryAt = 0;
                 rc = TGL_OK;
             } else {
@@ -3181,6 +3814,14 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         case TGLCmdProfilePhotos:   rc = tgl_chats_load_profile_photos(_chats, peer, cmd.flag ? 1 : 0); break;
         case TGLCmdActMute:         rc = tgl_chats_set_mute(_chats, peer, (int)cmd.seconds); break;
         case TGLCmdActArchive:      rc = tgl_chats_set_archived(_chats, peer, cmd.flag ? 1 : 0); break;
+        case TGLCmdShared:
+            rc = cmd.seconds == TGLSharedOpCounters ? tgl_chats_shared_counters(_chats, peer)
+                                                    : tgl_chats_shared_load(_chats, peer, (int)cmd.targetType, cmd.flag ? 1 : 0);
+            break;
+        case TGLCmdActGroups:       cmd.actionResult = TGLGroupsPerform(_chats, peer, [cmd.entries lastObject], &rc); break;
+        case TGLCmdActSeen:         cmd.actionResult = TGLSeenPerform(_chats, peer, (int)cmd.targetID, _builder, &rc); break;
+        case TGLCmdReact:           cmd.actionResult = TGLReactPerform(_chats, peer, cmd.seconds, (int)cmd.targetID, nil, _builder, &rc); break;
+        case TGLCmdStkNet:          [self loadStickersIfNeeded]; rc = [self runStickerCommand:cmd]; break;
         case TGLCmdContactsLoad:    rc = tgl_chats_load_contacts(_chats); break;
         case TGLCmdContactDelete:   rc = tgl_chats_delete_contact(_chats, cmd.localID); break;
         case TGLCmdContactAdd:
@@ -3207,12 +3848,17 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         }
         if (cmd.kind == TGLCmdProfileLoad || cmd.kind == TGLCmdProfilePhotos)      /* also after a failure: what is known stays */
             cmd.actionResult = [_builder profileFromStore:_chats peer:peer];
+        if (cmd.kind == TGLCmdShared) {
+            cmd.actionResult = [_builder sharedFromStore:_chats peer:peer category:cmd.targetType];
+            _pubSharedRev = tgl_chats_shared_rev(_chats);              /* the answer carries it: no notification */
+        }
         break;
     }
     cmd.entries = nil;
     cmd.arg1 = nil;                                       /* message text, phone number: do not keep it */
     cmd.arg2 = nil;
     cmd.arg3 = nil;
+    [self saveStickersIfDirty];
     [self publishChats];                                  /* before the completion, so the UI never sees it first */
     [self completeChat:cmd error:err];
 }

@@ -6,6 +6,7 @@
  * to the main thread through a mailbox (only the newest snapshot of each kind is delivered). */
 #import "TGLChats.h"
 #import "TGLChatsExtras.h"
+#import "TGLShared.h"
 #include "tgl_chats.h"
 
 @interface TGLDialogsSnapshot : NSObject
@@ -47,6 +48,8 @@
 - (TGLMessagesSnapshot *)messagesFromStore:(tgl_chats *)s generation:(NSUInteger)generation;
 /* Client thread: the profile of one peer as far as the store knows it (also the listed pictures). */
 - (TGLProfile *)profileFromStore:(tgl_chats *)s peer:(tgl_peer)p;
+/* Client thread: one shared list of p and all the totals. */
+- (TGLSharedResult *)sharedFromStore:(tgl_chats *)s peer:(tgl_peer)p category:(NSInteger)category;
 - (void)reset;
 @end
 
@@ -63,6 +66,11 @@
 + (void)submitResetForEnvironment:(NSUInteger)env;    /* logout / reset: forget everything, drops snapshots not yet delivered */
 /* Main thread, when the user switches server: forgets everything NOW and accepts only snapshots of generation `env`. */
 + (void)beginEnvironment:(NSUInteger)env;
+/* Main thread: whether something built under generation `env` still belongs on screen. */
+- (BOOL)acceptsEnvironment:(NSUInteger)env;
 /* Main thread (hops there itself): the reason the server gave for a refused send, for the failed-message sheet. */
 - (void)noteSendFailureReason:(NSString *)text forLocalID:(int64_t)localID;
 @end
+
+/* TGLChats.m: the words for a pinned message. */
+NSString *TGLPinnedText(int kind, const char *text, const char *media);

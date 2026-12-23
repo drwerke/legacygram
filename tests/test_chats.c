@@ -659,7 +659,7 @@ static void test_snapshot_v8_archive(void)
         CHECK(t3 && tgl_chats_import(t3, snap, n) == TGL_OK && tgl_chats_export(t3, &e, &en) == TGL_OK);
         t2 = tgl_chats_new(g_c);
         CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
-        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 10);
+        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 16);
         CHECK(tgl_chats_archive_count(t2) == 2 && tgl_chats_dialog_count(t2) == 1);
         tgl_chats_free(t2); tgl_chats_free(t3);
         free(e); free(e2);
@@ -950,7 +950,7 @@ static void test_snapshot_v3(void)
         CHECK(tgl_chats_message_count(g_s) == 5);
     }
     /* the snapshot written by the store reads back identically, and is version 5 */
-    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 10);
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
     t2 = tgl_chats_new(g_c);
     CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
     CHECK(en == en2 && memcmp(e, e2, en) == 0);
@@ -1187,7 +1187,7 @@ static void test_snapshot_v6_video(void)
         CHECK(t3 && tgl_chats_import(t3, snap, n) == TGL_OK && tgl_chats_export(t3, &e, &en) == TGL_OK);
         t2 = tgl_chats_new(g_c);
         CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
-        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 10);
+        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 16);
         CHECK(tgl_chats_open(t2, U(5001)) == TGL_OK && tgl_chats_message_at(t2, 0, &m) && m.has_video && m.video_w == 640);
         tgl_chats_free(t2); tgl_chats_free(t3);
         free(e); free(e2);
@@ -1238,6 +1238,154 @@ static void test_snapshot_v6_video(void)
         }
         printf("video snapshot fuzz: %lu mutations, %lu accepted\n", iters, ok);
     }
+    teardown();
+}
+
+/* ------------------------------------------------------------ snapshot version 11: photos sent as files, alternative videos */
+
+/* bad: 1 image bit on a text message, 2 image kind 0, 3 image kind 9, 4 image bit without the video-fields bit, 5 alternative on an
+ * image, 6 alternative with id 0, 7 alternative reference too long, 8 alternative with absurd width */
+static void w11(W *w, int id, unsigned kind, unsigned bad)
+{
+    int i, video = kind == TGL_MSG_VIDEO, image = kind == TGL_MSG_FILE;
+    unsigned fl = 2u | 4u | (image ? 16u : 0) | (video ? 32u : 0);
+    if (image && bad == 4) fl &= ~4u;
+    if (image && bad == 5) fl |= 32u;
+    w32(w, (uint32_t)id); w32(w, 1000u + (unsigned)id); w8(w, 0); w8(w, 0); w8(w, image && bad == 1 ? TGL_MSG_TEXT : kind); w8(w, 0);
+    w64(w, 5001); w64(w, 0);
+    wstr(w, ""); wstr(w, image ? "IMG_1.JPG" : ""); wstr(w, "");
+    w8(w, 0);
+    w32(w, 0); w8(w, 0); w8(w, 0); w64(w, 0); wstr(w, "");
+    w8(w, fl);
+    w64(w, 7001); w64(w, 7002); w32(w, 2); w32(w, image ? 4000000u : 9000000u); w32(w, image ? 0 : 12);
+    w8(w, 4); for (i = 0; i < 4; i++) w8(w, 9);
+    w8(w, 0);
+    if (fl & 4) {
+        w32(w, image ? 4032u : 1280u); w32(w, image ? 3024u : 720u);
+        w8(w, 0); w8(w, image ? 4u : 1u);
+        w8(w, 1); w8(w, 'm'); w32(w, 320); w32(w, 240); w32(w, 9000);
+        w32(w, 6); w8(w, 1); for (i = 1; i < 6; i++) w8(w, (unsigned)i);
+    }
+    if (fl & 16) w8(w, bad == 2 ? 0u : bad == 3 ? 9u : TGL_IMAGE_JPEG);
+    if (fl & 32) {
+        w64(w, image ? 1u : bad == 6 ? 0u : 8001u); w64(w, 8002); w32(w, 4); w32(w, 555555); w32(w, bad == 8 ? 70000u : 640); w32(w, 360);
+        w8(w, bad == 7 ? 200u : 4u); for (i = 0; i < (bad == 7 ? 200 : 4); i++) w8(w, 5);
+    }
+    w32(w, 0);                                           /* version 10: no reply */
+}
+
+static size_t build_snap11(uint8_t *out, unsigned bad)
+{
+    W w;
+    int k;
+    memset(&w, 0, sizeof w);
+    w.b[0] = 'L'; w.b[1] = 'G'; w.b[2] = 'S'; w.b[3] = '1'; w.n = 4;
+    w32(&w, 11);
+    w8(&w, 0); w8(&w, 0); w8(&w, 0); w8(&w, 0);
+    w64(&w, (uint64_t)SELF); w64(&w, 5);
+    w32(&w, 2);
+    for (k = 0; k < 2; k++) {
+        w8(&w, 1); w64(&w, (uint64_t)(k ? 5001 : SELF)); w64(&w, (uint64_t)((k ? 5001 : SELF) * 3));
+        w32(&w, k ? 3u : 1u | 2u | 8u);
+        w32(&w, 0); w32(&w, 0); w32(&w, 0); w32(&w, 0); w32(&w, 0);
+        w8(&w, 0); w32(&w, 0);
+        w64(&w, 0); w32(&w, 0);
+        wstr(&w, k ? "Bob" : "Me"); wstr(&w, k ? "Bob" : "Me"); wstr(&w, ""); wstr(&w, ""); wstr(&w, "");
+    }
+    w8(&w, 1); w32(&w, 0);                               /* dialogs */
+    w8(&w, 0); w8(&w, 0); w32(&w, 0); w32(&w, 0);        /* version 8: archive */
+    w8(&w, 0);                                           /* contacts */
+    w32(&w, 1);
+    w32(&w, 1); w8(&w, 0); w32(&w, 2);
+    w11(&w, 3, TGL_MSG_FILE, bad);
+    w11(&w, 4, TGL_MSG_VIDEO, bad);
+    w32(&w, 0);
+    memcpy(out, w.b, w.n);
+    return w.n;
+}
+
+static void test_snapshot_v11_files(void)
+{
+    static uint8_t snap[8192], bad[8192];
+    size_t n, i, en = 0, en2 = 0;
+    uint8_t *e = NULL, *e2 = NULL, *jp = NULL;
+    size_t jn = 0;
+    tgl_message_view m;
+    tgl_media_ref ref;
+    tgl_chats *t2, *t3;
+    unsigned b;
+    setup();
+    n = build_snap11(snap, 0);
+    CHECK(tgl_chats_import(g_s, snap, n) == TGL_OK && tgl_chats_open(g_s, U(5001)) == TGL_OK);
+    CHECK(tgl_chats_message_at(g_s, 0, &m) && m.kind == TGL_MSG_FILE && m.has_image && m.image_download && !m.has_voice && !m.has_video &&
+          m.image_kind == TGL_IMAGE_JPEG && m.image_w == 4032 && m.image_h == 3024 && m.image_size == 4000000 && m.image_thumb_dl == 1 &&
+          strcmp(m.media_name, "IMG_1.JPG") == 0);
+    CHECK(tgl_chats_message_image(g_s, 0, &ref) == TGL_OK && ref.kind == TGL_MREF_IMAGE && ref.id == 7001 && ref.size_hint == 4000000);
+    CHECK(tgl_chats_message_image_thumb(g_s, 0, &ref) == TGL_OK && ref.kind == TGL_MREF_VIDEO_THUMB && strcmp(ref.thumb_type, "m") == 0);
+    CHECK(tgl_image_thumb_jpeg(&m, &jp, &jn) == TGL_OK && jn > 100);
+    free(jp);
+    CHECK(tgl_chats_message_video(g_s, 0, &ref) == TGL_ERR_ARG && tgl_chats_message_voice(g_s, 0, &ref) == TGL_ERR_ARG);
+    CHECK(tgl_chats_message_at(g_s, 1, &m) && m.has_video && !m.has_image && m.video_w == 640 && m.video_h == 360 && m.video_size == 555555);
+    CHECK(tgl_chats_message_video(g_s, 1, &ref) == TGL_OK && ref.id == 8001 && ref.access_hash == 8002 && ref.dc_id == 4 &&
+          ref.size_hint == 555555);
+    CHECK(tgl_chats_message_video_thumb(g_s, 1, &ref) == TGL_OK && ref.id == 7001 && ref.dc_id == 2);    /* the original's */
+    CHECK(tgl_chats_message_image(g_s, 1, &ref) == TGL_ERR_ARG && tgl_chats_message_image(g_s, 9, &ref) == TGL_ERR_ARG);
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
+    t2 = tgl_chats_new(g_c); t3 = tgl_chats_new(g_c);
+    CHECK(t2 && t3 && tgl_chats_import(t3, e, en) == TGL_OK);
+    free(e);
+    CHECK(tgl_chats_export(t3, &e, &en) == TGL_OK && tgl_chats_import(t2, e, en) == TGL_OK &&
+          tgl_chats_export(t2, &e2, &en2) == TGL_OK && en == en2 && memcmp(e, e2, en) == 0);
+    CHECK(tgl_chats_open(t2, U(5001)) == TGL_OK && tgl_chats_message_image(t2, 0, &ref) == TGL_OK && ref.id == 7001 &&
+          tgl_chats_message_video(t2, 1, &ref) == TGL_OK && ref.id == 8001);
+    tgl_chats_free(t2); tgl_chats_free(t3);
+    free(e); free(e2);
+    for (i = 0; i < n; i++) {
+        tgl_chats *t = tgl_chats_new(g_c);
+        CHECK(t && tgl_chats_import(t, snap, i) != TGL_OK && store_empty(t));
+        tgl_chats_free(t);
+    }
+    for (b = 1; b <= 8; b++) {
+        size_t bn = build_snap11(bad, b);
+        t2 = tgl_chats_new(g_c);
+        CHECK(t2 && tgl_chats_import(t2, bad, bn) != TGL_OK && store_empty(t2));
+        tgl_chats_free(t2);
+    }
+    {
+        uint64_t x = 0x9E3779B97F4A7C15ull;
+        unsigned long iters = 0, ok = 0;
+        while (iters < 20000) {
+            tgl_chats *t = tgl_chats_new(g_c);
+            int k, flips = 1 + (int)(x % 3);
+            memcpy(bad, snap, n);
+            for (k = 0; k < flips; k++) {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                bad[x % n] = (uint8_t)(x >> 33);
+            }
+            CHECK(t != NULL);
+            if (tgl_chats_import(t, bad, n) == TGL_OK) {
+                ok++;
+                (void)tgl_chats_open(t, U(5001));
+                for (i = 0; i < tgl_chats_message_count(t); i++)
+                    if (tgl_chats_message_at(t, i, &m)) {
+                        (void)tgl_chats_message_image(t, i, &ref);
+                        (void)tgl_chats_message_image_thumb(t, i, &ref);
+                        (void)tgl_chats_message_video(t, i, &ref);
+                    }
+            } else {
+                CHECK(store_empty(t));
+            }
+            tgl_chats_free(t);
+            iters++;
+        }
+        printf("file snapshot fuzz: %lu mutations, %lu accepted\n", iters, ok);
+    }
+    /* the limits asked before decoding */
+    CHECK(tgl_image_decode_ok(TGL_IMAGE_JPEG, 6000, 4000, 0) && !tgl_image_decode_ok(TGL_IMAGE_JPEG, 6000, 4000, 1) &&
+          tgl_image_decode_ok(TGL_IMAGE_JPEG, 4032, 3024, 1) && tgl_image_decode_ok(TGL_IMAGE_PNG, 4096, 3072, 0) &&
+          !tgl_image_decode_ok(TGL_IMAGE_PNG, 6000, 4000, 0) && !tgl_image_decode_ok(TGL_IMAGE_JPEG, 20000, 10, 0) &&
+          !tgl_image_decode_ok(TGL_IMAGE_OTHER, 100, 100, 0) && !tgl_image_decode_ok(TGL_IMAGE_WEBP, 4000, 4000, 0) &&
+          !tgl_image_decode_ok(TGL_IMAGE_JPEG, 0, 10, 0));
     teardown();
 }
 
@@ -1341,7 +1489,7 @@ static void test_snapshot_v7_sticker(void)
         CHECK(t3 && tgl_chats_import(t3, snap, n) == TGL_OK && tgl_chats_export(t3, &e, &en) == TGL_OK);
         t2 = tgl_chats_new(g_c);
         CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
-        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 10);
+        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 16);
         CHECK(tgl_chats_open(t2, U(5001)) == TGL_OK && tgl_chats_message_at(t2, 0, &m) && m.has_sticker && strcmp(m.sticker_set, "cats") == 0);
         tgl_chats_free(t2); tgl_chats_free(t3);
         free(e); free(e2);
@@ -1436,7 +1584,7 @@ static void test_snapshot_v4_voice(void)
         CHECK(t3 && tgl_chats_import(t3, snap, n) == TGL_OK && tgl_chats_export(t3, &e, &en) == TGL_OK);
         t2 = tgl_chats_new(g_c);
         CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
-        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 10);
+        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 16);
         tgl_chats_free(t2); tgl_chats_free(t3);
         free(e); free(e2);
     }
@@ -1651,7 +1799,7 @@ static void test_photo_pending_and_snapshot(void)
     b = tgl_chats_send_photo_begin(g_s, big, bn, "second");
     c3 = tgl_chats_send_photo_begin(g_s, big, bn, "third");
     CHECK(b > 0 && c3 > 0 && a != b && b != c3);
-    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 10);
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
     t2 = tgl_chats_new(g_c);
     CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK && en == en2 && memcmp(e, e2, en) == 0);
     CHECK(tgl_chats_open(t2, U(5001)) == TGL_OK);
@@ -1765,7 +1913,7 @@ static void test_reply_pending(void)
     CHECK(tgl_chats_reply_preview(g_s, U(5000), 10, &pv) == TGL_REPLY_UNKNOWN);   /* history not loaded: not in any cache */
     CHECK(tgl_chats_reply_preview(g_s, U(5000), 0, &pv) == TGL_REPLY_GONE);
     CHECK(tgl_chats_reply_fetch(g_s) == 0);                               /* nothing loaded, nothing to ask */
-    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 10);
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
     t2 = tgl_chats_new(g_c);
     CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_open(t2, U(5000)) == TGL_OK);
     CHECK(tgl_chats_message_at(t2, 0, &m) && m.local_id == a && m.reply_to_id == 10 && m.send_state == TGL_SEND_FAILED);
@@ -1821,6 +1969,41 @@ static void test_saved_rules(void)
 
 /* ------------------------------------------------------------ notification events */
 static void feed(tgl_value *m, int pts, tgl_value *users) { apply(upd_new(m, pts, users)); }
+
+static void test_notify_events(void);
+
+/* Album number of a received message: in the view, and kept by a snapshot (version 15; a version 1 file has none). */
+static void test_album_snapshot(void)
+{
+    static uint8_t snap[8192];
+    tgl_dialog_view d;
+    tgl_chats *t2;
+    tgl_value *m;
+    uint8_t *e = NULL;
+    size_t en = 0, n, i;
+    int found = 0;
+    setup();
+    n = build_snap(snap, SELF, 0, 1);
+    CHECK(tgl_chats_import(g_s, snap, n) == TGL_OK);
+    CHECK(tgl_chats_dialog_at(g_s, 1, &d) && d.peer.id == 5000 && d.last.grouped_id == 0);
+    m = msg(20, 5000, 0, 2000, "one");
+    CHECK(tgl_v_set(m, "grouped_id", tgl_v_int(777777777777LL)) == TGL_OK);
+    apply(upd_new(m, 0, NULL));
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
+    t2 = tgl_chats_new(g_c);
+    CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK);
+    for (i = 0; i < tgl_chats_dialog_count(t2); i++) {
+        CHECK(tgl_chats_dialog_at(t2, i, &d));
+        if (d.peer.id != 5000)
+            CHECK(d.last.grouped_id == 0);
+        else
+            found = d.last.id == 20 && d.last.grouped_id == 777777777777LL;
+    }
+    CHECK(found);
+    tgl_chats_free(t2);
+    free(e);
+    teardown();
+}
 
 static void test_notify_events(void)
 {
@@ -1972,6 +2155,35 @@ static void test_notify_rules(void)
     teardown();
 }
 
+/* Shared media: a hostile Message never crashes the parser or gets listed, and the lists ignore a chat that is not theirs. */
+static void test_shared_bounds(void)
+{
+    tgl_shared_state st;
+    tgl_shared_item it;
+    tgl_message_view v;
+    tgl_media_ref ref;
+    tgl_peer p = { TGL_PEER_USER, 12345 };
+    size_t at = 0;
+    int c;
+    setup();
+    CHECK(tgl_chats_shared_state(g_s, p, TGL_SHARED_MEDIA, &st) == 0 && st.total == -1);
+    CHECK(tgl_chats_shared_load(g_s, p, TGL_SHARED_MEDIA, 0) == TGL_ERR_ARG);          /* a chat the store does not know */
+    CHECK(tgl_chats_shared_counters(g_s, p) == TGL_ERR_ARG);
+    for (c = -1; c <= TGL_SHARED_CATS; c++) {
+        CHECK(tgl_chats_shared_at(g_s, p, c, 0, &it) == 0);
+        CHECK(tgl_chats_shared_load(g_s, p, c, 1) == TGL_ERR_ARG);
+    }
+    CHECK(tgl_chats_shared_index(g_s, p, 1, &at) == 0);
+    CHECK(tgl_chats_message_at(g_s, TGL_SHARED_BASE, &v) == 0);
+    CHECK(tgl_chats_message_at(g_s, TGL_SHARED_BASE + (size_t)TGL_SHARED_CATS * TGL_SHARED_MAX + 7, &v) == 0);
+    CHECK(tgl_chats_message_at(g_s, (size_t)-1, &v) == 0);
+    CHECK(tgl_chats_message_photo(g_s, TGL_SHARED_BASE + 5, 100, 100, &ref, NULL, NULL) == TGL_ERR_ARG);
+    CHECK(tgl_chats_message_voice(g_s, (size_t)-1, &ref) == TGL_ERR_ARG);
+    CHECK(tgl_chats_message_video_thumb(g_s, TGL_SHARED_BASE, &ref) == TGL_ERR_ARG);
+    tgl_chats_shared_close(g_s, p);
+    teardown();
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -1983,17 +2195,20 @@ int main(void)
     test_stress_and_caps();
     test_min_users();
     test_saved_messages();
+    test_shared_bounds();
     test_snapshot();
     test_photo_snapshot();
     test_snapshot_v3();
     test_snapshot_v4_voice();
     test_snapshot_v6_video();
+    test_snapshot_v11_files();
     test_snapshot_v7_sticker();
     test_snapshot_v8_archive();
     test_jpeg_sanitize();
     test_photo_pending_and_snapshot();
     test_snapshot_old_versions();
     test_reply_pending();
+    test_album_snapshot();
     test_deleted_events();
     test_saved_rules();
     test_notify_events();

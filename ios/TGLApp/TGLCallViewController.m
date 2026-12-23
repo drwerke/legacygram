@@ -2,7 +2,10 @@
  * Copyright (C) 2026 Legacygram contributors */
 /* TGLCallViewController.m: see TGLCallViewController.h. Frames, no Auto Layout (iOS 6). */
 #import "TGLCallViewController.h"
+#import "TGLAudio.h"
 #import "TGLCalls.h"
+#import "TGLCallVideoView.h"
+#import "TGLSplitViewController.h"
 #import "TGLEmojiText.h"
 #import "TGLImages.h"
 #import "TGLTheme.h"
@@ -20,6 +23,9 @@
     UIButton *_accept, *_decline, *_hangup, *_mute, *_speaker, *_back;
     TGLAvatarSource *_source;
     NSTimer *_timer;
+    TGLCallVideoView *_remote;                                  /* the other side's picture, behind everything; made when first needed */
+    UIButton *_camera, *_flip, *_acceptVideo;
+    BOOL _videoMode, _visible;
 }
 
 - (void)loadView
@@ -98,6 +104,15 @@
     [self.view addSubview:_decline];
     [self.view addSubview:_hangup];
     [self.view addSubview:_mute];
+    _camera = [TGLTheme buttonWithStyle:TGLButtonGrey title:NSLocalizedString(@"call.camera", nil)];
+    _flip = [TGLTheme buttonWithStyle:TGLButtonGrey title:NSLocalizedString(@"call.switch", nil)];
+    _acceptVideo = [TGLTheme buttonWithStyle:TGLButtonGreen title:NSLocalizedString(@"call.accept.video", nil)];
+    [_camera addTarget:self action:@selector(cameraTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_flip addTarget:self action:@selector(flipTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_acceptVideo addTarget:self action:@selector(acceptVideoTapped) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_camera];
+    [self.view addSubview:_flip];
+    [self.view addSubview:_acceptVideo];
     _source = [[TGLAvatarSource alloc] init];
     _source.changed = ^{ [weak refresh]; };
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(refresh) name:TGLCallDidChangeNotification object:nil];
@@ -109,6 +124,7 @@
     [super viewWillAppear:animated];
     [_timer invalidate];
     _timer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(refresh) userInfo:nil repeats:YES];
+    _visible = YES;
     [self refresh];
 }
 
@@ -116,6 +132,8 @@
 {
     [_timer invalidate];
     _timer = nil;
+    _visible = NO;
+    _remote.drawing = NO;                                       /* the display link would keep the view alive */
     [super viewWillDisappear:animated];
 }
 
@@ -132,6 +150,9 @@
 - (void)muteTapped { [[TGLCalls shared] setMuted:![TGLCalls shared].current.muted]; }
 - (void)speakerTapped { [TGLCalls shared].speakerOn = ![TGLCalls shared].speakerOn; }
 - (void)backTapped { [[TGLCalls shared] minimize]; }
+- (void)cameraTapped { [TGLCalls shared].cameraOn = ![TGLCalls shared].cameraOn; }
+- (void)flipTapped { [[TGLCalls shared] switchCamera]; }
+- (void)acceptVideoTapped { [[TGLCalls shared] acceptWithVideo]; }
 
 - (void)emojiTapped
 {
@@ -167,7 +188,7 @@
     switch (s.phase) {
     case TGLCallPhaseCalling:    return NSLocalizedString(@"call.status.calling", nil);
     case TGLCallPhaseRingingOut: return NSLocalizedString(@"call.status.ringing", nil);
-    case TGLCallPhaseRingingIn:  return NSLocalizedString(@"call.status.incoming", nil);
+    case TGLCallPhaseRingingIn:  return s.video ? NSLocalizedString(@"call.status.incoming.video", nil) : NSLocalizedString(@"call.status.incoming", nil);
     case TGLCallPhaseConnecting: return NSLocalizedString(@"call.status.connecting", nil);
     case TGLCallPhaseActive: {
         NSInteger t = s.duration + (NSInteger)[[NSDate date] timeIntervalSinceDate:s.published];
@@ -202,6 +223,8 @@
             }
         }
     }
+    if ([TGLCalls shared].videoOff) { *colour = [UIColor colorWithRed:1 green:0.8 blue:0.4 alpha:1]; return [TGLCalls shared].videoOffCameraOnly ? NSLocalizedString(@"call.video.camera_off", nil) : NSLocalizedString(@"call.video.off", nil); }
+    if ([TGLCalls shared].videoPaused) { *colour = [UIColor colorWithRed:1 green:0.8 blue:0.4 alpha:1]; return NSLocalizedString(@"call.video.paused", nil); }
     if (s.peerMuted) { *colour = [UIColor colorWithWhite:0.85 alpha:1]; return NSLocalizedString(@"call.peer.muted", nil); }
     if (s.peerLowBattery) { *colour = [UIColor colorWithRed:1 green:0.8 blue:0.4 alpha:1]; return NSLocalizedString(@"call.peer.battery", nil); }
     return NSLocalizedString(@"call.status.connected", nil);
@@ -232,15 +255,41 @@
     _accept.hidden = _decline.hidden = !ringingIn;
     _hangup.hidden = !live || s.phase == TGLCallPhaseIdle;
     _mute.hidden = !(s.phase == TGLCallPhaseConnecting || s.phase == TGLCallPhaseActive);
-    _speaker.hidden = _mute.hidden;
+    _speaker.hidden = _mute.hidden || !TGLAudioHasEarpiece();
     _back.hidden = !live || s.phase == TGLCallPhaseIdle;
     [_mute setTitle:s.muted ? NSLocalizedString(@"call.unmute", nil) : NSLocalizedString(@"call.mute", nil) forState:UIControlStateNormal];
     [_speaker setTitle:[TGLCalls shared].speakerOn ? NSLocalizedString(@"call.earpiece", nil) : NSLocalizedString(@"call.speaker", nil) forState:UIControlStateNormal];
+    _acceptVideo.hidden = !(ringingIn && s.video);
+    _camera.hidden = _mute.hidden;
+    [_camera setTitle:[TGLCalls shared].cameraOn ? NSLocalizedString(@"call.camera.off", nil) : NSLocalizedString(@"call.camera", nil) forState:UIControlStateNormal];
+    [self refreshVideoFor:s ended:ended];
     if (s.peerID) {
         [_source setPeerType:TGLPeerTypeUser peerID:s.peerID photoID:s.photoID points:kAvatar];
         _avatar.image = _source.image ? _source.image : [TGLTheme avatarWithInitials:s.initials userID:s.peerID size:kAvatar];
     }
     [self.view setNeedsLayout];
+}
+
+/* The pictures: the other side full screen, ours in a corner. */
+- (void)refreshVideoFor:(TGLCallSnapshot *)s ended:(BOOL)ended
+{
+    TGLCalls *calls = [TGLCalls shared];
+    BOOL remote = !ended && calls.remoteVideo;
+    UIView *mine = ended ? nil : calls.localPreview;
+    if (remote && !_remote) {
+        _remote = [[TGLCallVideoView alloc] initWithFrame:self.view.bounds];
+        _remote.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self.view insertSubview:_remote atIndex:0];
+    }
+    _remote.hidden = !remote;
+    _remote.drawing = remote && _visible;
+    if (mine && mine.superview != self.view) {
+        if (_remote) [self.view insertSubview:mine aboveSubview:_remote]; else [self.view insertSubview:mine atIndex:0];
+    }
+    _videoMode = remote || mine != nil;
+    _avatar.hidden = _videoMode;
+    if (_videoMode) _hint.text = @"";
+    _flip.hidden = !(mine && calls.canSwitchCamera && !_camera.hidden);
 }
 
 /* ---- layout ---- */
@@ -257,6 +306,7 @@
     _back.frame = CGRectMake(12, 24, 78, 32);
     _avatar.frame = CGRectMake(floor((w - kAvatar) / 2), y, kAvatar, kAvatar);
     y += kAvatar + 8 + floor(extra * 0.1);
+    if (_videoMode) y = 60;                                      /* no avatar: the words sit at the top, under Back */
     _name.frame = CGRectMake(x, y, col, 32);
     y += 33;
     _status.frame = CGRectMake(x, y, col, 22);
@@ -266,6 +316,16 @@
     _emoji.frame = CGRectMake(x, y, col, 46);
     y += 48;
     _hint.frame = CGRectMake(x, y, col, 32);
+    if (_videoMode) _emoji.frame = CGRectMake(x, by - rowH - gap - 48, col, 40);     /* out of the face of the other side */
+    {
+        CGFloat pw = TGLIsPad() ? 160 : 72, ph = TGLIsPad() ? (w > h ? 120 : 213) : 96;
+        UIView *mine = [TGLCalls shared].localPreview;
+        if (mine.superview == self.view) {
+            mine.frame = CGRectMake(w - pw - 10, 24, pw, ph);
+            [mine setNeedsLayout];                               /* its picture follows the orientation */
+        }
+        _flip.frame = CGRectMake(w - pw - 10, 24 + ph + 6, pw, 32);
+    }
     if (!_accept.hidden) {
         bw = floor((col - gap) / 2);
         _decline.frame = CGRectMake(x, by, bw, bh);
@@ -273,8 +333,14 @@
     }
     _hangup.frame = CGRectMake(x, by, col, bh);
     bw = floor((col - gap) / 2);
-    _mute.frame = CGRectMake(x, by - rowH - gap, bw, rowH);
-    _speaker.frame = CGRectMake(x + bw + gap, by - rowH - gap, bw, rowH);
+    _acceptVideo.frame = CGRectMake(x, by - bh - gap, col, bh);
+    {
+        int n = TGLAudioHasEarpiece() ? 3 : 2;                    /* no earpiece: no Speaker button, the other two share the row */
+        bw = floor((col - (n - 1) * gap) / n);
+        _mute.frame = CGRectMake(x, by - rowH - gap, bw, rowH);
+        _speaker.frame = CGRectMake(x + bw + gap, by - rowH - gap, bw, rowH);
+        _camera.frame = CGRectMake(x + (n - 1) * (bw + gap), by - rowH - gap, bw, rowH);
+    }
 }
 
 @end

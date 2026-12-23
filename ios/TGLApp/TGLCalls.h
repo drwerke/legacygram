@@ -43,6 +43,8 @@ typedef NS_ENUM(NSInteger, TGLCallNet) { TGLCallNetConnecting, TGLCallNetConnect
 @property (nonatomic, readonly) NSInteger duration;                  /* seconds of conversation at `published` (Active, Ended) */
 @property (nonatomic, readonly, strong) NSDate *published;
 @property (nonatomic, readonly) TGLCallNet net;                      /* real state of the voice path (Connecting, Active) */
+@property (nonatomic, readonly) BOOL video;                          /* the call was placed as a video call */
+@property (nonatomic, readonly) BOOL camera, peerCamera;             /* our camera is on; the other side said its camera is on */
 @property (nonatomic, readonly) NSUInteger revision;
 @end
 
@@ -59,6 +61,15 @@ extern NSString *const TGLCallLogDidChangeNotification;              /* the call
 - (BOOL)canCallPeer:(TGLPeer *)peer;
 /* Starts an outgoing call and shows the call screen at once. Ignored while another call exists (its screen is brought back). */
 - (void)startCallToPeer:(TGLPeer *)peer;
+- (void)startVideoCallToPeer:(TGLPeer *)peer;            /* the same with our camera on from the start */
+- (void)acceptWithVideo;
+@property (nonatomic, assign) BOOL cameraOn;             /* during a call: turn our picture on or off */
+@property (nonatomic, readonly) BOOL canSwitchCamera;    /* two cameras */
+- (void)switchCamera;
+@property (nonatomic, readonly, strong) UIView *localPreview;   /* what our camera sees, nil while it is off */
+/* The picture of the other side is there, and the governor's "video off". Both false without video. */
+@property (nonatomic, readonly) BOOL remoteVideo, videoOff, videoOffCameraOnly;
+@property (nonatomic, readonly) BOOL videoPaused;        /* bad network: video waits and comes back by itself */
 - (void)accept;
 - (void)hangup;                              /* decline while ringing, cancel while calling, hang up otherwise */
 - (void)setMuted:(BOOL)muted;
@@ -86,6 +97,7 @@ extern NSString *const TGLCallLogDidChangeNotification;              /* the call
 - (void)loadMoreLog;
 - (void)deleteLogEntry:(TGLCallLogEntry *)entry;                     /* for us only */
 - (void)markLogSeen;                                                 /* the tab was opened: the badge goes */
-/* A small white telephone receiver for bars and buttons (alpha mask drawn in code, no asset). */
+/* A small telephone receiver, engraved as in iOS 6 bars, for bars and buttons (alpha mask drawn in code, no asset). */
 + (UIImage *)receiverGlyphWithSize:(CGFloat)points color:(UIColor *)color;
++ (UIImage *)cameraGlyphWithSize:(CGFloat)points color:(UIColor *)color;       /* the video call button */
 @end

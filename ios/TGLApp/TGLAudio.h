@@ -10,6 +10,10 @@ dispatch_queue_t TGLAudioQueue(void);
 /* Audio route helpers (queue or main thread). YES when the output is not the phone's own speaker or receiver (headphones, a
  * Bluetooth device, AirPlay, a car dock). */
 BOOL TGLAudioRouteIsExternal(void);
+/* Only an iPhone has an earpiece: on an iPad or iPod touch a call always uses the loudspeaker (or headphones). */
+BOOL TGLAudioHasEarpiece(void);
+/* Where the sound goes, for the diagnostics: 0 nowhere, 1 earpiece, 2 loudspeaker, 3 something external. */
+int TGLAudioRouteCode(void);
 
 /* The microphone question, shared by the voice recorder and the calls. Main thread; the completion runs on the main thread, exactly
  * once. iOS 7 and later have a permission API (reached through the runtime: it is not in the iOS 6 SDK); on iOS 6 there is none, the

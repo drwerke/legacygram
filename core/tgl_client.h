@@ -47,13 +47,30 @@ typedef struct {
     /* Tests only: when override_host is set, DC n is reached at override_host:override_port + n and
      * override_key replaces the embedded RSA keys; addresses received from the server are ignored. */
     const char *override_host; int override_port; const tgl_rsa_key *override_key;
+    /* A lone -404 on a saved key is usually a passing server-side fault: a fresh connection works a moment later. With
+     * reject_strikes > 1, a logged-in client answers TGL_ERR_TRANSPORT (retry with a growing delay) until that many -404 came in
+     * a row, with no authenticated answer between them, AND at least reject_window_ms passed since the first; only then
+     * TGL_ERR_KEY_REJECTED, after which the count starts again. 0 or 1: every -404 is reported at once. Keys are kept always. */
+    int reject_strikes, reject_window_ms;
 } tgl_client_config;
 
 typedef struct tgl_client tgl_client;
 
+#define TGL_REJECT_STRIKES   5
+#define TGL_REJECT_WINDOW_MS 20000
+
+/* How often the transport said -404, and in which phase (for the diagnostics; counts only). */
+enum { TGL_REJECT_CONNECT, TGL_REJECT_SESSION, TGL_REJECT_MEDIA, TGL_REJECT_SHOWN, TGL_REJECT_COUNT };
+/* Returns the counts since the last call and zeroes them. Home client: its media connections are included. */
+void tgl_client_reject_stats_take(tgl_client *c, unsigned out[TGL_REJECT_COUNT]);
+
 /* schema_text: contents of schema/api.tl (parsed, not retained). NULL on error (reason in err). */
 tgl_client *tgl_client_new(const tgl_client_config *cfg, const char *schema_text, size_t schema_len, char *err, size_t errn);
 void tgl_client_free(tgl_client *c);
+/* The storage of the config, with the environment prefix: small secrets of other modules. load: as tgl_storage. save: 1 on success. */
+int tgl_client_blob_load(const tgl_client *c, const char *name, uint8_t *buf, size_t cap, size_t *n);
+int tgl_client_blob_save(const tgl_client *c, const char *name, const uint8_t *buf, size_t n);
+void tgl_client_blob_remove(const tgl_client *c, const char *name);
 const tgl_schema *tgl_client_schema(const tgl_client *c);
 
 /* Looks at the stored state blob of an environment WITHOUT creating a client (used to choose the server at the first launch).
@@ -79,6 +96,10 @@ int tgl_client_call(tgl_client *c, const tgl_value *q, int timeout_ms, tgl_value
 const tgl_rpc_error *tgl_client_last_rpc_error(const tgl_client *c);
 /* Pumps incoming messages for up to timeout_ms and keeps the connection alive (ping every 60 s). */
 int tgl_client_poll(tgl_client *c, int timeout_ms);
+/* fd: a non-blocking pipe or socket the front end writes to when it has work for the client thread, -1 for none (default). With
+ * it, tgl_client_poll returns early: when fd becomes readable (the bytes are drained here), and shortly after messages from
+ * the server were handled. So the poll can be long, without delaying either. The front end keeps ownership of fd. */
+void tgl_client_set_wake_fd(tgl_client *c, int fd);
 /* Background policy (client thread). on = 1: the app is suspended most of the time and the connection is kept only for wake-ups:
  * pings every 10 minutes and a disconnect delay of 15 minutes (the server must not drop us between two wake-ups). on = 0:
  * foreground, ping every 60 s, delay 75 s. The next ping is due at once, so the server learns the new delay.

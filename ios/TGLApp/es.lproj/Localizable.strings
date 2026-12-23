@@ -628,6 +628,7 @@
 /* English: Cancel editing */
 "a11y.edit.cancel" = "Cancelar edición";
 "chat.menu.reply" = "Responder";
+"chat.menu.open" = "Abrir";
 "chat.reply.deleted" = "Mensaje eliminado";
 "chat.reply.loading" = "Cargando...";
 "chat.reply.far" = "El mensaje original está demasiado atrás.";
@@ -865,6 +866,7 @@
 "diag.wbdisarmed" = "Dejado sin armar por el presupuesto de activaciones";
 /* English: Reconnects in background */
 "diag.reconnect" = "Reconexiones en segundo plano";
+"diag.key404" = "Servidor -404 (al conectar / conectado / imágenes / mostrados)";
 /* English: Watcher armed */
 "diag.arm" = "Watcher armado";
 /* English: Events received */
@@ -916,6 +918,11 @@
 /* English: Test notification */
 "notifications.test" = "Notificación de prueba";
 /* English: Copy report */
+"diag.call" = "Última llamada";
+"diag.disabled" = "El diagnóstico está desactivado. No se registra nada y los datos anteriores se han borrado.";
+"diag.turnoff" = "Desactivar";
+"diag.turnon" = "Activar";
+"diag.testbutton" = "Prueba";
 "diag.copy" = "Copiar informe";
 /* English: Reset */
 "diag.reset" = "Restablecer";
@@ -948,7 +955,7 @@
 /* English: The voice message cannot be loaded without a connection. */
 "chat.voice.offline" = "El mensaje de voz no se puede cargar sin conexión.";
 /* English: Take Photo */
-"chat.photo.take" = "Hacer foto";
+"chat.photo.take" = "Hacer foto o vídeo";
 /* English: Choose from Library */
 "chat.photo.library" = "Elegir de la fototeca";
 /* English: Legacygram has no access to the camera. You can allow it in Settings > Privacy > Camera. */
@@ -995,6 +1002,7 @@
 /* Language override (Settings > Language) */
 /* English: Language */
 "settings.language" = "Idioma";
+"settings.gif.autoplay" = "Reproducir GIF solos";
 /* English: System */
 "language.system" = "Sistema";
 /* English: Language */
@@ -1008,7 +1016,7 @@
 /* English: Licences */
 "licenses.title" = "Licencias";
 /* English: Legacygram is free software: you can redistribute it and modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License or (at your option) any later version, with an additional permission to link with OpenSSL. It comes with no warranty. The source code is available from the project page.\n\nOpenSSL 1.1.1: OpenSSL and SSLeay licences.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause with patent grant, © Google Inc.\n\nEmoji graphics: Twemoji, CC-BY 4.0, © Twitter, Inc. and other contributors, © Jason Sofonia and Justine De Caires. Resized and repacked.\n\nEmoji data: © Unicode, Inc., Unicode License v3.\n\nCall key emoji list: from the Telegram clients (GPL).\n\nzlib: © Jean-loup Gailly and Mark Adler. */
-"licenses.body" = "Legacygram es software libre: puedes redistribuirlo y modificarlo bajo los términos de la Licencia Pública General de GNU publicada por la Free Software Foundation, ya sea la versión 3 de la licencia o (a tu elección) cualquier versión posterior, con un permiso adicional para enlazar con OpenSSL. Se distribuye sin ninguna garantía. El código fuente está disponible en la página del proyecto.\n\nOpenSSL 1.1.1: licencias OpenSSL y SSLeay.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause con concesión de patentes, © Google Inc.\n\nGráficos de emojis: Twemoji, CC-BY 4.0, © Twitter, Inc. y otros colaboradores, © Jason Sofonia y Justine De Caires. Redimensionados y reempaquetados.\n\nDatos de emojis: © Unicode, Inc., Unicode License v3.\n\nLista de emojis de la clave de llamada: de los clientes de Telegram (GPL).\n\nzlib: © Jean-loup Gailly y Mark Adler.";
+"licenses.body" = "Legacygram es software libre: puedes redistribuirlo y modificarlo bajo los términos de la Licencia Pública General de GNU publicada por la Free Software Foundation, ya sea la versión 3 de la licencia o (a tu elección) cualquier versión posterior, con un permiso adicional para enlazar con OpenSSL. Se distribuye sin ninguna garantía. El código fuente está disponible en la página del proyecto.\n\nOpenSSL 1.1.1: licencias OpenSSL y SSLeay.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause con concesión de patentes, © Google Inc.\n\nlibvpx (VP8): BSD 3-clause with patent grant, © 2010 The WebM Project authors.\n\nFFmpeg 7.1.6 (libavcodec y libavutil, solo los decodificadores H.264 y HEVC): GNU LGPL 2.1 o posterior, © los desarrolladores de FFmpeg.\n\nGráficos de emojis: Twemoji, CC-BY 4.0, © Twitter, Inc. y otros colaboradores, © Jason Sofonia y Justine De Caires. Redimensionados y reempaquetados.\n\nDatos de emojis: © Unicode, Inc., Unicode License v3.\n\nLista de emojis de la clave de llamada: de los clientes de Telegram (GPL).\n\nzlib: © Jean-loup Gailly y Mark Adler.";
 
 /* Calls */
 "a11y.chat.call" = "Llamada de voz";
@@ -1049,6 +1057,15 @@
 "call.peer.battery" = "La batería de la otra persona está baja";
 "call.audio.failed" = "No se pudo iniciar el sonido. La llamada ha terminado.";
 "call.banner" = "Toca para volver a la llamada";
+"call.camera" = "Cámara";
+"call.camera.off" = "Parar vídeo";
+"call.switch" = "Girar";
+"call.accept.video" = "Responder con vídeo";
+"call.status.incoming.video" = "Videollamada entrante";
+"call.video.off" = "Vídeo desactivado: el dispositivo no puede con él";
+"call.video.camera_off" = "Cámara desactivada: el dispositivo no puede con ella";
+"call.video.paused" = "Vídeo en pausa: red débil";
+"a11y.chat.videocall" = "Videollamada";
 "call.end.duration" = "Llamada finalizada, %@";
 "svc.call.out" = "Llamada saliente";
 "svc.call.in" = "Llamada entrante";
@@ -1064,3 +1081,308 @@
 "calls.incoming" = "Llamada entrante";
 "calls.empty" = "Sin llamadas recientes";
 "calls.empty.missed" = "Sin llamadas perdidas";
+
+
+/* iPad: right side with no chat open */
+"split.placeholder" = "Selecciona un chat para empezar a escribir";
+/* Photos sent as files, and videos tried beyond the sure limits */
+"file.image.too_big" = "Esta imagen es demasiado grande para mostrarse en este dispositivo.";
+"file.image.net" = "No se pudo descargar la imagen. Comprueba la conexión e inténtalo de nuevo.";
+"file.image.failed" = "No se pudo abrir la imagen.";
+"diag.video.try" = "Vídeos probados más allá de los límites seguros";
+"diag.video.ok" = "Vídeos probados reproducidos";
+"diag.video.fail" = "Vídeos probados no reproducidos";
+"diag.video.classes" = "Tipos de vídeo reproducibles / no";
+/* English: Videos played by the hardware decoder */
+"diag.video.hw" = "Vídeos reproducidos por el descodificador de hardware";
+/* English: Videos played by the CPU decoder */
+"diag.video.sw" = "Vídeos reproducidos por el descodificador de la CPU";
+/* English: CPU decoder, average time per picture */
+"diag.video.swtime" = "Descodificador de la CPU, tiempo medio por fotograma";
+/* English: CPU decoder, pictures left out / decoded */
+"diag.video.swdrop" = "Descodificador de la CPU, fotogramas omitidos / descodificados";
+
+/* Sticker picker */
+"stickers.recent" = "Stickers recientes";
+"stickers.favourites" = "Favoritos";
+"stickers.empty_recent" = "Aún no has usado stickers.";
+"stickers.empty_faved" = "No hay stickers favoritos.";
+"stickers.empty_sets" = "Aún no tienes packs de stickers. Toca un sticker recibido para añadir su pack.";
+"stickers.empty_set" = "Este pack está vacío.";
+"stickers.offline" = "Los stickers no están disponibles sin conexión.";
+"stickers.retry" = "Reintentar";
+"stickers.add" = "Añadir stickers";
+"stickers.added" = "Stickers añadidos.";
+"stickers.animated" = "Sticker animado";
+"a11y.stickers" = "Stickers";
+"a11y.keyboard" = "Teclado";
+"error.stickers_forbidden" = "En este chat no se permiten stickers.";
+"wallpaper.title" = "Fondo de chat";
+"wallpaper.library" = "Elegir de la fototeca";
+"wallpaper.set" = "Definir";
+"wallpaper.preview" = "Vista previa";
+"wallpaper.item" = "Fondo %ld";
+"wallpaper.sample.date" = "Hoy";
+"wallpaper.sample.in" = "¿Qué tal queda?";
+"wallpaper.sample.out" = "¡Me gusta!";
+
+
+/* shared media of a chat (profile) */
+"shared.media" = "Fotos y vídeos";
+"shared.files" = "Archivos";
+"shared.voice" = "Mensajes de voz y vídeo";
+"shared.music" = "Música";
+"shared.links" = "Enlaces";
+"shared.show" = "Mostrar en el chat";
+"shared.offline" = "El contenido compartido no está disponible sin conexión.";
+"shared.empty" = "Todavía no hay nada.";
+"shared.loading" = "Cargando…";
+"shared.failed" = "No se ha podido cargar. Toca para reintentar.";
+"shared.file.unopenable" = "Este archivo no se puede abrir en Legacygram.";
+
+/* Received files: download, preview, open in another app. */
+"file.not_ready" = "Este archivo aún no está disponible. Vuelve a intentarlo cuando el chat se haya cargado.";
+"file.too_big" = "Los archivos de más de %@ no se pueden descargar en este dispositivo.";
+"file.no_space" = "No hay espacio suficiente: se necesitan %@ para este archivo y para la app que lo abra.";
+"file.net" = "No se ha podido descargar el archivo. Revisa la conexión e inténtalo de nuevo.";
+"file.disk" = "No se ha podido guardar el archivo. Puede que el almacenamiento esté lleno.";
+"file.failed" = "No se ha podido descargar el archivo.";
+"file.risky.title" = "Cuidado";
+"file.risky.body" = "Este tipo de archivo puede instalar programas o ejecutar código en el dispositivo. Ábrelo solo si confías en quien lo envió.";
+"file.risky.download" = "Descargar";
+"file.preview" = "Vista previa";
+"file.open_in" = "Abrir en…";
+"file.no_app" = "Ninguna app instalada puede abrir este tipo de archivo.";
+"viewer.decoding" = "Abriendo… %d%%";
+
+/* Seen by */
+"chat.menu.seen" = "Visto por";
+"chat.menu.listened" = "Escuchado por";
+"chat.menu.readat" = "Leído a las…";
+"seen.title" = "Visto por";
+"seen.listened.title" = "Escuchado por";
+"seen.read.title" = "Leído";
+"seen.title.count.one" = "Visto por %ld";
+"seen.title.count.other" = "Visto por %ld";
+"seen.listened.title.count.one" = "Escuchado por %ld";
+"seen.listened.title.count.other" = "Escuchado por %ld";
+"seen.empty" = "Todavía no lo ha visto nadie.";
+"seen.listened.empty" = "Todavía no lo ha escuchado nadie.";
+"seen.not_read" = "Todavía no leído.";
+"seen.too_big" = "Este grupo es demasiado grande para mostrar quién ha visto el mensaje.";
+"seen.too_old" = "Este mensaje es demasiado antiguo: la información ya no está disponible.";
+"seen.privacy.yours" = "Para ver cuándo leen otros tus mensajes, tienes que compartir tu hora de lectura (ajustes de privacidad).";
+"seen.privacy.theirs" = "Este usuario no comparte su hora de lectura.";
+"seen.retry" = "Toca para reintentar.";
+"seen.unknown" = "Desconocido";
+"seen.time.today" = "hoy %@";
+"seen.time.yesterday" = "ayer %@";
+
+/* Disappearing media */
+"secret.photo.in" = "Foto temporal";
+"secret.photo.sent" = "Foto temporal enviada";
+"secret.photo.expired" = "Foto caducada";
+"secret.video.in" = "Vídeo temporal";
+"secret.video.sent" = "Vídeo temporal enviado";
+"secret.video.expired" = "Vídeo caducado";
+"secret.voice.in" = "Mensaje de voz temporal";
+"secret.voice.sent" = "Mensaje de voz temporal enviado";
+"secret.voice.expired" = "Mensaje de voz caducado";
+"secret.round.in" = "Videomensaje temporal";
+"secret.round.sent" = "Videomensaje temporal enviado";
+"secret.round.expired" = "Videomensaje caducado";
+"secret.media.in" = "Contenido temporal";
+"secret.media.sent" = "Contenido temporal enviado";
+"secret.media.expired" = "Contenido caducado";
+"secret.once" = "Ver una vez";
+"secret.seconds" = "%ld s";
+"secret.minutes" = "%ld min";
+"secret.close" = "Cerrar";
+"secret.err.net" = "Sin conexión. No se ha abierto nada: inténtalo más tarde.";
+"secret.err.fail" = "No se puede abrir. No consta como visto.";
+"chat.video.hint" = "Mantén pulsado para grabar un videomensaje y suelta para enviar. Toca para cambiar a voz.";
+"chat.video.denied" = "Legacygram necesita la cámara y el micrófono. Puedes permitirlos en Ajustes > Privacidad.";
+"chat.video.fail" = "No se pudo grabar el vídeo.";
+"chat.video.switch" = "Cambiar de cámara";
+"video.preview.title" = "Nuevo vídeo";
+"video.unreadable" = "No se puede leer este vídeo.";
+"video.compressing" = "Comprimiendo…";
+"video.toobig" = "Este vídeo es demasiado grande (máximo 100 MB). Elige uno más corto.";
+"video.failed" = "No se pudo comprimir el vídeo.";
+"a11y.video.record" = "Grabar un videomensaje";
+"a11y.video.preview" = "Reproducir vídeo";
+"error.videos_forbidden" = "En este chat no se pueden enviar vídeos.";
+"error.round_forbidden" = "En este chat no se pueden enviar videomensajes.";
+
+/* sending files */
+"chat.attach.file" = "Archivo (original)";
+"filesend.title" = "Enviar archivo";
+"filesend.to" = "Para: %@";
+"filesend.choose_chat" = "Enviar a…";
+"filesend.remove_place" = "Quitar ubicación y fecha";
+"filesend.place_note" = "El original puede indicar dónde y cuándo se tomó. Deja esta opción activada para enviarlo sin esos datos; la calidad es la misma.";
+"filesend.too_big" = "El archivo supera los 500 MB y no se puede enviar.";
+"filesend.unreadable" = "No se puede leer el archivo.";
+"filesend.no_space" = "No hay espacio libre suficiente para preparar el archivo.";
+"filesend.cannot_strip" = "De este formato no se pueden quitar la ubicación y la fecha. Desactiva la opción para enviar el original tal cual, o cancela.";
+"filesend.not_logged_in" = "Inicia sesión primero y vuelve a abrir el archivo en Legacygram.";
+"error.files_forbidden" = "En este chat no está permitido enviar archivos.";
+
+/* albums */
+"chat.attach.album" = "Varias fotos y vídeos";
+"album.title" = "Elegir";
+"album.next" = "Siguiente";
+"album.limit" = "Máximo 10 elementos por álbum.";
+"album.empty" = "No hay fotos ni vídeos.";
+"album.review.title" = "Álbum";
+"album.review.hint" = "Toca para ver, desliza para quitar.";
+"album.item.photo" = "Foto %ld";
+"album.item.video" = "Vídeo %ld";
+"album.remove" = "Quitar";
+"album.preparing" = "Preparando %ld de %ld…";
+"album.prepare_failed" = "No se pudo preparar un elemento. No se ha enviado nada.";
+"album.video_too_big" = "Un vídeo es demasiado largo para enviarlo. No se ha enviado nada.";
+"a11y.album" = "Álbum, %ld elementos.";
+/* typing */
+"typing.text" = "escribiendo…";
+"typing.voice" = "grabando un mensaje de voz…";
+"typing.video" = "grabando un vídeo…";
+"typing.photo" = "enviando una foto…";
+"typing.file" = "enviando un archivo…";
+"typing.sendvoice" = "enviando un mensaje de voz…";
+"typing.sendvideo" = "enviando un vídeo…";
+"typing.name.text" = "%@ está escribiendo…";
+"typing.name.voice" = "%@ está grabando un mensaje de voz…";
+"typing.name.video" = "%@ está grabando un vídeo…";
+"typing.name.photo" = "%@ está enviando una foto…";
+"typing.name.file" = "%@ está enviando un archivo…";
+"typing.name.sendvoice" = "%@ está enviando un mensaje de voz…";
+"typing.name.sendvideo" = "%@ está enviando un vídeo…";
+"typing.people.count.one" = "%ld persona está escribiendo…";
+"typing.people.count.other" = "%ld personas están escribiendo…";
+
+/* drafts */
+"draft.prefix" = "Borrador:";
+
+/* pins and unread mark */
+"chat.menu.pin" = "Fijar";
+"chat.menu.unpin" = "Desfijar";
+"pin.title" = "Mensaje fijado";
+"pin.hide" = "Ocultar los mensajes fijados";
+"pin.ask" = "Fijar este mensaje";
+"pin.notify" = "Fijar y avisar a los miembros";
+"pin.silent" = "Fijar sin avisar";
+"chats.pin" = "Fijar";
+"chats.unpin" = "Desfijar";
+"chats.mark_read" = "Marcar como leído";
+"chats.mark_unread" = "Marcar como no leído";
+"chats.pin_limit" = "No puedes fijar más chats. Desfija uno primero.";
+
+/* search */
+"search.messages" = "Mensajes";
+"search.chats" = "Chats";
+"search.in_chat" = "Buscar en este chat";
+"search.older" = "Resultado anterior";
+"search.newer" = "Resultado más reciente";
+"search.latest" = "Ir a los últimos mensajes";
+"search.searching" = "Buscando…";
+"search.none" = "No se encontraron mensajes";
+"search.position" = "%ld de %ld";
+"search.wait" = "Demasiadas búsquedas. Inténtalo en %ld s.";
+"profile.search" = "Buscar mensajes";
+/* groups, channels, invite links, mentions */
+"groups.new.group" = "Nuevo grupo";
+"groups.new.channel" = "Nuevo canal";
+"groups.name.group" = "Nombre del grupo";
+"groups.name.channel" = "Nombre del canal";
+"groups.photo" = "Foto";
+"groups.photo.chosen" = "Elegida";
+"groups.photo.denied" = "Legacygram no puede leer tus fotos. Permítelo en Ajustes.";
+"groups.create" = "Crear";
+"groups.next" = "Siguiente";
+"groups.public" = "Público";
+"groups.username" = "Nombre del enlace público";
+"groups.username.ask" = "Nombre del enlace público (vacío: privado)";
+"groups.public.hint" = "Cualquiera puede encontrarlo y unirse con t.me/nombre. De 5 a 32 letras, cifras o _.";
+"groups.private.hint" = "Solo se entra con un enlace de invitación.";
+"groups.missing" = "Estas personas no se han podido añadir por sus ajustes de privacidad: %@";
+"groups.missing.link" = "Puedes enviarles el enlace de invitación:";
+"groups.link.copy" = "Copiar enlace";
+"groups.link.share" = "Compartir enlace";
+"groups.link.revoke" = "Revocar enlace";
+"groups.link.revoke.confirm" = "¿Revocar el enlace de invitación de «%@»? El enlace anterior dejará de funcionar.";
+"groups.link.sent" = "Enlace enviado.";
+"groups.manage" = "Gestionar";
+"groups.edit.name" = "Nombre";
+"groups.add" = "Añadir miembros";
+"groups.add.button" = "Añadir";
+"groups.leave" = "Salir";
+"groups.delete" = "Eliminar para todos";
+"groups.leave.confirm" = "¿Salir de «%@»?";
+"groups.delete.confirm" = "¿Eliminar «%@» para todos los miembros? No se puede deshacer.";
+"groups.members.choose" = "Miembros";
+"groups.members.nocontacts" = "No hay contactos.";
+"groups.member.profile" = "Ver perfil";
+"groups.member.promote" = "Hacer administrador";
+"groups.member.rights" = "Permisos de administrador";
+"groups.member.demote" = "Quitar administrador";
+"groups.member.remove" = "Expulsar";
+"groups.member.remove.confirm" = "¿Expulsar a %@ de «%@»?";
+"groups.role.owner" = "propietario";
+"groups.role.admin" = "admin";
+"groups.right.info" = "Cambiar nombre y foto";
+"groups.right.post" = "Publicar mensajes";
+"groups.right.edit" = "Editar mensajes ajenos";
+"groups.right.delete" = "Eliminar mensajes";
+"groups.right.ban" = "Expulsar miembros";
+"groups.right.invite" = "Invitar con enlace";
+"groups.right.pin" = "Fijar mensajes";
+"groups.right.admins" = "Nombrar administradores";
+"groups.invite.title" = "Invitación";
+"groups.invite.approval" = "Un administrador debe aprobar tu solicitud.";
+"groups.invite.open" = "Abrir";
+"groups.invite.request" = "Solicitar unirse";
+"groups.join" = "Unirse";
+"groups.mute" = "Silenciar";
+"groups.requested" = "Tu solicitud se ha enviado.";
+"a11y.mentions" = "Menciones sin leer";
+"groups.error.rights" = "No tienes permiso para hacerlo.";
+"groups.error.name_taken" = "Este nombre ya está en uso.";
+"groups.error.name_bad" = "Nombre no válido. De 5 a 32 letras, cifras o _, empezando por una letra.";
+"groups.error.too_many_public" = "Tienes demasiados canales y grupos públicos. Haz privado uno antes.";
+"groups.error.too_many" = "Estás en demasiados canales y grupos.";
+"groups.error.full" = "El grupo está lleno.";
+"groups.error.too_many_admins" = "Ya hay demasiados administradores.";
+"groups.error.owner" = "No es posible con el propietario.";
+"groups.error.kicked" = "Esta persona fue expulsada del chat.";
+"groups.error.link_dead" = "Este enlace de invitación ya no es válido.";
+"groups.error.already" = "Ya es miembro.";
+"groups.error.title" = "Escribe un nombre.";
+"groups.error.bot" = "Este bot no se puede añadir.";
+"groups.error.webview" = "Este chat pide un paso que solo permiten las aplicaciones oficiales.";
+"chat.menu.react" = "Reaccionar";
+"chat.menu.reactions" = "Reacciones";
+"format.bold" = "Negrita";
+"format.italic" = "Cursiva";
+"format.code" = "Código";
+"chat.copied" = "Copiado";
+"react.off" = "Las reacciones están desactivadas en este chat";
+"react.failed" = "No se pudieron cargar las reacciones";
+"react.title" = "Reacciones";
+"react.none" = "Nadie que mostrar";
+"storage.title" = "Almacenamiento";
+"storage.media" = "Caché multimedia";
+"storage.other" = "Caché del otro servidor";
+"storage.chats" = "Chats guardados";
+"storage.temporary" = "Archivos temporales";
+"storage.total" = "Total";
+"storage.free" = "Libre en este dispositivo";
+"storage.calculating" = "Calculando...";
+"storage.limit" = "Tamaño máximo de la caché";
+"storage.limit.note" = "Fotos, vídeos, stickers y mensajes de voz guardados en este dispositivo. Los más antiguos se eliminan primero. La caché no crece cuando el dispositivo está casi lleno.";
+"storage.clear" = "Vaciar caché";
+"storage.clear.confirm" = "Se eliminarán las fotos, vídeos, stickers, mensajes de voz y archivos temporales guardados en este dispositivo. Podrás descargarlos de nuevo desde Telegram. Los chats, el inicio de sesión, los ajustes, los borradores y los fondos se conservan.";
+"storage.unit.b" = "bytes";
+"storage.unit.kb" = "KB";
+"storage.unit.mb" = "MB";
+"storage.unit.gb" = "GB";

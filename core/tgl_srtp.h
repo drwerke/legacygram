@@ -10,18 +10,19 @@
 #include "tgl_common.h"
 
 enum { TGL_SRTP_AES128_CM_SHA1_80 = 1, TGL_SRTP_AES128_CM_SHA1_32 = 2 };   /* the numbers of the DTLS SRTP profile ids (RFC 5764) */
-#define TGL_SRTP_MAX_SSRC 8
+#define TGL_SRTP_MAX_SSRC 24                /* audio, video, RTX, and new video streams each time it is switched on again */
 #define TGL_SRTP_RTCP_TAG 10
 #define TGL_SRTP_MAX_TAG 10
 enum { TGL_ERR_SRTP_AUTH = -80, TGL_ERR_SRTP_REPLAY = -81 };   /* a forged / corrupted packet, a repeated or too old one: drop silently */
 
-typedef struct { uint32_t ssrc, roc, rtcp_idx; uint16_t last_seq; uint64_t window; int init; } tgl_srtp_stream;   /* rtcp_idx: next index to send / highest index received */
+typedef struct { uint32_t ssrc, roc, rtcp_idx; uint16_t last_seq; uint64_t window; int init; uint32_t used; } tgl_srtp_stream;   /* rtcp_idx: next index to send / highest index received */
 typedef struct {
     int profile, rtp_tag;
     uint8_t rtp_key[16], rtp_salt[14], rtp_auth[20];
     uint8_t rtcp_key[16], rtcp_salt[14], rtcp_auth[20];
     tgl_srtp_stream rtp[TGL_SRTP_MAX_SSRC], rtcp[TGL_SRTP_MAX_SSRC];
     int ready;
+    uint32_t clock;                             /* orders the streams by last use */
 } tgl_srtp;
 
 /* Derivation of the six session values from a 16-byte master key and a 14-byte master salt (exposed for the RFC 3711 B.3 vectors).

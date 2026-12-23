@@ -6,6 +6,7 @@
  * main thread. The only thing written to disk is the encrypted cache (core/tgl_cache.h), by the client thread, so that the
  * chats are there at launch and without a network; it is deleted at logout and reset. Nothing is logged. */
 #import <Foundation/Foundation.h>
+@class TGLOutVideo;
 #import "TGLClient.h"
 
 extern NSString *const TGLChatsDialogsDidChangeNotification;      /* dialogs, dialogsLoaded, dialogsComplete, totalUnread */
@@ -37,6 +38,10 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @property (nonatomic, readonly, copy) NSString *displayText;
 /* Stable across the pending -> sent transition; used to diff the table. */
 @property (nonatomic, readonly, copy) NSString *stableKey;
+/* Disappearing media (see TGLSecretMedia): secret = the message is one, also after it expired. secretKind: tgl_msg_kind; secretTTL: seconds,
+ * TGL_TTL_ONCE = view once, 0 = not said; secretExpired: nothing to open any more. No has* flag is ever set for these. */
+@property (nonatomic, readonly) BOOL secret, secretExpired;
+@property (nonatomic, readonly) NSInteger secretKind, secretTTL;
 /* Photos: hasPhoto = a picture that can be downloaded (displayText then still says "[Photo]" for lists). Size in pixels of
  * the largest version (0 = unknown), caption (may be empty), blurred-placeholder JPEG (expanded stripped thumbnail, or nil). */
 @property (nonatomic, readonly) BOOL hasPhoto;
@@ -64,10 +69,29 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @property (nonatomic, readonly) BOOL hasVideo, videoRound, videoThumbDownload;
 @property (nonatomic, readonly) NSInteger videoDuration, videoSize, videoWidth, videoHeight, videoMime;
 @property (nonatomic, readonly, strong) NSData *videoThumb;
+/* Photos sent as files: hasImage = the message is a picture document (with a server id). imageDownload: it can be opened here;
+ * otherwise imageUnreadable says whether its type cannot be read (HEIC, ...) rather than being too large. Size in bytes and pixels
+ * as announced (0 = unknown), fileName may be empty, the caption is `caption`, the thumbnail like a video's (imageThumbDownload:
+ * TGLImageKindVideoThumb). Fetched and shown by TGLImageFile. */
+@property (nonatomic, readonly) BOOL hasImage, imageDownload, imageUnreadable, imageThumbDownload;
+@property (nonatomic, readonly) NSInteger imageWidth, imageHeight, imageSize;
+@property (nonatomic, readonly, strong) NSData *imageThumb;
+@property (nonatomic, readonly, copy) NSString *fileName;
+/* Any file that can be downloaded and handed to another app (files, music, picture documents): TGLFileOpener. fileName as above
+ * (may be empty), size in bytes (0 = not known), MIME type (may be empty). */
+@property (nonatomic, readonly) BOOL hasFile;
+@property (nonatomic, readonly) long long fileSize;
+@property (nonatomic, readonly, copy) NSString *fileMime;
+/* GIFs: hasGif = shown animated (TGLGifPlayer). gifImage: a real image/gif file, else a silent MP4. Such a message has neither
+ * hasImage nor hasVideo. gifDownload: within the size and pixel limits. gifThumb / gifThumbDownload: as for videos. The caption is
+ * in `caption`. */
+@property (nonatomic, readonly) BOOL hasGif, gifImage, gifDownload, gifThumbDownload;
+@property (nonatomic, readonly) NSInteger gifWidth, gifHeight, gifSize;
+@property (nonatomic, readonly, copy) NSData *gifThumb;
 /* Stickers: hasSticker = there is something to show (a static WebP to download, or at least a thumbnail); otherwise the message is a label
  * only. stickerKind: 0 other, 1 static WebP (stickerDownload: fetch it, TGLImageKindSticker), 2 Lottie, 3 video (these two are never played or
  * downloaded: only their thumbnail is, TGLImageKindStickerThumb, if stickerThumbDownload). stickerAlt: the emoji the sticker stands for (may be
- * empty), stickerSet: the set's short name when the server announced one, else empty (sets are not browsed). stickerID: the document id (cache
+ * empty), stickerSet: the set's short name when the server announced one, else empty (TGLStickerOpResolve finds the set). stickerID: the document id (cache
  * key: the same sticker in two messages is fetched once). Pixels as announced (0 = unknown). */
 @property (nonatomic, readonly) BOOL hasSticker, stickerDownload, stickerThumbDownload;
 @property (nonatomic, readonly) NSInteger stickerKind, stickerWidth, stickerHeight;
@@ -79,6 +103,13 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 /* The store keeps no formatting (bold, links with a different text, ...): an edit sends plain text and the server drops it, so the
  * screen warns before editing a message for which this is YES. */
 @property (nonatomic, readonly) BOOL hasEntities;
+/* Formatting of the text (kind text) or of the caption (TGLEntity), nil = none. maskedText: displayText with the spoilers covered,
+ * for previews; displayText itself when there is none. */
+@property (nonatomic, readonly, copy) NSArray *entities;
+@property (nonatomic, readonly, copy) NSArray *displayEntities;    /* the same moved to their place in displayText (after a label) */
+@property (nonatomic, readonly, copy) NSString *maskedText;
+@property (nonatomic, readonly, copy) NSArray *reactions;          /* TGLReaction, nil = none */
+@property (nonatomic, readonly) BOOL canListReactions;
 /* What the user may do with this message, computed by the core (limits from the server's config, rights in the chat, protected
  * content). Server refusals are still possible and are reported. */
 @property (nonatomic, readonly) BOOL canCopy, canEdit, canDeleteForMe, canDeleteForAll, canForward;
@@ -88,6 +119,7 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
  * text ("Photo", "Voice message", a caption...) cut to about 200 characters; the quote draws one line of it. */
 @property (nonatomic, readonly) BOOL canReply;
 @property (nonatomic, readonly) int32_t replyToID;
+@property (nonatomic, readonly) int64_t groupedID;                  /* != 0: part of an album */
 @property (nonatomic, readonly) NSInteger replyState;
 @property (nonatomic, readonly, copy) NSString *replyName, *replyText;
 /* Channels and supergroups: a deletion is always for everyone (there is only one choice). */
@@ -99,7 +131,11 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @property (nonatomic, readonly, copy) NSString *title;            /* localized for Saved Messages and deleted accounts */
 @property (nonatomic, readonly, copy) NSString *initials;
 @property (nonatomic, readonly) BOOL isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived;
+@property (nonatomic, readonly) BOOL canStickers;                 /* writing is allowed and stickers are not banned */
+@property (nonatomic, readonly) BOOL canVideo, canRound;          /* the same for videos and round video messages */
+@property (nonatomic, readonly) BOOL canFiles;                    /* and for documents */
 @property (nonatomic, readonly) NSInteger members, unread;
+@property (nonatomic, readonly) NSInteger mentions;                /* unread messages that mention us: the "@" badge */
 @property (nonatomic, readonly, strong) TGLMessage *last;         /* may be nil */
 @property (nonatomic, readonly, copy) NSString *statusText;       /* users: "online", "last seen ..."; else empty */
 @property (nonatomic, readonly) BOOL online;
@@ -188,11 +224,19 @@ typedef void (^TGLChatsCompletion)(NSError *error);               /* main thread
  * own copy. Without an open chat nothing happens. */
 - (void)sendVoiceData:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave;
 - (void)sendVoiceData:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave replyTo:(int32_t)replyTo;
+/* A sticker of the library (TGLStickerPanel) into the open chat. completion: an error when it could not even be queued. */
+- (void)sendSticker:(int64_t)docID replyTo:(int32_t)replyTo completion:(TGLChatsCompletion)completion;
 /* A prepared photo (JPEG without metadata, see TGLPhotoPrep) with an optional caption (at most 1024 characters): it appears at once as
  * pending in the open chat and is uploaded like a voice message. `jpeg` is wiped once the core has its own copy. Without an open
  * chat nothing happens. */
 - (void)sendPhotoJPEG:(NSMutableData *)jpeg caption:(NSString *)caption;
 - (void)sendPhotoJPEG:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo;
+/* Prepared TGLAlbumItems for the open chat as one album. */
+- (void)sendAlbum:(NSArray *)items caption:(NSString *)caption replyTo:(int32_t)replyTo completion:(void (^)(NSError *error))completion;
+
+/* A video or round video message produced by TGLVideoPrep: its file is handed over (deleted once sent, on cancel, on failure to
+ * queue). Shown at once as a pending bubble with progress, like a photo. */
+- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo;
 /* The localized reason why a message failed, when the server gave one (forbidden, dimensions, ...); nil otherwise. */
 - (NSString *)failureReasonForMessage:(TGLMessage *)message;
 /* 0..1 for a voice message that is being uploaded, -1 for any other message. */

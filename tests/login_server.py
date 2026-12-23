@@ -479,6 +479,7 @@ class LoginServer:
         self.base, self.listeners, self._stop = None, [], False
         self.threads = []
         self.conns = []
+        self.live = 0                    # connections whose thread has not finished yet
         self.all_keys = []
 
     # ---- configuration helpers
@@ -531,6 +532,17 @@ class LoginServer:
     def key_ids(self, dc):
         return sorted(k.key_id for (d, _), k in self.keys.items() if d == dc)
 
+    def wait_quiet(self, timeout=10):
+        """Waits until every connection has been read to its end. A client that has exited may have left a last packet (acks)
+        in the socket: a fault armed before it is read would be spent on it and never reach the next run."""
+        end = time.time() + timeout
+        while time.time() < end:
+            with self.lock:
+                if self.live == 0:
+                    return True
+            time.sleep(0.005)
+        return False
+
     # ---- lifecycle
     def start(self):
         for _ in range(200):
@@ -581,7 +593,15 @@ class LoginServer:
             with self.lock:
                 self.conns.append(s)
                 self.connections[dc] += 1
-            threading.Thread(target=Conn(self, s, dc).run, daemon=True).start()
+                self.live += 1
+            threading.Thread(target=self._serve, args=(Conn(self, s, dc),), daemon=True).start()
+
+    def _serve(self, conn):
+        try:
+            conn.run()
+        finally:
+            with self.lock:
+                self.live -= 1
 
     # ---- builders
     def user_dict(self, acct, extra=True):

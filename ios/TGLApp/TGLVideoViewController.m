@@ -2,11 +2,12 @@
  * Copyright (C) 2026 Legacygram contributors */
 #import "TGLVideoViewController.h"
 #import "TGLVideoPlayer.h"
+#import "TGLVideoSurface.h"
 #import "TGLClient.h"
 #import <QuartzCore/QuartzCore.h>
 
 @implementation TGLVideoViewController {
-    AVPlayerLayer *_layer;
+    TGLVideoSurface *_surface;
     UIView *_bar;
     UIButton *_playButton, *_doneButton;
     UISlider *_slider;
@@ -49,10 +50,9 @@ static NSString *TGLClock(NSTimeInterval t)
     CGRect b = self.view.bounds;
     UITapGestureRecognizer *tap;
     [super viewDidLoad];
-    _layer = [AVPlayerLayer playerLayerWithPlayer:[TGLVideoPlayer sharedPlayer].player];
-    _layer.videoGravity = AVLayerVideoGravityResizeAspect;
-    _layer.frame = b;
-    [self.view.layer addSublayer:_layer];
+    _surface = [[TGLVideoSurface alloc] initWithFrame:b fill:NO round:NO];
+    _surface.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_surface];
     tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)];
     [self.view addGestureRecognizer:tap];
 
@@ -93,8 +93,6 @@ static NSString *TGLClock(NSTimeInterval t)
     [self refresh];
 }
 
-- (void)viewWillLayoutSubviews { [super viewWillLayoutSubviews]; _layer.frame = self.view.bounds; }
-
 - (void)viewWillAppear:(BOOL)animated
 {
     [super viewWillAppear:animated];
@@ -127,7 +125,7 @@ static NSString *TGLClock(NSTimeInterval t)
     BOOL playing = [p stateForKey:p.currentKey] == TGLVideoStatePlaying;
     [_playButton setTitle:playing ? @"||" : @"▶" forState:UIControlStateNormal];
     _playButton.accessibilityLabel = playing ? NSLocalizedString(@"a11y.video.pause", nil) : NSLocalizedString(@"a11y.video.play", nil);
-    if (p.player && _layer.player != p.player) _layer.player = p.player;
+    if (p.hasPicture) [_surface update];
     [self tick];
 }
 

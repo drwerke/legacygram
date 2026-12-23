@@ -42,4 +42,18 @@ int tgl_rtcp_parse(const uint8_t *p, size_t n, uint32_t our_ssrc, tgl_rtcp_info 
 /* Round trip in milliseconds from a report (lsr / dlsr) and the NTP time now, -1 when it cannot be computed. */
 int tgl_rtcp_rtt_ms(uint32_t now_mid32, uint32_t lsr, uint32_t dlsr);
 uint32_t tgl_ntp_mid32(uint64_t ntp);
+
+/* ---- feedback for video (RFC 4585, RFC 5104, draft-alvestrand-rmcat-remb) ---- */
+size_t tgl_rtcp_build_nack(uint8_t *out, size_t cap, uint32_t sender_ssrc, uint32_t media_ssrc, const uint16_t *seq, int n);
+size_t tgl_rtcp_build_pli(uint8_t *out, size_t cap, uint32_t sender_ssrc, uint32_t media_ssrc);
+size_t tgl_rtcp_build_remb(uint8_t *out, size_t cap, uint32_t sender_ssrc, uint32_t media_ssrc, uint32_t bps);
+#define TGL_RTCP_MAX_NACK 64
+typedef struct {
+    int nnack; uint16_t nack[TGL_RTCP_MAX_NACK];    /* asked again of stream our_ssrc */
+    int key_request;                                /* PLI or FIR for our_ssrc */
+    uint32_t remb_bps;                              /* 0 = no REMB in this packet */
+    int have_report; uint32_t fraction_lost;        /* a report block about our_ssrc */
+} tgl_rtcp_fb;
+/* Walks a compound packet; TGL_ERR_PROTO when the lengths do not add up. */
+int tgl_rtcp_parse_fb(const uint8_t *p, size_t n, uint32_t our_ssrc, tgl_rtcp_fb *out);
 #endif

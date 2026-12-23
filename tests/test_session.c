@@ -983,6 +983,25 @@ static void test_transport(void)
     /* timeout in the middle of a packet -> NET */
     { uint8_t w[3] = { 4, 1, 2 }; CHECK(write(sp[1], w, 3) == 3); }
     CHECK(tgl_conn_recv(&c, &p, &n, 100) == TGL_ERR_NET);
+    /* with stall_ms a started packet outlives the caller's timeout while bytes keep coming; a stalled one still fails */
+    c.stall_ms = 2000;
+    {
+        pid_t kid;
+        uint8_t w[3] = { 2, 1, 2 }, rest[6] = { 3, 4, 5, 6, 7, 8 };
+        CHECK(write(sp[1], w, 3) == 3);
+        kid = fork();
+        CHECK(kid >= 0);
+        if (kid == 0) {
+            usleep(300000);
+            _exit(write(sp[1], rest, 6) == 6 ? 0 : 1);
+        }
+        CHECK(tgl_conn_recv(&c, &p, &n, 50) == TGL_OK && n == 8 && p[7] == 8); free(p);
+        CHECK(waitpid(kid, NULL, 0) == kid);
+        c.stall_ms = 100;
+        CHECK(write(sp[1], w, 3) == 3);
+        CHECK(tgl_conn_recv(&c, &p, &n, 50) == TGL_ERR_NET);
+        c.stall_ms = 0;
+    }
     close(sp[1]);
     CHECK(tgl_conn_recv(&c, &p, &n, 100) == TGL_ERR_NET);     /* EOF */
     close(sp[0]);

@@ -3,6 +3,7 @@
 #import "TGLAudio.h"
 #import <AVFoundation/AVFoundation.h>
 #import <objc/message.h>
+#include <sys/sysctl.h>
 
 dispatch_queue_t TGLAudioQueue(void)
 {
@@ -20,6 +21,30 @@ BOOL TGLAudioRouteIsExternal(void)
         if (![t isEqualToString:AVAudioSessionPortBuiltInSpeaker] && ![t isEqualToString:AVAudioSessionPortBuiltInReceiver]) return YES;
     }
     return NO;
+}
+
+BOOL TGLAudioHasEarpiece(void)
+{
+    static BOOL has;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        char name[64];
+        size_t n = sizeof name - 1;
+        memset(name, 0, sizeof name);
+        has = sysctlbyname("hw.machine", name, &n, NULL, 0) == 0 && strncmp(name, "iPhone", 6) == 0;
+    });
+    return has;
+}
+
+int TGLAudioRouteCode(void)
+{
+    int code = 0;
+    for (AVAudioSessionPortDescription *p in [[[AVAudioSession sharedInstance] currentRoute] outputs]) {
+        if ([p.portType isEqualToString:AVAudioSessionPortBuiltInReceiver]) code = 1;
+        else if ([p.portType isEqualToString:AVAudioSessionPortBuiltInSpeaker]) code = 2;
+        else return 3;
+    }
+    return code;
 }
 
 void TGLAudioRequestRecordPermission(void (^completion)(BOOL granted))

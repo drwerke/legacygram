@@ -3218,9 +3218,9 @@ def sc_act_edit(t):
     t.eq((got['text'], got['edited'], got['edate'] > 0), ('new  text', 1, True), 'edited message in the view')
     t.eq([d['text'] for d in c.cmd('dialogs').dialogs() if d['peer'] == 'user:5000'], ['new  text'], 'dialog row shows the edit')
     t.check_history(c, srv, A, 'history after the edit')
-    # formatted message: edit sends plain text, the server drops the entities, has_entities goes away
+    # formatted message: the edit sends the entities moved along with the text
     t.eq(c.cmd('edit %d bold text!' % m_fmt['id']).rc('EDIT'), 0, 'edit of a formatted message')
-    t.eq(msg_by_id(c, m_fmt['id'])['ent'], 0, 'no formatting left')
+    t.eq(msg_by_id(c, m_fmt['id'])['ent'], 1, 'formatting kept')
     # unchanged text: no request (formatting would have been lost for nothing)
     n0 = len(srv.edit_calls)
     t.eq(c.cmd('edit %d new  text' % m_ok['id']).rc('EDIT'), 0, 'same text')
@@ -3817,6 +3817,296 @@ def vlocal(r, tag='VSEND'):
     return r.kv(tag).get('local')
 
 
+VIDPART = 65536
+
+
+def video_files(t, size, name='v.mp4'):
+    """A file standing for a produced MP4 (the core sends bytes, the app checks the boxes) and a clean JPEG thumbnail."""
+    data = bytes((i * 7 + i // 251) & 0xff for i in range(size))
+    open(fpath(t, name), 'wb').write(data)
+    open(fpath(t, 't.jpg'), 'wb').write(mkjpeg(90, 90, pad=100, meta=False))
+    return data
+
+
+def vid_begin(t, c, name='v.mp4', w=400, h=400, ms=4200, round_=1, audio=1, caption=''):
+    r = c.cmd('vidbegin %s %s %d %d %d %d %d %s' % (fpath(t, name), fpath(t, 't.jpg'), w, h, ms, round_, audio, caption))
+    return int(r.kv('VIDBEGIN')['local'])
+
+
+def vid_rows(c):
+    return [r for r in msg_rows(c) if r['kind'] in (2, 7)]
+
+
+@scenario('video_send_round_and_video')
+def sc_video_send(t):
+    srv, key = media_setup(t)
+    srv.add_message(key, 'hi', push=False)
+    c = t.start()
+    open_chat(c, key)
+    data = video_files(t, 200000)
+    loc = vid_begin(t, c)
+    t.check(loc > 0, 'begin %d' % loc)
+    t.eq([(x['state'], x['out']) for x in vid_rows(c)], [(1, 1)], 'pending bubble at once')
+    t.eq(srv.upload_log, [], 'nothing sent yet')
+    r = c.cmd('vstep %d' % loc)
+    t.eq((r.kv('VSTEP')['rc'], r.kv('VSTEP')['sent']), ('0', '0'), 'first the thumbnail')
+    r = c.cmd('vstep %d' % loc)
+    t.eq(r.kv('VSTEP')['sent'], str(VIDPART), 'then one part a step')
+    r = c.cmd('vstep %d 50' % loc)
+    t.eq(r.kv('VSTEP')['rc'], '1', 'sent: %s' % r.lines)
+    v = srv.sent_videos[0]
+    t.check(v['data'] == data, 'the server assembled the file')
+    t.eq((v['attr'].get('round_message'), v['attr'].get('supports_streaming') or False, v['attr']['w'], v['attr']['h'], v['nosound']),
+         (True, False, 400, 400, False), 'round attributes')
+    t.check(abs(v['attr']['duration'] - 4.2) < 0.001, 'duration')
+    t.check(not os.path.exists(fpath(t, 'v.mp4')), 'the temporary file is deleted after sending')
+    t.eq([(x['state'], x['kind']) for x in vid_rows(c)], [(0, 7)], 'delivered')
+    # a normal video with a caption and no sound
+    video_files(t, 70000)
+    loc = vid_begin(t, c, w=640, h=360, round_=0, audio=0, caption='look here')
+    t.eq(c.cmd('perform %d' % loc).rc('PERFORM'), 0, 'video sent')
+    v = srv.sent_videos[1]
+    t.eq((bool(v['attr'].get('round_message')), v['attr'].get('supports_streaming'), v['caption'], v['nosound']),
+         (False, True, 'look here', True), 'video attributes')
+    c.close()
+
+
+@scenario('video_send_big_retry_cancel')
+def sc_video_big(t):
+    srv, key = media_setup(t)
+    srv.add_message(key, 'hi', push=False)
+    c = t.start(env={'TGL_CHATS_TIMEOUT_MS': '1500'})
+    open_chat(c, key)
+    c.cmd('vbig 100000')
+    data = video_files(t, 400000)
+    nparts = (len(data) + VIDPART - 1) // VIDPART
+    # the connection drops in the middle: the retry goes on after the parts already there
+    srv.add_fault('upload.saveBigFilePart', ('drop',), dc=2, skip=2)
+    loc = vid_begin(t, c, round_=0, w=640, h=480)
+    r = c.cmd('perform %d' % loc)
+    t.check(r.rc('PERFORM') in (-4, -5), 'the drop is reported: %s' % r.lines)
+    t.eq([x['state'] for x in vid_rows(c)], [2], 'FAILED, not lost')
+    t.check(os.path.exists(fpath(t, 'v.mp4')), 'the file is kept for the retry')
+    t.eq(c.cmd('perform %d' % loc).rc('PERFORM'), 0, 'retry')
+    t.eq([p for _, m, _, p in srv.upload_log if m == 'saveBigFilePart'], list(range(nparts)), 'each big part once')
+    t.check(srv.sent_videos[0]['data'] == data, 'assembled')
+    # cancel in the middle: nothing is sent and the file goes
+    video_files(t, 300000, 'w.mp4')
+    loc = vid_begin(t, c, 'w.mp4')
+    c.cmd('vstep %d 3' % loc)
+    t.eq(c.cmd('discard %d' % loc).rc('DISCARD'), 0, 'cancel')
+    t.check(not os.path.exists(fpath(t, 'w.mp4')), 'deleted on cancel')
+    t.eq(len(srv.media_calls), 1, 'one message only')
+    # a pending video is not in the snapshot, and quitting deletes its file
+    video_files(t, 3000, 'x.mp4')
+    loc = vid_begin(t, c, 'x.mp4')
+    t.check(loc > 0, 'begin')
+    r = c.cmd('snapdump %s' % fpath(t, 'snap'))
+    t.check(b'x.mp4' not in read_bytes(fpath(t, 'snap')), 'no path in the snapshot')
+    c.close()
+    t.check(not os.path.exists(fpath(t, 'x.mp4')), 'deleted with the store')
+
+
+@scenario('video_send_forbidden_and_refused')
+def sc_video_forbidden(t):
+    srv, key = media_setup(t)
+    srv.add_chat(77, 'Muted media', default_banned={'send_roundvideos': True})
+    group = ('chat', 77)
+    srv.add_message(group, 'x', push=False)
+    srv.add_message(key, 'hi', push=False)
+    c = t.start()
+    c.cmd('dialogs')
+    open_chat(c, group)
+    video_files(t, 5000)
+    t.eq(vid_begin(t, c), -50, 'round videos are not allowed here')
+    t.check(not os.path.exists(fpath(t, 'v.mp4')), 'the refused file is deleted')
+    video_files(t, 5000)
+    t.check(vid_begin(t, c, round_=0) > 0, 'a normal video is')
+    open_chat(c, key)
+    video_files(t, 5000, 'y.mp4')
+    srv.media_errors.append('CHAT_SEND_ROUNDVIDEOS_FORBIDDEN')
+    loc = vid_begin(t, c, 'y.mp4')
+    t.check(c.cmd('perform %d' % loc).rc('PERFORM') != 0, 'refused by the server')
+    t.eq([x['state'] for x in vid_rows(c)], [2], 'FAILED, can be retried or discarded')
+    t.eq(vid_begin(t, c, 'y.mp4', w=400, h=300), -1, 'a round video must be square')
+    c.close()
+
+
+def file_begin(t, c, fn, name, mime='', caption='', thumb='', wh='0 0', peer='- 0'):
+    r = c.cmd('fbegin %s %s|%s|%s|%s|%s|%s' % (peer, fpath(t, fn), name, mime, caption, thumb, wh))
+    return int(r.kv('FBEGIN')['local'])
+
+
+def write_bytes(path, data):
+    with open(path, 'wb') as f:
+        f.write(data)
+
+
+@scenario('file_send_document')
+def sc_file_send(t):
+    srv, key = media_setup(t)
+    srv.add_message(key, 'hi', push=False)
+    c = t.start()
+    open_chat(c, key)
+    data = os.urandom(3 * VIDPART + 7)
+    write_bytes(fpath(t, 'a.bin'), data)
+    write_bytes(fpath(t, "th.jpg"), mkjpeg(90, 90, pad=100, meta=False))
+    loc = file_begin(t, c, 'a.bin', '../..\\bad:na\tme.PDF', caption='the report', thumb=fpath(t, 'th.jpg'), wh='640 480')
+    t.check(loc > 0, 'begin %d' % loc)
+    rows = [x for x in c.cmd('msgs').msgs() if x['state']]
+    t.eq(len(rows), 1, 'pending bubble')
+    t.eq(c.cmd('vstep %d 100' % loc).kv('VSTEP')['rc'], '1', 'sent')
+    v = srv.sent_files[0]
+    t.check(v['data'] == data, 'the server assembled the file')
+    t.eq((v['mime'], v['caption'], v['size']), ('application/pdf', 'the report', (640, 480)), 'what was announced')
+    t.check('/' not in v['name'] and '\\' not in v['name'] and v['name'].endswith('.PDF'), 'name cleaned: %r' % v['name'])
+    t.check(v['thumb'] is not None, 'thumbnail uploaded')
+    t.check(not os.path.exists(fpath(t, 'a.bin')), 'the copy is deleted after sending')
+    # a dropped connection, then the retry goes on; a cancel deletes the copy
+    data = os.urandom(400000)
+    write_bytes(fpath(t, 'b.bin'), data)
+    c.cmd('vbig 100000')
+    srv.add_fault('upload.saveBigFilePart', ('drop',), dc=2, skip=2)
+    loc = file_begin(t, c, 'b.bin', 'b.zip')
+    t.check(c.cmd('perform %d' % loc).rc('PERFORM') != 0, 'drop reported')
+    t.check(os.path.exists(fpath(t, 'b.bin')), 'kept for the retry')
+    t.eq(c.cmd('perform %d' % loc).rc('PERFORM'), 0, 'retry')
+    t.check(srv.sent_files[1]['data'] == data and srv.sent_files[1]['mime'] == 'application/zip', 'assembled')
+    write_bytes(fpath(t, 'c.bin'), data)
+    loc = file_begin(t, c, 'c.bin', 'c')
+    c.cmd('vstep %d 2' % loc)
+    t.eq(c.cmd('discard %d' % loc).rc('DISCARD'), 0, 'cancel')
+    t.check(not os.path.exists(fpath(t, 'c.bin')), 'deleted on cancel')
+    t.eq(len(srv.sent_files), 2, 'nothing more was sent')
+    # empty files and refusals: the copy never stays behind
+    write_bytes(fpath(t, 'e.bin'), b'')
+    t.check(file_begin(t, c, 'e.bin', 'e') < 0 and not os.path.exists(fpath(t, 'e.bin')), 'empty file refused')
+    write_bytes(fpath(t, 'f.bin'), b'x')
+    t.check(file_begin(t, c, 'f.bin', 'f', peer='user 999999') < 0 and not os.path.exists(fpath(t, 'f.bin')), 'unknown chat')
+    c.close()
+
+
+@scenario('file_send_rights_and_other_chat')
+def sc_file_rights(t):
+    srv, key = media_setup(t)
+    srv.add_chat(77, 'No documents', default_banned={'send_docs': True})
+    group = ('chat', 77)
+    srv.add_message(group, 'x', push=False)
+    srv.add_message(key, 'hi', push=False)
+    c = t.start()
+    c.cmd('dialogs')
+    open_chat(c, group)
+    write_bytes(fpath(t, 'a'), b'abc')
+    t.eq(file_begin(t, c, 'a', 'a.txt'), -50, 'documents are not allowed here')
+    t.check(not os.path.exists(fpath(t, 'a')), 'the refused copy is deleted')
+    # to a chat that is not the open one
+    write_bytes(fpath(t, 'b'), b'abc')
+    loc = file_begin(t, c, 'b', 'b.txt', peer='%s %d' % (cli_type(key), key[1]))
+    t.check(loc > 0, 'begin %d' % loc)
+    t.eq(c.cmd('perform %d' % loc).rc('PERFORM'), 0, 'sent')
+    t.eq((srv.sent_files[0]['key'][1], srv.sent_files[0]['mime']), (key[1], 'text/plain'), 'to the chosen chat')
+    srv.media_errors.append('CHAT_SEND_DOCS_FORBIDDEN')
+    open_chat(c, key)
+    write_bytes(fpath(t, 'c'), b'abc')
+    loc = file_begin(t, c, 'c', 'c.txt')
+    t.check(c.cmd('perform %d' % loc).rc('PERFORM') != 0, 'refused by the server')
+    r = c.cmd('snapdump %s' % fpath(t, 'snap'))
+    t.check(b'c.txt' not in read_bytes(fpath(t, 'snap')), 'a pending file is not in the snapshot')
+    c.close()
+
+
+def album_begin(t, c, n, caption='', video=(), album=7):
+    ids, datas = [], []
+    for i in range(n):
+        if i in video:
+            data = video_files(t, 90000 + i, 'a%d.mp4' % i)
+            loc = vid_begin(t, c, 'a%d.mp4' % i, w=640, h=360, round_=0)
+        else:
+            data = mkjpeg(100 + i, 80, pad=40000, meta=False, seed=i + 1)
+            write_bytes(fpath(t, 'a%d.jpg' % i), data)
+            loc = int(c.cmd('pbegin %s %s' % (fpath(t, 'a%d.jpg' % i), caption if i == 0 else '')).kv('PBEGIN')['local'])
+        t.check(loc > 0, 'begin %d' % i)
+        t.eq(c.cmd('album %d %d' % (loc, album)).rc('ALBUM'), 0, 'join %d' % i)
+        ids.append(loc)
+        datas.append(data)
+    return ids, datas
+
+
+def run_item(c, loc):
+    for _ in range(100):
+        rc = int(c.cmd('vstep %d' % loc).kv('VSTEP')['rc'])
+        if rc != 0:
+            return rc
+    return 0
+
+
+@scenario('album_send')
+def sc_album_send(t):
+    srv, key = media_setup(t)
+    srv.add_message(key, 'hi', push=False)
+    c = t.start()
+    open_chat(c, key)
+    ids, datas = album_begin(t, c, 4, caption='holiday', video=(2,))
+    for i, loc in enumerate(ids[:-1]):
+        t.eq(run_item(c, loc), 2, 'item %d waits for the others' % i)
+    t.eq(srv.albums_sent, [], 'nothing sent before all are up')
+    t.eq(run_item(c, ids[-1]), 1, 'the last one sends the album')
+    sent = srv.albums_sent[0]
+    t.eq([k for k, _, _ in sent], ['photo', 'photo', 'video', 'photo'], 'order kept')
+    t.check([d for _, d, _ in sent] == datas, 'bytes intact')
+    t.eq([cap for _, _, cap in sent], ['holiday', '', '', ''], 'one caption')
+    rows = c.cmd('msgs').msgs()
+    t.eq([r['state'] for r in rows], [0] * 5, 'all delivered')
+    c.close()
+
+
+@scenario('album_one_item_fails')
+def sc_album_fail(t):
+    srv, key = media_setup(t)
+    srv.add_message(key, 'hi', push=False)
+    c = t.start()
+    open_chat(c, key)
+    ids, datas = album_begin(t, c, 3, caption='cap')
+    srv.upload_media_errors.extend([None, 'MEDIA_INVALID'])
+    t.eq(run_item(c, ids[0]), 2, 'first up')
+    t.check(run_item(c, ids[1]) < 0, 'second refused')
+    t.eq(run_item(c, ids[2]), 2, 'third waits: the album is not sent with a hole')
+    t.eq(srv.albums_sent, [], 'nothing sent')
+    # retried alone, then the album goes
+    t.eq(c.cmd('aretry %d' % ids[1]).rc('ARETRY'), 0, 'retry')
+    t.eq(run_item(c, ids[1]), 1, 'sent whole')
+    t.eq(len(srv.albums_sent[0]), 3, 'three')
+    # left out: the rest goes, the caption moves to the new first item
+    ids, datas = album_begin(t, c, 3, caption='**again**', album=8)
+    srv.upload_media_errors.append('MEDIA_INVALID')
+    t.check(run_item(c, ids[0]) < 0, 'the first refused')
+    t.eq(run_item(c, ids[1]), 2, 'waits')
+    t.eq(run_item(c, ids[2]), 2, 'waits')
+    nxt = int(c.cmd('adiscard %d' % ids[0]).kv('ADISCARD')['next'])
+    t.check(nxt in ids[1:], 'someone carries the album: %d' % nxt)
+    t.eq(run_item(c, nxt), 1, 'sent')
+    t.eq([cap for _, _, cap in srv.albums_sent[1]], ['again', ''], 'two, captioned')
+    ents = srv.album_entities[1]
+    t.eq([(e['_'], e['offset'], e['length']) for e in ents[0] or []], [('messageEntityBold', 0, 5)], 'the caption keeps its bold')
+    t.check(not ents[1], 'only the captioned item is formatted')
+    # down to one: an ordinary photo
+    ids, datas = album_begin(t, c, 2, caption='solo', album=9)
+    t.eq(run_item(c, ids[0]), 2, 'up')
+    nxt = int(c.cmd('adiscard %d' % ids[1]).kv('ADISCARD')['next'])
+    t.eq(nxt, ids[0], 'the survivor')
+    t.eq(run_item(c, nxt), 1, 'sent alone')
+    t.eq((len(srv.albums_sent), srv.sent_photos[-1]['caption']), (2, 'solo'), 'with sendMedia')
+    # the whole send refused: every item is failed, one retry sends all
+    ids, datas = album_begin(t, c, 2, album=10)
+    srv.multi_errors.append('CHAT_SEND_MEDIA_FORBIDDEN')
+    t.eq(run_item(c, ids[0]), 2, 'up')
+    t.check(run_item(c, ids[1]) < 0, 'refused')
+    t.eq([r['state'] for r in c.cmd('msgs').msgs() if r['state']], [2, 2], 'both failed')
+    c.cmd('aretry %d' % ids[0])
+    t.eq(run_item(c, ids[0]), 1, 'sent on retry')
+    c.close()
+
+
 @scenario('voice_receive_download')
 def sc_voice_recv(t):
     srv, key = media_setup(t)
@@ -3990,6 +4280,196 @@ def sc_video_recv(t):
     c.close()
 
 
+@scenario('video_alternative_versions')
+def sc_video_alt(t):
+    srv, key = media_setup(t)
+    c = t.start(env={'TGL_VIDEO_DEV': '0'})
+    mp4_big, mp4_mid, mp4_small = mk_mp4(profile=77, w=1280, h=720, pad=9000), mk_mp4(w=640, h=360, pad=5000), mk_mp4(w=320, h=180, pad=3000)
+
+    def alt(data, w, h, codec='h264', mime='video/mp4'):
+        d = srv.add_video(dc=2, data=data, w=w, h=h, mime=mime)
+        d['codec'] = codec
+        return d
+    a_mid, a_small = alt(mp4_mid, 640, 360), alt(mp4_small, 320, 180)
+    # hevc of a sure size, an HLS playlist: neither may be picked
+    big = srv.add_video(dc=2, data=mp4_big, w=1280, h=720, thumbs={'m': srv.make_jpeg(2000, 3)})
+    big['alts'] = [alt(mk_mp4(codec=b'hvc1'), 640, 480, codec='h265'), a_small, a_mid,
+                   alt(b'#EXTM3U' + b' ' * 100, 640, 480, mime='application/x-mpegurl')]
+    fine = srv.add_video(dc=2, data=mp4_mid, w=640, h=360)
+    fine['alts'] = [alt(mp4_small, 320, 180)]
+    round_ = srv.add_video(dc=2, data=mk_mp4(w=640, h=640), w=640, h=640, round_=True)
+    round_['alts'] = [alt(mk_mp4(w=384, h=384, pad=1000), 384, 384)]
+    hevc = srv.add_video(dc=2, data=mk_mp4(codec=b'hvc1'), w=1920, h=1080)
+    hevc['codec'] = 'h265'
+    hevc['alts'] = [alt(mp4_big, 1280, 720), alt(mk_mp4(profile=77, w=854, h=480, pad=1000), 854, 480)]
+    mid = {n: srv.add_video_message(key, d, push=False)['id'] for n, d in
+           (('big', big), ('fine', fine), ('round', round_), ('hevc', hevc))}
+    c.cmd('stale')
+    c.cmd('sync')
+    open_chat(c, key)
+    for name, want in (('big', (640, 360, len(mp4_mid))), ('fine', (640, 360, len(mp4_mid))), ('round', (384, 384, None)),
+                       ('hevc', (854, 480, None))):
+        r = row_of(c, mid[name])
+        t.eq((r['vidw'], r['vidh']), want[:2], 'version chosen for %s' % name)
+        if want[2]:
+            t.eq(r['vidsize'], want[2], 'its size for %s' % name)
+    t.eq(row_of(c, mid['big'])['vidthumbdl'], 1, 'the thumbnail stays the original one')
+    r = c.cmd('video %d %s' % (row_of(c, mid['big'])['idx'], fpath(t, 'a.mp4')))
+    t.check(result_of(r)['result'] == 0 and read_bytes(fpath(t, 'a.mp4')) == mp4_mid, 'the chosen version is downloaded: %s' % r.lines)
+    r = c.cmd('vthumb %d %s' % (row_of(c, mid['big'])['idx'], fpath(t, 'a.jpg')))
+    t.check(result_of(r)['result'] == 0, 'original thumbnail: %s' % r.lines)
+    srv.rotate_doc_ref(a_mid)
+    r = c.cmd('video %d %s' % (row_of(c, mid['big'])['idx'], fpath(t, 'b.mp4')))
+    t.check(result_of(r)['result'] == 0 and read_bytes(fpath(t, 'b.mp4')) == mp4_mid, 'expired reference of a version: %s' % r.lines)
+    c.close()
+
+
+@scenario('image_files_receive_download')
+def sc_image_files(t):
+    srv, key = media_setup(t)
+    c = t.start()
+    jpg = srv.make_jpeg(200000, 11)
+    png = b'\x89PNG\r\n\x1a\n' + os.urandom(70000)
+    gif = b'GIF89a' + os.urandom(3000)
+    thumb = srv.make_jpeg(3000, 7)
+    docs = {
+        'jpg': srv.add_file(dc=2, data=jpg, size=(4032, 3024), thumbs={'m': thumb}),
+        'png': srv.add_file(dc=4, data=png, mime='image/png', name='screen.png'),
+        'gif': srv.add_file(dc=2, data=gif, mime='image/gif', name='a.gif', size=(20, 20)),
+        'heic': srv.add_file(dc=2, data=b'\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic' + os.urandom(100), mime='image/heic', name='IMG.HEIC', size=(4032, 3024)),
+        'avif': srv.add_file(dc=2, data=b'x' * 100, mime='image/avif', name='a.avif'),
+        'huge': srv.add_file(dc=2, data=jpg, announced_size=21 << 20),
+        'wide': srv.add_file(dc=2, data=png, mime='image/png', size=(9000, 6000)),
+        'liar': srv.add_file(dc=2, data=b'MZ' + os.urandom(2000)),
+        'pdf': srv.add_file(dc=2, data=b'%PDF' + os.urandom(100), mime='application/pdf', name='a.pdf'),
+    }
+    mid = {n: srv.add_file_message(key, d, push=False)['id'] for n, d in docs.items()}
+    c.cmd('stale')
+    c.cmd('sync')
+    open_chat(c, key)
+    r = row_of(c, mid['jpg'])
+    t.eq((r['kind'], r['img'], r['imgkind'], r['imgdl'], r['imgw'], r['imgh'], r['imgsize'], r['imgthumbdl'], r['voice'], r['video']),
+         (8, 1, 1, 1, 4032, 3024, len(jpg), 1, 0, 0), 'view of a photo sent as a file')
+    t.eq(r['media'], 'IMG_0001.JPG', 'file name')
+    t.check(r['imgthumb'] > 0, 'inline thumbnail')
+    for name, want in (('png', (1, 2, 1)), ('gif', (1, 3, 1)), ('heic', (1, 6, 1)), ('avif', (1, 5, 0)), ('huge', (1, 1, 0)), ('wide', (1, 2, 0)),
+                       ('pdf', (0, 0, 0))):
+        x = row_of(c, mid[name])
+        t.eq((x['img'], x['imgkind'], x['imgdl']), want, 'view of %s' % name)
+
+    def dl(name, out, cmd='image'):
+        r = c.cmd('%s %d %s' % (cmd, row_of(c, mid[name])['idx'], fpath(t, out)))
+        return r, result_of(r)
+    for name, data in (('jpg', jpg), ('png', png), ('gif', gif)):
+        r, res = dl(name, name + '.bin')
+        t.check(res and res['result'] == 0 and read_bytes(fpath(t, name + '.bin')) == data, '%s downloads whole: %s' % (name, r.lines))
+    r, res = dl('jpg', 'th.jpg', 'ithumb')
+    t.check(res and res['result'] == 0 and read_bytes(fpath(t, 'th.jpg')) == thumb, 'thumbnail: %s' % r.lines)
+    t.eq(c.cmd('image %d %s' % (row_of(c, mid['avif'])['idx'], fpath(t, 'h'))).rc('IMAGE'), -1, 'no request for AVIF')
+    r, res = dl('heic', 'h.heic')
+    t.check(res and res['result'] == 0 and read_bytes(fpath(t, 'h.heic')) == docs['heic']['data'], 'HEIC downloads whole: %s' % r.lines)
+    r, res = dl('huge', 'huge.bin')
+    t.eq(res and res['result'], -30, 'over the limit: %s' % r.lines)
+    t.check(not [g for g in srv.getfile_log if g[1] == docs['huge']['id']], 'nothing downloaded for it')
+    r, res = dl('liar', 'liar.bin')
+    t.eq(res and res['result'], -34, 'not a picture: %s' % r.lines)
+    srv.rotate_doc_ref(docs['jpg'])
+    r, res = dl('jpg', 'again.bin')
+    t.check(res and res['result'] == 0 and read_bytes(fpath(t, 'again.bin')) == jpg, 'expired reference refreshed: %s' % r.lines)
+    srv.getfile_mutate = lambda dc, pid, off, lim, chunk: chunk[:-7] if pid == docs['gif']['id'] else chunk
+    r, res = dl('gif', 'cut.bin')
+    t.eq(res and res['result'], -34, 'truncated: %s' % r.lines)
+    c.close()
+
+
+@scenario('files_receive_to_disk')
+def sc_files(t):
+    srv, key = media_setup(t)
+    c = t.start()
+    pdf = b'%PDF' + os.urandom(3 * 65536 + 777)        # several chunks, on another DC
+    docs = {
+        'pdf': srv.add_file(dc=4, data=pdf, mime='application/pdf', name='report.pdf'),
+        'even': srv.add_file(dc=2, data=os.urandom(2 * 65536), mime='application/zip', name='a.zip'),
+        'avif': srv.add_file(dc=2, data=os.urandom(500), mime='image/avif', name='a.avif'),
+        'huge': srv.add_file(dc=2, data=b'x' * 10, mime='application/zip', name='big.zip', announced_size=(500 << 20) + 1),
+        'rot': srv.add_file(dc=2, data=pdf, mime='application/pdf', name='r.pdf'),
+        'cut': srv.add_file(dc=2, data=pdf, mime='application/pdf', name='c.pdf'),
+    }
+    mid = {n: srv.add_file_message(key, d, push=False)['id'] for n, d in docs.items()}
+    mid['text'] = srv.add_message(key, 'plain', push=False)['id']
+    c.cmd('stale')
+    c.cmd('sync')
+    open_chat(c, key)
+
+    def dl(name):
+        path = fpath(t, name + '.out')
+        r = c.cmd('doc %d %s' % (row_of(c, mid[name])['idx'], path))
+        return r, result_of(r), path
+    for name in ('pdf', 'even', 'avif'):
+        r, res, path = dl(name)
+        t.check(res and res['result'] == 0 and read_bytes(path) == docs[name]['data'], '%s arrives whole: %s' % (name, r.lines))
+    r, res, path = dl('huge')
+    t.check(res and res['result'] == -30 and not os.path.exists(path), 'over the limit leaves no file: %s' % r.lines)
+    t.check(not [g for g in srv.getfile_log if g[1] == docs['huge']['id']], 'nothing downloaded for it')
+    t.eq(c.cmd('doc %d %s' % (row_of(c, mid['text'])['idx'], fpath(t, 'x'))).rc('FILE'), -1, 'a text message has no file')
+    srv.rotate_doc_ref(docs['rot'])
+    r, res, path = dl('rot')
+    t.check(res and res['result'] == 0 and read_bytes(path) == pdf, 'expired reference refreshed: %s' % r.lines)
+    srv.getfile_mutate = lambda dc, pid, off, lim, chunk: chunk[:-7] if pid == docs['cut']['id'] and off else chunk
+    r, res, path = dl('cut')
+    t.check(res and res['result'] == -34 and not os.path.exists(path), 'truncated: nothing left behind: %s' % r.lines)
+    r = c.cmd('doc %d /nonexistent/x' % row_of(c, mid['pdf'])['idx'])
+    t.check(any(l.startswith('REQ id=-38') for l in r.lines), 'a file that cannot be made: %s' % r.lines)
+    c.close()
+
+
+@scenario('gif_receive_download')
+def sc_gifs(t):
+    srv, key = media_setup(t)
+    c = t.start()
+    mp4 = b'\x00\x00\x00\x18ftypisom' + os.urandom(60000)
+    gif = b'GIF89a' + os.urandom(3000)
+    thumb = srv.make_jpeg(3000, 7)
+    movie = srv.add_gif(dc=4, data=mp4, w=320, h=180, thumbs={'m': thumb})
+    odd = srv.add_gif(dc=2, data=mp4, mime='video/webm')
+    mid = {'movie': srv.add_gif_message(key, movie, 'look', push=False)['id'],
+           'odd': srv.add_gif_message(key, odd, push=False)['id'],
+           'file': srv.add_file_message(key, srv.add_file(dc=2, data=gif, mime='image/gif', name='a.gif', size=(20, 10)),
+                                        push=False)['id']}
+    c.cmd('stale')
+    c.cmd('sync')
+    open_chat(c, key)
+
+    def view(name):
+        r = row_of(c, mid[name])
+        return (r['kind'], r['gif'], r['img'], r['video'], r['vidw'], r['vidh'], r['vidsize'], r['vidthumbdl'])
+    t.eq(view('movie'), (6, 1, 0, 0, 320, 180, len(mp4), 1), 'view of an animated MP4')
+    t.eq(row_of(c, mid['movie'])['text'], 'look', 'caption')
+    t.check(row_of(c, mid['movie'])['vidthumb'] > 0, 'inline thumbnail')
+    t.eq((row_of(c, mid['odd'])['kind'], row_of(c, mid['odd'])['gif']), (6, 0), 'another video type: a label only')
+    r = row_of(c, mid['file'])
+    t.eq((r['kind'], r['gif'], r['img'], r['imgkind'], r['imgw'], r['imgh']), (6, 1, 1, 3, 20, 10), 'image/gif sent as a file')
+
+    def dl(cmd, name, out):
+        r = c.cmd('%s %d %s' % (cmd, row_of(c, mid[name])['idx'], fpath(t, out)))
+        return r, result_of(r)
+    r, res = dl('video', 'movie', 'g.mp4')
+    t.check(res and res['result'] == 0 and read_bytes(fpath(t, 'g.mp4')) == mp4, 'MP4 downloads whole: %s' % r.lines)
+    r, res = dl('vthumb', 'movie', 't.jpg')
+    t.check(res and res['result'] == 0 and read_bytes(fpath(t, 't.jpg')) == thumb, 'its thumbnail: %s' % r.lines)
+    r, res = dl('image', 'file', 'f.gif')
+    t.check(res and res['result'] == 0 and read_bytes(fpath(t, 'f.gif')) == gif, 'GIF downloads whole: %s' % r.lines)
+    srv.rotate_doc_ref(movie)
+    r, res = dl('video', 'movie', 'again.mp4')
+    t.check(res and res['result'] == 0 and read_bytes(fpath(t, 'again.mp4')) == mp4, 'expired reference refreshed: %s' % r.lines)
+    want = view('movie')
+    c.close()
+    c = t.attach(port=1, env={'TGL_CHATS_TIMEOUT_MS': '1500'})
+    c.cmd('open %s %d' % (cli_type(key), key[1]))
+    t.eq(view('movie'), want, 'the animated MP4 comes back from the cache')
+    t.eq((row_of(c, mid['file'])['gif'], row_of(c, mid['file'])['img']), (1, 1), 'and the image/gif')
+
+
 def webp_fixture(name):
     """Bytes of a WebP fixture from tests/test_webp_data.h (also used by the C test): a complete, valid file."""
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'test_webp_data.h')).read()
@@ -4072,6 +4552,191 @@ def sc_sticker_recv(t):
     c.close()
 
 
+# ------------------------------------------------------------------ disappearing media
+ONCE = 0x7fffffff
+
+
+def secret_photo(srv, key, ttl, text='', **kw):
+    ph = srv.add_photo()
+    m = srv.add_message(key, text, media={'_': 'messageMediaPhoto', 'ttl_seconds': ttl, 'photo': srv.photo_tl(ph)},
+                        push=False, **kw)
+    ph['msgs'].append(m)
+    return ph, m['id']
+
+
+def state_of(c, mid):
+    r = row_of(c, mid)
+    return (r['kind'], r['ttl'], r['expired'], r['photo'], r['voice'], r['video'], r['thumb'], r['vidthumb'])
+
+
+def secret_cmd(c, mid, path):
+    r = c.cmd('secret %d %s' % (mid, path), timeout=120)
+    return r.rc('SECRET'), r
+
+
+@scenario('secret_timed_photo')
+def sc_secret_timed_photo(t):
+    srv, key = media_setup(t)
+    ph, mid = secret_photo(srv, key, 10, text='look')
+    _, mine = secret_photo(srv, key, 10, out=True)
+    c = t.start()
+    open_chat(c, key)
+    t.eq(state_of(c, mid), (1, 10, 0, 0, 0, 0, 0, 0), 'ttl and kind, nothing to download, no thumbnail')
+    r = row_of(c, mid)
+    t.eq((r['can_copy'], r['can_fwd'], r['can_edit']), (0, 0, 0), 'no copy, forward or edit')
+    r = row_of(c, mine)
+    t.eq((r['ttl'], r['photo'], r['can_fwd'], r['can_edit'], r['can_dm']), (10, 0, 0, 0, 1), 'our own: a label only')
+    t.eq(srv.getfile_log, [], 'nothing downloaded before the tap')
+    out = fpath(t, 'p.jpg')
+    t.eq(secret_cmd(c, mine, out)[0], -1, 'our own cannot be opened')
+    rc, r = secret_cmd(c, mid, out)
+    t.eq(rc, 0, 'fetch: %s' % r.lines)
+    t.eq(read_bytes(out), ph['sizes'][-1]['data'], 'the biggest size')
+    t.eq(srv.contents_calls, [], 'downloading does not tell the sender')
+    t.eq(row_of(c, mid)['expired'], 0, 'and does not consume it')
+    r = c.cmd('secretshown %d' % mid)
+    t.check('need=1' in ' '.join(r.lines), 'a mark waits to be sent: %s' % r.lines)
+    t.eq(state_of(c, mid), (1, 10, 1, 0, 0, 0, 0, 0), 'expired here at once')
+    c.cmd('sync')
+    t.eq(srv.contents_calls, [('messages', [mid])], 'one readMessageContents with the id')
+    c.cmd('secretshown %d' % mid)
+    c.cmd('sync')
+    t.eq(len(srv.contents_calls), 1, 'never twice')
+    n = len(srv.getfile_log)
+    t.eq(secret_cmd(c, mid, fpath(t, 'again'))[0], -1, 'cannot be opened again')
+    t.eq(len(srv.getfile_log), n, 'no second download')
+    c.cmd('stale'); c.cmd('sync')                    # the server still has the content: it stays expired here
+    t.eq(row_of(c, mid)['expired'], 1, 'a reload does not bring it back')
+    c.close()
+
+
+@scenario('secret_kinds')
+def sc_secret_kinds(t):
+    srv, key = media_setup(t)
+    ch = C(7001)
+    srv.add_channel(7001, 'Secret channel', broadcast=False, megagroup=True)
+    c = t.start()
+    ogg = vmake(t, c, 'a.ogg', 1500)
+    video = srv.add_video(data=b'\x00\x00\x00\x18ftypisom' + os.urandom(5000))
+    rnd = srv.add_video(data=b'\x00\x00\x00\x18ftypisom' + os.urandom(3000), round_=True, w=400, h=400)
+    ids = [srv.add_voice_message(key, srv.add_voice(data=ogg, duration=2), ttl=ONCE, push=False)['id'],
+           srv.add_video_message(key, video, ttl=30, push=False)['id'],
+           srv.add_video_message(key, rnd, ttl=ONCE, push=False)['id']]
+    _, cid = secret_photo(srv, ch, ONCE, from_id=5000)
+    c.cmd('stale'); c.cmd('sync')
+    open_chat(c, key)
+    t.eq([state_of(c, i)[:6] for i in ids], [(3, ONCE, 0, 0, 0, 0), (2, 30, 0, 0, 0, 0), (7, ONCE, 0, 0, 0, 0)], 'kinds')
+    for i, want in zip(ids, (ogg, video['data'], rnd['data'])):
+        out = fpath(t, 'm%d' % i)
+        rc, r = secret_cmd(c, i, out)
+        t.eq(rc, 0, 'fetch: %s' % r.lines)
+        t.eq(read_bytes(out), want, 'the file')
+        c.cmd('secretshown %d' % i)
+    c.cmd('sync')
+    t.eq(sorted(x for k, v in srv.contents_calls for x in v), sorted(ids), 'all three marked: %s' % srv.contents_calls)
+    open_chat(c, ch)
+    t.eq(secret_cmd(c, cid, fpath(t, 'c.jpg'))[0], 0, 'channel photo')
+    c.cmd('secretshown %d' % cid)
+    c.cmd('sync')
+    t.eq(srv.contents_calls[-1], ('channel', [cid]), 'channels.readMessageContents')
+    c.close()
+
+
+@scenario('secret_expired_and_updates')
+def sc_secret_expired_and_updates(t):
+    srv, key = media_setup(t)
+    gone = srv.add_message(key, '', media={'_': 'messageMediaPhoto', 'ttl_seconds': 10}, push=False)['id']
+    gdoc = srv.add_message(key, '', media={'_': 'messageMediaDocument', 'ttl_seconds': ONCE, 'voice': True}, push=False)['id']
+    _, a = secret_photo(srv, key, 10)
+    _, b = secret_photo(srv, key, 10)
+    _, d = secret_photo(srv, key, ONCE)
+    c = t.start()
+    open_chat(c, key)
+    t.eq([state_of(c, i)[:4] for i in (gone, gdoc)], [(1, 10, 1, 0), (3, ONCE, 1, 0)], 'expired on the server')
+    t.eq(secret_cmd(c, gone, fpath(t, 'x'))[0], -1, 'nothing to fetch')
+    m = next(x for x in srv.msgs[key] if x['id'] == a)          # expires between the list and the tap
+    m['media'] = {'_': 'messageMediaPhoto', 'ttl_seconds': 10}
+    rc, r = secret_cmd(c, a, fpath(t, 'x'))
+    t.check(rc == -1 and 'expired=1' in ' '.join(r.lines), 'found expired at the tap: %s' % r.lines)
+    t.eq(row_of(c, a)['expired'], 1, 'the store follows')
+    srv.listen_remote(key, [b])                                 # opened on another device
+    c.cmd('poll 400')
+    t.eq(row_of(c, b)['expired'], 1, 'updateReadMessagesContents expires it')
+    t.eq(row_of(c, d)['expired'], 0, 'the other one not')
+    t.eq(srv.getfile_log, [], 'nothing was ever downloaded')
+    c.close()
+
+
+@scenario('secret_documents_never_reach_the_file_paths')
+def sc_secret_documents(t):
+    srv, key = media_setup(t)
+    docs = [srv.add_file(dc=2, data=b'%PDF' + os.urandom(100), mime='application/pdf', name='a.pdf'),
+            srv.add_file(dc=2, data=b'\x00\x00\x00\x18ftypheic' + os.urandom(100), mime='image/heic', name='IMG.HEIC', size=(4032, 3024)),
+            srv.add_file(dc=2, data=b'GIF89a' + os.urandom(100), mime='image/gif', name='a.gif', size=(20, 20))]
+    ids = [srv.add_message(key, '', media={'_': 'messageMediaDocument', 'ttl_seconds': 10, 'document': srv.file_tl(d)}, push=False)['id']
+           for d in docs]
+    c = t.start()
+    open_chat(c, key)
+    for mid in ids:
+        r = row_of(c, mid)
+        t.eq((r['ttl'], r['img'], r['imgdl'], r['voice'], r['video']), (10, 0, 0, 0, 0), 'a label only')
+        t.eq(c.cmd('doc %d %s' % (r['idx'], fpath(t, 'f%d' % mid))).rc('FILE'), -1, 'no file to open')
+        t.check(not os.path.exists(fpath(t, 'f%d' % mid)), 'nothing written')
+    t.eq(srv.getfile_log, [], 'nothing downloaded')
+    c.close()
+
+
+@scenario('secret_offline_relaunch')
+def sc_secret_offline_relaunch(t):
+    srv, key = media_setup(t)
+    _, mid = secret_photo(srv, key, ONCE)
+    c = t.start()
+    open_chat(c, key)
+    t.eq(secret_cmd(c, mid, fpath(t, 'p'))[0], 0, 'fetched')
+    c.cmd('savecache')
+    srv.add_fault('messages.readMessageContents', ('silent',), times=1, stage='chat')
+    c.cmd('secretshown %d' % mid)
+    t.check(c.cmd('sync', timeout=120).rc('SYNC') != 0, 'the mark does not get through')
+    c.p.kill()                                                  # the app is killed before the server heard of it
+    c.p.wait()
+    n = len(srv.contents_calls)
+    c = t.attach()
+    r = c.cmd('sync', timeout=120)
+    t.eq(r.rc('SYNC'), 0, 'sync after the relaunch: %s' % r.lines)
+    t.check(('messages', [mid]) in srv.contents_calls[n:], 'the mark is sent after the relaunch: %s' % srv.contents_calls)
+    open_chat(c, key)
+    t.eq(row_of(c, mid)['expired'], 1, 'still expired')
+    k = len(srv.contents_calls)
+    c.cmd('sync')
+    t.eq(len(srv.contents_calls), k, 'and only once')
+    c.close()
+
+
+@scenario('secret_leaves_nothing')
+def sc_secret_leaves_nothing(t):
+    srv, key = media_setup(t)
+    ph, mid = secret_photo(srv, key, 10, text='caption words')
+    c = t.start()
+    open_chat(c, key)
+    t.eq(secret_cmd(c, mid, fpath(t, 'p'))[0], 0, 'fetched')
+    r = c.cmd('rpreview %d' % mid)
+    t.check('ttl=10' in ' '.join(r.lines) and r.lines[0].endswith('text='), 'a reply preview has no caption: %s' % r.lines)
+    c.cmd('secretshown %d' % mid)
+    c.cmd('sync')
+    dump = fpath(t, 'snap.bin')
+    t.eq(c.cmd('snapdump %s' % dump).rc('SNAPDUMP'), 0, 'snapshot written')
+    c.cmd('savecache')
+    c.close()
+    data = ph['sizes'][-1]['data']
+    needles = {'bytes': data[20:52], 'stripped': ph['stripped'][3:], 'ref': ph['ref'],
+               'hash': struct.pack('<q', ph['access_hash']), 'id': struct.pack('<q', ph['id'])}
+    files = [dump] + [os.path.join(d, f) for d, _, fs in os.walk(t.store) for f in fs]
+    for path in files:
+        blob = read_bytes(path) or b''
+        for name, needle in needles.items():
+            t.check(needle not in blob, '%s of the picture in %s' % (name, os.path.basename(path)))
+
+
 @scenario('voice_listened')
 def sc_voice_listened(t):
     srv, key = media_setup(t)
@@ -4116,6 +4781,194 @@ def sc_voice_listened(t):
 
 def uploaded(srv):
     return [(m, f, p) for d, m, f, p in srv.upload_log]
+
+
+def stk(c, line, rc=0, t=None):
+    r = c.cmd('stk ' + line)
+    if t:
+        t.eq(r.rc('STK rc='), rc, 'stk %s: %s' % (line, r.lines))
+    return r
+
+
+def stk_setup(t, **kw):
+    srv, key = media_setup(t)
+    webp = webp_fixture('kLossless')
+    a = srv.add_sticker_set(1001, 'cats', 'Cats', n=3, thumb=webp, data=webp)
+    b = srv.add_sticker_set(1002, 'dogs', 'Dogs', n=2, data=webp)
+    srv.add_sticker_set(1003, 'faces', 'Masks', masks=True)
+    srv.add_sticker_set(1004, 'tiny', 'Custom emoji', emojis=True)
+    srv.stk_recent = [a['docs'][1]]
+    srv.stk_faved = [b['docs'][0]]
+    srv.add_message(key, 'hi', push=False)
+    c = t.start(**kw)
+    open_chat(c, key)
+    return srv, key, c, a, b, webp
+
+
+def stk_local(r):
+    return int(re.search(r'local=(-?\d+)', r.first('STKSEND')).group(1))
+
+
+@scenario('sticker_library')
+def sc_stk_library(t):
+    srv, key, c, a, b, webp = stk_setup(t)
+    for what in ('sets', 'recent', 'faved'):
+        stk(c, what, t=t)
+    r = stk(c, 'list')
+    t.eq([(s['id'], s['title'], s['loaded'], s['thumb']) for s in r.rows(r.lines, 'STKSET')], [(1001, 'Cats', 0, 1), (1002, 'Dogs', 0, 0)],
+         'installed sets in order, masks and custom emoji left out')
+    t.eq([d['id'] for d in r.rows(r.lines, 'STKRECENT')], [a['docs'][1]['id']], 'recents')
+    t.eq([d['id'] for d in r.rows(r.lines, 'STKFAVED')], [b['docs'][0]['id']], 'favourites')
+    t.check(not any(x[0] == 'set' for x in srv.stk_calls), 'no set is loaded before it is opened: %r' % srv.stk_calls)
+    for what in ('sets', 'recent', 'faved'):
+        stk(c, what, t=t)
+    t.check(all(x[1] != 0 for x in srv.stk_calls[-3:]), 'the second time the hashes are sent: %r' % srv.stk_calls)
+    t.eq(stk(c, 'list').kv('STKLIST'), {'loaded': '1', 'sets': '2', 'recent': '1', 'faved': '1'}, '"not modified" keeps the lists')
+    r = stk(c, 'set 1002', t=t)
+    t.eq([d['id'] for d in r.rows(r.lines, 'STKDOC')], [d['id'] for d in b['docs']], 'contents of the opened set')
+    r = stk(c, 'set 1002', t=t)
+    t.eq((len(r.rows(r.lines, 'STKDOC')), srv.stk_calls[-1]), (2, ('set', 1002, b['hash'])), 'set not modified: kept, hash sent')
+    b['hash'] += 1
+    b['docs'] = b['docs'][:1]
+    stk(c, 'sets', t=t)
+    r = stk(c, 'set 1002', t=t)
+    t.eq(len(r.rows(r.lines, 'STKDOC')), 1, 'a changed set is read again')
+    r = stk(c, 'set 4242', rc=-1, t=t)
+    # the cache blob (the app seals it): set list, recents, favourites; then only hashes go out
+    stk(c, 'save %s' % fpath(t, 'stk.bin'), t=t)
+    c.close()
+    c2 = t.attach()
+    open_chat(c2, key)
+    stk(c2, 'load %s' % fpath(t, 'stk.bin'), t=t)
+    r = stk(c2, 'list')
+    t.eq(r.kv('STKLIST'), {'loaded': '1', 'sets': '2', 'recent': '1', 'faved': '1'}, 'the lists come back without a request')
+    t.eq([s['cover'] for s in r.rows(r.lines, 'STKSET')], [0, b['docs'][0]['id']], 'the cover of an opened set is remembered')
+    n = len(srv.stk_calls)
+    for what in ('sets', 'recent', 'faved'):
+        stk(c2, what, t=t)
+    t.check(all(x[1] != 0 for x in srv.stk_calls[n:]), 'cached hashes are used: %r' % srv.stk_calls[n:])
+    with open(fpath(t, 'bad.bin'), 'wb') as f:
+        f.write(read_bytes(fpath(t, 'stk.bin'))[:-3])
+    c2.close()
+    c3 = t.attach()
+    stk(c3, 'load %s' % fpath(t, 'bad.bin'), rc=-6, t=t)
+    t.eq(stk(c3, 'list').kv('STKLIST')['sets'], '0', 'a damaged blob leaves nothing')
+    t.eq(srv.violations, [], 'no protocol violations')
+
+
+@scenario('sticker_send')
+def sc_stk_send(t):
+    srv, key, c, a, b, webp = stk_setup(t)
+    stk(c, 'recent', t=t)
+    stk(c, 'sets', t=t)
+    stk(c, 'set 1002', t=t)
+    d = b['docs'][1]
+    r = stk(c, 'send %d' % d['id'], t=t)
+    t.eq([x[2] for x in srv.sticker_sends], [d['id']], 'one sendMedia with the document')
+    m = row_of(c, srv.msgs[key][-1]['id'])
+    t.check(m and m['kind'] == 5 and m['stk'] == 1 and m['state'] == 0 and m['local'] == stk_local(r), 'sent sticker in the chat: %r' % m)
+    t.eq(stk(c, 'list').rows(stk(c, 'list').lines, 'STKRECENT')[0]['id'], d['id'], 'it is the newest recent at once')
+    target = srv.msgs[key][0]['id']
+    stk(c, 'send %d %d' % (d['id'], target), t=t)
+    t.eq(srv.reply_log[-1], (key, target), 'sent as a reply')
+    stk(c, 'recent', t=t)
+    t.eq(len([x for x in stk(c, 'list').lines if x.startswith('STKRECENT')]), 2, 'the server list after sending')
+    r = stk(c, 'begin %d' % d['id'])
+    rows = msg_rows(c)
+    t.check(rows[-1]['state'] == 1 and rows[-1]['kind'] == 5 and rows[-1]['stk'] == 1 and rows[-1]['id'] == 0, 'pending sticker: %r' % rows[-1])
+    t.eq(c.cmd('discard %d' % stk_local(r)).rc('DISCARD'), 0, 'discard')
+    stk(c, 'send 12345', rc=-1, t=t)
+    t.eq(srv.violations, [], 'no protocol violations')
+
+
+@scenario('sticker_send_lost_answer')
+def sc_stk_lost(t):
+    srv, key, c, a, b, webp = stk_setup(t, env={'TGL_CHATS_TIMEOUT_MS': '1500'})
+    stk(c, 'recent', t=t)
+    d = a['docs'][1]
+    srv.add_fault('messages.sendMedia', ('x',), stage='chat')
+    srv.faults[-1].action = ('deliver_silent',)
+    r = stk(c, 'send %d' % d['id'])
+    t.check(r.rc('STK rc=') in (-5, -4), 'timeout %s' % r.lines)
+    local = stk_local(r)
+    t.eq([m['state'] for m in msg_rows(c) if m['local'] == local], [2], 'failed')
+    c.cmd('perform %d' % local)
+    t.eq(len(set(x[1] for x in srv.sticker_sends)), 1, 'the same random_id again')
+    t.eq(len([m for m in srv.msgs[key] if m.get('out')]), 1, 'sent once')
+    c.cmd('sync')
+    c.cmd('poll 100')
+    c.cmd('sync')
+    mm = [m for m in msg_rows(c) if m['kind'] == 5]
+    t.eq([(m['state'], m['local']) for m in mm], [(0, local)], 'one copy, adopted')
+
+
+@scenario('sticker_send_expired_reference')
+def sc_stk_expired(t):
+    srv, key, c, a, b, webp = stk_setup(t)
+    stk(c, 'recent', t=t)
+    stk(c, 'sets', t=t)
+    stk(c, 'set 1002', t=t)
+    for d in (b['docs'][1], a['docs'][1]):          # one from a set, one known only as a recent sticker
+        n = len(srv.sticker_sends)
+        srv.rotate_doc_ref(d)
+        stk(c, 'send %d' % d['id'], t=t)
+        got = srv.sticker_sends[n:]
+        t.check(len(got) == 2 and got[0][1] == got[1][1], 'refreshed and sent again once with the same random_id: %r' % got)
+    d = b['docs'][0]
+    d['always_expired'] = True
+    n = len(srv.sticker_sends)
+    r = stk(c, 'send %d' % d['id'], rc=-8, t=t)
+    t.eq(len(srv.sticker_sends) - n, 2, 'never more than one retry')
+    t.eq([m['state'] for m in msg_rows(c) if m['local'] == stk_local(r)], [2], 'left as failed')
+    t.eq(srv.violations, [], 'no protocol violations')
+
+
+@scenario('sticker_forbidden_chat')
+def sc_stk_forbidden(t):
+    srv, key = media_setup(t)
+    b = srv.add_sticker_set(1002, 'dogs', 'Dogs', n=1)
+    srv.add_channel(601, 'No stickers', megagroup=True, default_banned={'send_stickers': True})
+    srv.add_channel(602, 'No media', megagroup=True, banned={'send_media': True, 'until_date': 0})
+    srv.add_channel(603, 'Admin anyway', megagroup=True, default_banned={'send_stickers': True},
+                    admin_rights={'delete_messages': True})
+    srv.add_channel(604, 'Read only', broadcast=True)
+    for cid in (601, 602, 603, 604):
+        srv.add_message(C(cid), 'hi', from_id=None, push=False)
+    c = t.start()
+    stk(c, 'sets', t=t)
+    stk(c, 'set 1002', t=t)
+    for cid, rc in ((601, -50), (602, -50), (604, -50), (603, 0)):
+        open_chat(c, C(cid))
+        stk(c, 'send %d' % b['docs'][0]['id'], rc=rc, t=t)
+    t.eq([x[0] for x in srv.sticker_sends], [C(603)], 'no request where stickers are not allowed')
+
+
+@scenario('sticker_install_and_thumbs')
+def sc_stk_install(t):
+    srv, key, c, a, b, webp = stk_setup(t)
+    new = srv.add_sticker_set(1010, 'birds', 'Birds', n=2, installed=False, data=webp)
+    mid = srv.add_sticker_message(key, new['docs'][0], push=False)['id']
+    c.cmd('stale')
+    c.cmd('sync')
+    stk(c, 'sets', t=t)
+    r = stk(c, 'resolve %d' % row_of(c, mid)['idx'], t=t)
+    t.eq((r.kv('STKRESOLVE')['installed'], r.first('STKRESOLVE').split('title=')[1]), ('0', 'Birds'), 'the real set name')
+    stk(c, 'install', t=t)
+    t.eq([s['id'] for s in stk(c, 'list').rows(stk(c, 'list').lines, 'STKSET')], [1001, 1002, 1010], 'installed and listed')
+    n = len(srv.stk_calls)
+    r = stk(c, 'resolve %d' % row_of(c, mid)['idx'], t=t)
+    t.eq((r.kv('STKRESOLVE')['installed'], len(srv.stk_calls)), ('1', n), 'an installed set needs no request')
+    stk(c, 'set 1001', t=t)
+    d = a['docs'][0]
+    for what, line in (('thumb', 'dl %d 1' % d['id']), ('file', 'dl %d 0' % d['id']), ('icon', 'dl 0 1001')):
+        r = stk(c, '%s %s' % (line, fpath(t, what)), t=t)
+        res = result_of(r)
+        t.check(res and res['result'] == 0 and read_bytes(fpath(t, what)) == webp, '%s of a library sticker: %s' % (what, r.lines))
+    srv.rotate_doc_ref(a['docs'][2])
+    r = stk(c, 'dl %d 0 %s' % (a['docs'][2]['id'], fpath(t, 'rot')), t=t)
+    res = result_of(r)
+    t.check(res and res['result'] == 0 and read_bytes(fpath(t, 'rot')) == webp, 'an expired reference in the picker: %s' % r.lines)
+    t.eq(srv.violations, [], 'no protocol violations')
 
 
 @scenario('voice_send_basic')
@@ -4733,6 +5586,218 @@ def sc_reply_media(t):
     c.close()
 
 
+# ------------------------------------------------------------------ shared media
+SH_MEDIA, SH_FILES, SH_VOICE, SH_MUSIC, SH_LINKS = range(5)
+
+
+def sh(c, op, key, extra=''):
+    return c.cmd('sh%s %s %d %s' % (op, cli_type(key), key[1], extra))
+
+
+def sh_rows(r):
+    return r.rows(r.lines, 'SH')
+
+
+def sh_fill(srv, key, out_from=None):
+    """One message of every kind in `key`, plus things that must never be listed. Returns name -> message / object."""
+    kw = {'push': False}
+    if out_from:
+        kw['from_id'] = out_from
+    d = {}
+    d['ph'] = srv.add_photo(dc=2)
+    d['photo'] = srv.add_photo_message(key, 'a photo', d['ph'], **kw)['id']
+    d['vdoc'] = srv.add_video(thumbs={'m': srv.make_jpeg(2000, 3)}, duration=42.4)
+    d['video'] = srv.add_video_message(key, d['vdoc'], 'a video', **kw)['id']
+    d['round'] = srv.add_video_message(key, srv.add_video(round_=True, w=240, h=240, duration=9.0), **kw)['id']
+    d['voicedoc'] = srv.add_voice(duration=7)
+    d['voice'] = srv.add_voice_message(key, d['voicedoc'], **kw)['id']
+    d['file'] = srv.add_file_message(key, srv.add_file(mime='application/pdf', name='report.pdf', data=b'%PDF' * 100), **kw)['id']
+    d['imgdoc'] = srv.add_file(mime='image/jpeg', name='scan.jpg', data=srv.make_jpeg(3000, 5), size=(320, 240))
+    d['img'] = srv.add_file_message(key, d['imgdoc'], **kw)['id']
+    song = {'_': 'document', 'id': 991, 'access_hash': 992, 'file_reference': b'r', 'date': 1600000000, 'mime_type': 'audio/mpeg',
+            'size': 4321, 'dc_id': 2, 'attributes': [
+                {'_': 'documentAttributeAudio', 'duration': 185, 'title': 'A Song', 'performer': 'A Band'},
+                {'_': 'documentAttributeFilename', 'file_name': 'song.mp3'}]}
+    d['music'] = srv.add_message(key, '', media={'_': 'messageMediaDocument', 'document': song}, **kw)['id']
+    text = '\U0001F600 see example.org/page now'                 # the emoji is two UTF-16 units
+    d['link'] = srv.add_message(key, text, extra={'entities': [{'_': 'messageEntityUrl', 'offset': 7, 'length': 16}]}, **kw)['id']
+    d['texturl'] = srv.add_message(key, 'click here', extra={'entities': [
+        {'_': 'messageEntityTextUrl', 'offset': 0, 'length': 5, 'url': 'https://example.net/x'}]}, **kw)['id']
+    d['plain'] = srv.add_message(key, 'just words', **kw)['id']
+    d['ttl_video'] = srv.add_video_message(key, srv.add_video(), ttl=10, **kw)['id']
+    d['ttl_voice'] = srv.add_voice_message(key, srv.add_voice(), ttl=10, **kw)['id']
+    d['ttl_photo'] = srv.add_message(key, '', media={'_': 'messageMediaPhoto', 'ttl_seconds': 10,
+                                                     'photo': srv.photo_tl(srv.add_photo())}, **kw)['id']
+    return d
+
+
+def sh_check_all(t, c, key, d, what):
+    r = sh(c, 'count', key)
+    t.eq(r.rc('SHCOUNT'), 0, what + ' counters: %s' % r.lines)
+    totals = [x['total'] for x in r.rows(r.lines, 'SHTOTAL')]
+    t.eq(totals, [4, 2, 3, 1, 2], what + ' counter values (the server also counts self-destructing ones)')
+    want = {SH_MEDIA: [d['video'], d['photo']], SH_FILES: [d['img'], d['file']],
+            SH_VOICE: [d['voice'], d['round']], SH_MUSIC: [d['music']], SH_LINKS: [d['texturl'], d['link']]}
+    rows = {}
+    for cat, ids in want.items():
+        r = sh(c, 'load', key, '%d' % cat)
+        t.eq(r.rc('SHLOAD'), 0, '%s load %d: %s' % (what, cat, r.lines[:3]))
+        rows[cat] = sh_rows(r)
+        t.eq([x['id'] for x in rows[cat]], ids, '%s list %d, newest first, nothing self-destructing' % (what, cat))
+        t.eq(r.summary('SHSTATE').get('complete'), '1', '%s list %d complete' % (what, cat))
+        t.check(all(x['found'] == 1 for x in rows[cat]), '%s every entry is found by id' % what)
+    v, p = rows[SH_MEDIA][0], rows[SH_MEDIA][1]
+    t.eq((v['video'], v['dur'], p['photo'], p['text']), (1, 42, 1, 'a photo'), what + ' photo and video views')
+    img, pdf = rows[SH_FILES]
+    t.eq((pdf['name'], pdf['size'], pdf['image'], img['name'], img['image']), ('report.pdf', 400, 0, 'scan.jpg', 1), what + ' files')
+    t.eq((rows[SH_VOICE][0]['voice'], rows[SH_VOICE][0]['dur'], rows[SH_VOICE][1]['video']), (1, 7, 1), what + ' voice and round')
+    m = rows[SH_MUSIC][0]
+    t.eq((m['name'], m['info'], m['dur'], m['size']), ('A Song', 'A Band', 185, 4321), what + ' music')
+    t.eq([x['info'] for x in rows[SH_LINKS]], ['https://example.net/x', 'example.org/page'], what + ' link addresses')
+    return rows
+
+
+@scenario('shared_user_filters_and_downloads')
+def sc_shared_user(t):
+    srv, key = media_setup(t)
+    d = sh_fill(srv, key)
+    c = t.start()
+    rows = sh_check_all(t, c, key, d, 'user')
+    # downloads from the lists, the chat never opened
+    v, p = rows[SH_MEDIA]
+    c.cmd('photo %d 150 150 %s' % (p['idx'], fpath(t, 'a.jpg')))
+    t.eq(read_bytes(fpath(t, 'a.jpg')), d['ph']['sizes'][1]['data'], 'thumbnail size of a listed photo')
+    c.cmd('vthumb %d %s' % (v['idx'], fpath(t, 'vt.jpg')))
+    t.eq(read_bytes(fpath(t, 'vt.jpg')), d['vdoc']['thumbs']['m'], 'video thumbnail')
+    c.cmd('video %d %s' % (v['idx'], fpath(t, 'v.mp4')))
+    t.eq(read_bytes(fpath(t, 'v.mp4')), d['vdoc']['data'], 'video file')
+    voice = rows[SH_VOICE][0]
+    r = c.cmd('voice %d %s' % (voice['idx'], fpath(t, 'vo.ogg')))
+    t.check(r.first('REQ ') is not None, 'voice requested: %s' % r.lines)
+    img = rows[SH_FILES][0]
+    c.cmd('image %d %s' % (img['idx'], fpath(t, 'i.jpg')))
+    t.eq(read_bytes(fpath(t, 'i.jpg')), d['imgdoc']['data'], 'image file')
+    # expired references: fetched again, and the new one stays in the list
+    srv.rotate_ref(d['ph'])
+    c.cmd('photo %d 80 50 %s' % (p['idx'], fpath(t, 'b.jpg')))
+    t.eq(read_bytes(fpath(t, 'b.jpg')), d['ph']['sizes'][0]['data'], 'photo after the reference expired')
+    srv.rotate_doc_ref(d['vdoc'])
+    c.cmd('video %d %s' % (v['idx'], fpath(t, 'v2.mp4')))
+    t.eq(read_bytes(fpath(t, 'v2.mp4')), d['vdoc']['data'], 'video after the reference expired')
+    n = len(srv.calls_of('messages.getMessages'))
+    t.eq(n, 2, 'one refresh each')
+    c.cmd('vthumb %d %s' % (v['idx'], fpath(t, 'vt2.jpg')))
+    t.eq(len(srv.calls_of('messages.getMessages')), n, 'the refreshed reference is kept')
+    t.eq(read_bytes(fpath(t, 'vt2.jpg')), d['vdoc']['thumbs']['m'], 'thumbnail with it')
+    # closing frees the lists
+    r = sh(c, 'close', key, '0')
+    t.eq((r.summary('SHSTATE').get('open'), len(sh_rows(r))), ('0', 0), 'closed')
+    c.close()
+
+
+@scenario('shared_group_channel_saved_and_empty')
+def sc_shared_kinds(t):
+    srv, key = media_setup(t)
+    srv.add_chat(501, 'Group')
+    srv.add_message(G(501), 'hi', push=False, from_id=key[1])
+    gd = sh_fill(srv, G(501), out_from=key[1])
+    srv.add_channel(7100, 'Chan', broadcast=True)
+    cd = sh_fill(srv, C(7100))
+    me = U(srv.me)
+    sd = sh_fill(srv, me)
+    c = t.start()
+    sh_check_all(t, c, G(501), gd, 'group')
+    rows = sh_check_all(t, c, C(7100), cd, 'channel')
+    srv.rotate_ref(cd['ph'])
+    c.cmd('photo %d 80 50 %s' % (rows[SH_MEDIA][1]['idx'], fpath(t, 'c.jpg')))
+    t.eq(read_bytes(fpath(t, 'c.jpg')), cd['ph']['sizes'][0]['data'], 'channel photo after the reference expired')
+    t.eq(len(srv.calls_of('channels.getMessages')), 1, 'channels.getMessages used')
+    sh_check_all(t, c, me, sd, 'saved messages')
+    # a chat with nothing
+    r = sh(c, 'load', key, '0')
+    t.eq((len(sh_rows(r)), r.summary('SHSTATE').get('total'), r.summary('SHSTATE').get('complete')), (0, '0', '1'), 'empty')
+    c.close()
+
+
+@scenario('shared_paging_bounds_and_updates')
+def sc_shared_paging(t):
+    srv, key = media_setup(t)
+    ph = srv.add_photo(dc=2, sizes=(('m', 90, 60, 3000),))
+    ids = [srv.add_photo_message(key, 'p%d' % i, ph, push=False)['id'] for i in range(95)]
+    srv.add_message(key, 'last words', push=False)
+    c = t.start()
+    before = open_chat(c, key)
+    reads = len(srv.read_calls)
+    state = c.cmd('dialogs').dialogs()
+    r = sh(c, 'load', key, '0')
+    st = r.summary('SHSTATE')
+    t.eq(([x['id'] for x in sh_rows(r)], st.get('total'), st.get('complete')), (ids[::-1][:40], '95', '0'), 'first page')
+    r = sh(c, 'load', key, '0 1')
+    t.eq([x['id'] for x in sh_rows(r)], ids[::-1][:80], 'second page')
+    r = sh(c, 'load', key, '0 1')
+    t.eq(([x['id'] for x in sh_rows(r)], r.summary('SHSTATE').get('total')), (ids[::-1], '95'), 'third page')
+    r = sh(c, 'load', key, '0 1')
+    t.eq(r.summary('SHSTATE').get('complete'), '1', 'complete')
+    n = len(srv.search_calls)
+    sh(c, 'load', key, '0 1')
+    t.eq(len(srv.search_calls), n, 'no request once complete')
+    t.eq([x[2] for x in srv.search_calls][:3], [0, ids[55], ids[15]], 'offset_id paging')
+    # the open conversation is exactly as before
+    t.eq(c.cmd('msgs').msgs(), before, 'history untouched by the shared lists')
+    t.eq((len(srv.read_calls), c.cmd('dialogs').dialogs()), (reads, state), 'no read state or dialog change')
+    # new and deleted messages reach the open list without a request
+    nph = srv.add_photo_message(key, 'new one', ph)['id']
+    srv.delete_messages(key, [ids[94], ids[3]])
+    c.cmd('poll 300')
+    r = sh(c, 'list', key, '0')
+    got = [x['id'] for x in sh_rows(r)]
+    t.eq((got[:2], ids[3] in got, len(got), r.summary('SHSTATE').get('total')), ([nph, ids[93]], False, 94, '94'), 'live changes')
+    t.eq(len(srv.search_calls), n, 'no request for them')
+    # a first page again replaces the list
+    r = sh(c, 'load', key, '0')
+    t.eq(len(sh_rows(r)), 40, 'reloaded')
+    c.close()
+
+
+@scenario('shared_many_entries_are_bounded')
+def sc_shared_bound(t):
+    srv, key = media_setup(t)
+    ph = srv.add_photo(dc=2, sizes=(('m', 90, 60, 3000),))
+    ids = [srv.add_photo_message(key, '', ph, push=False)['id'] for _ in range(640)]
+    c = t.start()
+    r = sh(c, 'load', key, '0')
+    for _ in range(20):
+        r = sh(c, 'load', key, '0 1')
+    got = [x['id'] for x in sh_rows(r)]
+    t.eq((len(got), got[0], got[-1], r.summary('SHSTATE').get('complete')), (600, ids[-1], ids[40], '1'), 'capped at 600')
+    t.eq(len(srv.search_calls), 15, 'nothing asked past the cap')
+    c.close()
+
+
+@scenario('shared_offline_and_errors')
+def sc_shared_offline(t):
+    srv, key = media_setup(t)
+    ph = srv.add_photo(dc=2)
+    srv.add_photo_message(key, '', ph, push=False)
+    c = t.start()
+    sh(c, 'load', key, '0')
+    srv.search_error = 'PEER_ID_INVALID'
+    r = sh(c, 'load', key, '0')
+    t.check(r.rc('SHLOAD') != 0 and len(sh_rows(r)) == 1, 'a refused request keeps what is listed: %s' % r.lines)
+    r = sh(c, 'count', key)
+    t.check(r.rc('SHCOUNT') != 0, 'counters refused')
+    r = sh(c, 'load', U(999999), '0')
+    t.check(r.rc('SHLOAD') != 0, 'unknown peer')
+    srv.search_error = None
+    c.close()
+    c = t.attach(port=1)
+    r = sh(c, 'load', key, '0')
+    t.check(r.rc('SHLOAD') != 0 and not sh_rows(r), 'offline: an error and no list: %s' % r.lines)
+    r = sh(c, 'count', key)
+    t.check(r.rc('SHCOUNT') != 0, 'offline counters')
+    c.close()
+
+
 def run_scenario(name, fn, fx, cli, keep):
     t = T(name, fx, cli)
     t0 = time.time()
@@ -4748,6 +5813,320 @@ def run_scenario(name, fn, fx, cli, keep):
         if not keep:
             t.close()
     return t, time.time() - t0
+
+
+def seen(c, key, mid):
+    r = c.cmd('seen %s %d %d' % (cli_type(key), key[1], mid))
+    return dict((k, int(v)) for k, v in r.summary('SEEN').items()), r.rows(r.lines, 'READER')
+
+
+def seen_setup(t, key_kind):
+    srv = t.server()
+    for uid, name in ((5001, 'Ada'), (5002, 'Bob')):
+        srv.add_user(uid, name)
+    if key_kind == 'chat':
+        srv.add_chat(70, 'Gruppo', participants=3)
+        key = G(70)
+    else:
+        srv.add_channel(80, 'Super', megagroup=True)
+        key = C(80)
+    srv.add_message(key, 'hi', from_id=5001, push=False)
+    return srv, key, (srv.chats if key_kind == 'chat' else srv.channels)[key[1]]
+
+
+@scenario('seen_group')
+def sc_seen_group(t):
+    srv, key, _ = seen_setup(t, 'chat')
+    srv.app_config = {'chat_read_mark_size_threshold': 50, 'chat_read_mark_expire_period': 3600}
+    c = t.start()
+    srv.readers[(key, 1)] = [(5001, 1700000000), (5002, 1700000100)]
+    s, rows = seen(c, key, 1)
+    t.eq((s['rc'], s['status'], s['n']), (0, 0, 2), 'two readers')
+    t.eq([(r['id'], r['date']) for r in rows], [(5002, 1700000100), (5001, 1700000000)], 'newest first')
+    t.eq((s['size'], s['period'], s['pm'], s['loaded']), (50, 3600, 604800, 1), 'app config, absent key keeps the default')
+    seen(c, key, 1)
+    t.eq(len([x for x in srv.seen_calls if x[0] == 'getAppConfig']), 1, 'app config read once')
+    s, rows = seen(c, key, 2)
+    t.eq((s['rc'], s['status'], s['n']), (0, 0, 0), 'nobody')
+
+
+@scenario('seen_supergroup_unknown_user')
+def sc_seen_super(t):
+    srv, key, chat = seen_setup(t, 'channel')
+    srv.add_user(5099, 'Zoe')                      # a member who never wrote: the client has not met them
+    chat['member_ids'] = [5001, 5099]
+    c = t.start()
+    srv.readers[(key, 1)] = [(5099, 1700000200), (7777, 1700000000)]
+    s, rows = seen(c, key, 1)
+    t.eq((s['rc'], s['status'], s['n']), (0, 0, 2), 'readers')
+    t.eq([(r['id'], r['known'], r['name']) for r in rows], [(5099, 1, 'Zoe'), (7777, 0, '')], 'resolved from the members')
+    t.eq([x for x in srv.seen_calls if x[0] == 'getParticipants'], [('getParticipants', 80, 'channelParticipantsRecent', 200)],
+         'members asked once')
+
+
+@scenario('seen_group_unknown_user')
+def sc_seen_group_unknown(t):
+    srv, key, chat = seen_setup(t, 'chat')
+    srv.add_user(5099, 'Zoe')
+    chat['member_ids'] = [5099]
+    c = t.start()
+    srv.readers[(key, 1)] = [(5099, 1700000200)]
+    s, rows = seen(c, key, 1)
+    t.eq([(r['known'], r['name']) for r in rows], [(1, 'Zoe')], 'resolved from the full chat')
+
+
+@scenario('seen_refusals_and_offline')
+def sc_seen_refusals(t):
+    srv, key, _ = seen_setup(t, 'chat')
+    c = t.start()
+    for err, status in (('CHAT_TOO_BIG', 1), ('MSG_TOO_OLD', 2)):
+        srv.seen_error = err
+        s, _rows = seen(c, key, 1)
+        t.eq((s['rc'], s['status'], s['n']), (0, status, 0), err)
+    srv.seen_error = 'CHAT_ID_INVALID'
+    s, _rows = seen(c, key, 1)
+    t.check(s['rc'] != 0, 'another error stays an error')
+    c.close()
+    off = t.attach(port=1, env={'TGL_CHATS_TIMEOUT_MS': '1500'})
+    s, _rows = seen(off, key, 1)
+    t.check(s.get('rc', 0) != 0, 'offline is an error: %r' % s)
+
+
+@scenario('seen_private_read_date')
+def sc_seen_private(t):
+    srv = t.server()
+    srv.add_user(5001, 'Ada')
+    srv.add_message(U(5001), 'hi', push=False)
+    c = t.start()
+    srv.readers[(U(5001), 1)] = [(5001, 1700000300)]
+    s, rows = seen(c, U(5001), 1)
+    t.eq((s['rc'], s['status'], s['n']), (0, 0, 1), 'read date')
+    t.eq([(r['id'], r['date']) for r in rows], [(5001, 1700000300)], 'the other user')
+    for err, status in (('MESSAGE_NOT_READ_YET', 3), ('YOUR_PRIVACY_RESTRICTED', 4), ('USER_PRIVACY_RESTRICTED', 5),
+                        ('MESSAGE_TOO_OLD', 2)):
+        srv.seen_error = err
+        s, _rows = seen(c, U(5001), 1)
+        t.eq((s['rc'], s['status'], s['n']), (0, status, 0), err)
+
+
+# ------------------------------------------------------------------ typing
+@scenario('typing_in_and_out')
+def sc_typing(t):
+    srv = t.server()
+    keys = fill_users(srv, 2)
+    srv.add_channel(900, 'News', broadcast=True)
+    srv.add_message(C(900), 'post', push=False)
+    srv.readonly[C(900)] = 'CHAT_WRITE_FORBIDDEN'
+    c = t.start()
+    srv.typing(keys[0], keys[0][1])
+    c.cmd('poll 500')
+    t.eq(c.cmd('typing user %d' % keys[0][1]).summary('TYPING').get('count'), '1', 'typing shown')
+    srv.new_message(keys[0], 'here it is')
+    c.cmd('poll 500')
+    t.eq(c.cmd('typing user %d' % keys[0][1]).summary('TYPING').get('count'), '0', 'gone with the message')
+    t.eq(c.cmd('settyping user %d 1' % keys[0][1]).rc('SETTYPING'), 0, 'setTyping')
+    t.eq(c.cmd('settyping user %d 0' % keys[0][1]).rc('SETTYPING'), 0, 'cancel')
+    t.eq(srv.typing_log, [(keys[0], 'sendMessageTypingAction'), (keys[0], 'sendMessageCancelAction')], 'what the server got')
+    t.eq(c.cmd('settyping channel 900 1').rc('SETTYPING'), -50, 'not in a channel we cannot write to')
+    t.eq(len(srv.typing_log), 2, 'and nothing sent')
+    t.eq(srv.violations, [], 'violations')
+
+
+# ------------------------------------------------------------------ drafts
+def draft_of(c, key):
+    r = c.cmd('draft %s %d' % (cli_type(key), key[1]))
+    l = r.first('DRAFT ') or ''
+    return r.summary('DRAFT'), l.partition('\ttext=')[2]
+
+
+@scenario('drafts_save_and_follow')
+def sc_drafts(t):
+    srv = t.server()
+    a, b = fill_users(srv, 2)
+    srv.set_draft_remote(b, 'already there', push=False)
+    c = t.start()
+    t.eq(draft_of(c, b)[1], 'already there', 'draft of the dialog page')
+    t.eq(c.cmd('setdraft user %d 0 not yet sent' % a[1]).rc('SETDRAFT'), 0, 'set')
+    c.cmd('sync')
+    t.eq(srv.draft_log, [(a, 'not yet sent', 0)], 'saved to the server')
+    t.eq(draft_of(c, a)[0].get('unsynced'), '0', 'accepted')
+    c.cmd('sync')
+    t.eq(len(srv.draft_log), 1, 'once')
+    srv.set_draft_remote(a, 'changed on the other one')
+    c.cmd('poll 500')
+    t.eq(draft_of(c, a)[1], 'changed on the other one', 'followed live')
+    srv.set_draft_remote(a, '')
+    c.cmd('poll 500')
+    t.eq(draft_of(c, a)[0].get('has'), '0', 'cleared live')
+    # an answer to a message, and sending clears it
+    mid = srv.msgs[a][-1]['id']
+    c.cmd('setdraft user %d %d with reply' % (a[1], mid))
+    c.cmd('sync')
+    t.eq(srv.draft_log[-1], (a, 'with reply', mid), 'the reply goes along')
+    c.cmd('open user %d' % a[1])
+    c.cmd('sync')
+    c.cmd('send done')
+    c.cmd('sync')
+    t.eq(draft_of(c, a)[0].get('has'), '0', 'cleared by sending')
+    t.check(a not in srv.drafts, 'and on the server: %r' % srv.drafts.get(a))
+    srv.draft_error = 'CHAT_WRITE_FORBIDDEN'
+    c.cmd('setdraft user %d 0 refused' % a[1])
+    c.cmd('sync')
+    n = len(srv.calls)
+    t.eq(c.cmd('sync').rc('SYNC'), 0, 'a refusal is not retried for ever')
+    t.eq(len(srv.calls), n, 'no more requests')
+    t.eq(srv.violations, [], 'violations')
+
+
+# ------------------------------------------------------------------ pinned chats, unread mark, pinned messages
+def flags_of(c, key):
+    for r in c.cmd('dialogs').lines:
+        if r.startswith('DIALOG ') and ('peer=%s:%d ' % (cli_type(key), key[1])) in r:
+            d = dict(x.split('=', 1) for x in r.split('\t')[0].split()[2:] if '=' in x)
+            return d
+    return {}
+
+
+@scenario('pin_and_unread_chats')
+def sc_pin_unread(t):
+    srv = t.server()
+    a, b = fill_users(srv, 2)
+    srv.app_config.update({'dialogs_pinned_limit_default': 2, 'dialogs_folder_pinned_limit_default': 100})
+    c = t.start()
+    t.eq(c.cmd('pin user %d 1' % a[1]).rc('PIN'), 0, 'pin')
+    t.eq(srv.pin_log, [(a, True)], 'request')
+    t.eq(flags_of(c, a).get('pinned'), '1', 'row pinned')
+    t.eq(c.cmd('pin user %d 1' % b[1]).rc('PIN'), 0, 'second')
+    t.eq(c.cmd('pin user %d 0' % b[1]).rc('PIN'), 0, 'unpin')
+    t.eq(flags_of(c, b).get('pinned'), '0', 'row unpinned')
+    srv.app_config['dialogs_pinned_limit_default'] = 2
+    c.cmd('pin user %d 1' % b[1])
+    srv.pin(a, False)
+    srv.push_updates({'_': 'updateShort', 'date': int(time.time()), 'update': {
+        '_': 'updateDialogPinned', 'peer': {'_': 'dialogPeer', 'peer': srv.peer_tl(a)}}})
+    c.cmd('poll 500')
+    t.eq(flags_of(c, a).get('pinned'), '0', 'unpinned on another device')
+    srv.push_updates({'_': 'updateShort', 'date': int(time.time()), 'update': {
+        '_': 'updatePinnedDialogs', 'order': [{'_': 'dialogPeer', 'peer': srv.peer_tl(a)}]}})
+    c.cmd('poll 500')
+    t.eq((flags_of(c, a).get('pinned'), flags_of(c, b).get('pinned')), ('1', '0'), 'whole order replaced')
+    # the unread mark
+    t.eq(c.cmd('setunread user %d 1' % b[1]).rc('UNREAD'), 0, 'mark')
+    t.eq(flags_of(c, b).get('mark'), '1', 'marked')
+    t.eq(c.cmd('setunread user %d 0' % b[1]).rc('UNREAD'), 0, 'read')
+    t.eq((flags_of(c, b).get('mark'), flags_of(c, b).get('unread')), ('0', '0'), 'read and unmarked')
+    t.check(srv.read_calls and srv.read_calls[-1][0] == b, 'history read: %r' % srv.read_calls)
+    srv.push_updates({'_': 'updateShort', 'date': int(time.time()), 'update': {
+        '_': 'updateDialogUnreadMark', 'unread': True, 'peer': {'_': 'dialogPeer', 'peer': srv.peer_tl(a)}}})
+    c.cmd('poll 500')
+    t.eq(flags_of(c, a).get('mark'), '1', 'marked elsewhere')
+    srv.pin_cap = 0
+    r = c.cmd('pin user %d 1' % b[1])
+    t.check(r.rc('PIN') != 0, 'the server refusal comes through')
+    t.eq(flags_of(c, b).get('pinned'), '0', 'and nothing changed')
+    t.eq(srv.violations, [], 'violations')
+
+
+@scenario('pinned_messages')
+def sc_pinned_messages(t):
+    srv = t.server()
+    a, b = fill_users(srv, 2)
+    srv.add_message(a, 'second', push=False)
+    ids = [m['id'] for m in srv.msgs[a]]
+    srv.pin_message(a, ids[0], push=False)
+    c = t.start()
+    c.cmd('open user %d' % a[1])
+    c.cmd('sync')
+    t.eq(c.cmd('loadpins').rc('LOADPINS'), 0, 'load')
+    pins = lambda: c.cmd('pins user %d' % a[1]).summary('PINS')
+    t.eq((pins().get('ids'), pins().get('can')), (str(ids[0]), '1'), 'one pin, we may pin in private')
+    srv.pin_message(a, ids[-1])
+    c.cmd('poll 500')
+    c.cmd('sync')
+    t.eq(pins().get('ids'), '%d,%d' % (ids[-1], ids[0]), 'pinned elsewhere, newest first')
+    c.cmd('hidepins user %d' % a[1])
+    t.eq(pins().get('hidden'), '1', 'hidden for us')
+    t.eq(c.cmd('pinmsg user %d %d 0 0' % (a[1], ids[-1])).rc('PINMSG'), 0, 'unpin')
+    t.eq(srv.pinmsg_log[-1], (a, ids[-1], True, False), 'request')
+    t.eq(pins().get('ids'), str(ids[0]), 'gone at once')
+    srv.pin_message(a, ids[0], on=False)
+    c.cmd('poll 500')
+    t.eq(pins().get('n'), '0', 'unpinned elsewhere')
+    t.eq(c.cmd('pinmsg user %d %d 1 1' % (a[1], ids[0])).rc('PINMSG'), 0, 'pin again')
+    t.eq(srv.pinmsg_log[-1], (a, ids[0], False, True), 'silent')
+    srv.delete_messages(a, [ids[0]])
+    c.cmd('poll 500')
+    t.eq(pins().get('n'), '0', 'deleted message leaves the bar')
+    t.eq(srv.violations, [], 'violations')
+
+
+# ------------------------------------------------------------------ search in messages
+def hits(c):
+    r = c.cmd('hits')
+    return r.summary('HITS'), [(l.split()[1][5:], int(l.split()[2][3:])) for l in r.lines if l.startswith('HIT ')]
+
+
+@scenario('search_messages_and_jump')
+def sc_search(t):
+    srv = t.server()
+    a, b = fill_users(srv, 2)
+    for i in range(150):
+        srv.add_message(a, 'needle %d' % i if i % 5 == 0 else 'line %d' % i, push=False)
+    srv.add_message(b, 'another needle here', push=False)
+    srv.search_page = 20
+    ids = [m['id'] for m in srv.msgs[a]]
+    c = t.start()
+    t.eq(c.cmd('gsearch needle').rc('SEARCH'), 0, 'global')
+    head, found = hits(c)
+    t.eq((head.get('n'), head.get('total'), head.get('more')), ('20', '31', '1'), 'first page')
+    t.eq(found[0][0], 'user:%d' % b[1], 'newest first, across chats')
+    t.eq(c.cmd('searchmore').rc('SEARCH'), 0, 'next page')
+    head, found = hits(c)
+    t.eq((head.get('n'), head.get('more'), len(set(found))), ('31', '0', 31), 'all, no repeats')
+    t.eq(c.cmd('csearch user %d needle' % a[1]).rc('SEARCH'), 0, 'one chat')
+    head, found = hits(c)
+    t.eq((head.get('n'), head.get('total')), ('20', '30'), 'only that chat')
+    c.cmd('searchmore')
+    head, found = hits(c)
+    t.eq(head.get('n'), '30', 'the rest')
+    # jump far back, scroll down again
+    c.cmd('open user %d' % a[1])
+    c.cmd('sync')
+    target = found[-1][1]
+    w = c.cmd('jump %d' % target).summary('WINDOW')
+    t.eq((w.get('rc'), w.get('detached'), w.get('complete')), ('0', '1', '1'), 'a window into the past')
+    t.check(int(w['first']) <= target < int(w['last']) < ids[-1], 'around the message: %r' % w)
+    srv.add_message(a, 'arrives while away')
+    c.cmd('poll 500')
+    c.cmd('sync')
+    n_reads = len(srv.read_calls)
+    for _ in range(6):
+        w = c.cmd('newer').summary('WINDOW')
+        if w.get('detached') == '0':
+            break
+    t.eq(w.get('detached'), '0', 'joined the present')
+    c.cmd('sync')
+    w = c.cmd('newer').summary('WINDOW')
+    t.eq(int(w['last']), srv.msgs[a][-1]['id'], 'with the newest')
+    w = c.cmd('jump %d' % target).summary('WINDOW')
+    if w.get('detached') == '1':
+        t.eq(c.cmd('latest').summary('WINDOW').get('last'), str(srv.msgs[a][-1]['id']), 'back at once')
+        c.cmd('jump %d' % target)
+    t.eq(c.cmd('jump 999999').summary('WINDOW').get('rc'), '-62', 'gone')
+    c.cmd('send from the past')
+    c.cmd('sync')
+    t.eq(srv.msgs[a][-1]['message'], 'from the past', 'sent')
+    w = c.cmd('newer').summary('WINDOW')
+    t.eq(w.get('detached'), '0', 'sending returns to the present')
+    # a flood wait is noted and does not stop the rest
+    srv.text_search_error = 'FLOOD_WAIT_30'
+    t.eq(c.cmd('gsearch needle').rc('SEARCH'), -61, 'wait')
+    t.check(int(hits(c)[0].get('wait', 0)) > 25, 'seconds left')
+    before = len(srv.text_searches)
+    t.eq(c.cmd('gsearch needle').rc('SEARCH'), -61, 'still waiting')
+    t.eq(len(srv.text_searches), before, 'without asking')
+    t.eq(c.cmd('sync').rc('SYNC'), 0, 'everything else goes on')
+    t.eq(srv.violations, [], 'violations')
 
 
 def main():

@@ -9,7 +9,11 @@
 #ifndef TGL_CHATS_H
 #define TGL_CHATS_H
 #include "tgl_client.h"
+#include "tgl_fmt.h"
+#include "tgl_react.h"
 #include "tgl_media.h"
+#include "tgl_mp4.h"
+#include "tgl_stickers.h"
 
 typedef struct tgl_chats tgl_chats;
 
@@ -70,9 +74,13 @@ typedef struct {
     int edited;                    /* "edited" is shown: the message was edited and the server did not ask to hide it (edit_hide) */
     int edit_date;                 /* unix time of the last edit, 0 = never edited (also set when edit_hide hides the label) */
     int reply_to_id;               /* id of the message of the same chat this one replies to, 0 = not a reply (also for pending messages) */
+    int64_t grouped_id;            /* != 0: part of an album with the other messages of the chat that have it */
     int forwarded;                 /* 1: forwarded message */
     const char *fwd_name;          /* origin: user, channel or chat title, or the hidden name; "" when unknown */
-    int has_entities;              /* formatting (bold, links, ...) that editing the text would drop: the store keeps no entities */
+    int has_entities;              /* formatting that editing would drop: only for messages of an old snapshot, whose entities
+                                    * were not kept */
+    const tgl_fmt *fmt;            /* formatting of `text` (NULL = none), valid like the strings */
+    const tgl_react *reactions;    /* NULL = none */
     tgl_msg_rights rights;         /* open chat messages only (zeros for a dialog's last message); pending: only can_copy */
     tgl_send_state send_state;
     tgl_msg_kind kind; tgl_service_kind service;
@@ -106,6 +114,9 @@ typedef struct {
      * 3 some other video type (the device very likely cannot play it), 4 not a video type. video_thumb: inline stripped thumbnail
      * (tgl_video_thumb_jpeg expands it) valid until the next call. video_thumb_dl: a real thumbnail can be downloaded
      * (tgl_chats_message_video_thumb), video_thumb_w / _h its size. Download: tgl_chats_message_video. */
+    /* GIFs (kind GIF): has_gif with has_image = 1 is a real image/gif (the image_* fields, tgl_chats_message_image); with
+     * has_image = 0 it is an animated MP4 without sound: the video_* fields below and tgl_chats_message_video. has_video stays 0. */
+    int has_gif;
     int has_video;
     int video_duration;            /* seconds as announced (0 = unknown) */
     int video_size;                /* bytes as announced (0 = unknown) */
@@ -125,6 +136,25 @@ typedef struct {
     const char *sticker_set;
     const uint8_t *sticker_thumb; size_t sticker_thumb_len;
     int sticker_thumb_dl, sticker_thumb_w, sticker_thumb_h;
+    /* Photos sent as files: a document with an image mime type (kind FILE, or GIF for an image/gif; media_name is the file name). has_image
+     * is 1 for every such document, so that the UI can say why one cannot be shown. image_kind: tgl_image_kind (OTHER: a type iOS 6
+     * cannot read, such as HEIC). image_download: a readable kind within the size and pixel limits (tgl_media.h): fetch it with
+     * tgl_chats_message_image. image_w / _h: announced pixels, 0 = unknown. Thumbnails like a video's (tgl_image_thumb_jpeg,
+     * tgl_chats_message_image_thumb). */
+    /* Disappearing media (ttl_seconds): the kind says photo, video, round video, voice (or something else). ttl = seconds, TGL_TTL_ONCE =
+     * view once, 0 = not one. expired = gone (opened, expired on the server). Such a message never has has_* set and no thumbnail:
+     * an incoming one is opened with tgl_chats_secret_fetch. */
+    int ttl, expired;
+    int has_image, image_kind, image_download;
+    int image_w, image_h, image_size;
+    const uint8_t *image_thumb; size_t image_thumb_len;
+    int image_thumb_dl, image_thumb_w, image_thumb_h;
+    /* Any file that can be saved and handed to another app: kinds FILE and AUDIO and picture documents, not self-destructing.
+     * media_name is its name (may be ""), file_size its bytes (0 = unknown or above 2 GB), file_mime "" when not said. Download:
+     * tgl_chats_message_file. 0 also for a plain file read from the offline snapshot, until the history is read again. */
+    int has_file;
+    int64_t file_size;
+    const char *file_mime;
 } tgl_message_view;
 
 /* Presence of a user. was_online (unix time) is meaningful for OFFLINE only; ONLINE expires by itself when viewed. */
@@ -137,11 +167,15 @@ typedef struct {
     int is_self;                   /* Saved Messages */
     int is_deleted, is_bot, is_broadcast /* channel, not supergroup */, verified;
     int members;                   /* groups/channels, 0 = unknown */
+    int can_stickers;              /* stickers may be sent here (can_write and no sticker or media ban) */
+    int can_video, can_round;      /* the same for videos and round video messages */
+    int can_files;                 /* the same for documents */
     int can_write;                 /* 0: kicked, left, deactivated, broadcast channel without post rights, banned, ... */
     int pinned, muted;
     int archived;                  /* the chat is in the archive (folder 1) */
     int unread;                    /* unread_mark with 0 messages is reported as unread = 0, unread_mark = 1 */
     int unread_mark;
+    int mentions;                  /* unread messages that mention us (the "@" badge); 0 = none. Also in muted chats */
     int has_last; tgl_message_view last;
     tgl_user_status status; int was_online;     /* users only */
     int64_t photo_id;              /* profile picture, 0 = none: request it with tgl_chats_avatar_ref; a new id = a new picture */
@@ -237,6 +271,7 @@ typedef struct {
     int msg_id, date;
     int count;                     /* messages this event stands for (>= 1; more for a catch-up or a summary) */
     int summary;                   /* 1: collapsed catch-up, sender and text are empty */
+    int ttl, expired;              /* disappearing media: text is empty */
     int silent;                    /* arrived without sound: no sound, no vibration */
     int is_group;                  /* basic group or supergroup: show "sender: text" */
     tgl_msg_kind kind;             /* TGL_MSG_TEXT or a media kind: the UI makes the label ("Photo", ...) when text is empty */
@@ -257,7 +292,11 @@ void tgl_chats_notify_stats_take(tgl_chats *s, unsigned out[TGL_NSTAT_COUNT]);
 /* Unread messages of every chat that is not muted (Saved Messages excluded; a chat marked unread counts 1), for the icon badge. */
 int tgl_chats_unread_total(const tgl_chats *s);
 
-/* ---- sending ---- */
+/* ---- sending ----
+ * The composer's markers (**bold**, __italic__, `code`) become entities here, for text and for captions. */
+/* The user copied the text of message msg_id of chat p: when a text sent later contains it, it gets the formatting back
+ * (the system pasteboard only holds plain text). msg_id 0 forgets. */
+void tgl_chats_remember_copy(tgl_chats *s, tgl_peer p, int msg_id);
 /* Adds a PENDING message to the OPEN chat and returns its local_id (> 0), or a negative TGL_ERR_* (ARG: no open chat, not
  * writable, empty after trimming, invalid UTF-8 or too long). Leading/trailing white space is removed. */
 int64_t tgl_chats_send_begin(tgl_chats *s, const char *utf8);
@@ -281,8 +320,10 @@ int tgl_chats_send_set_reply(tgl_chats *s, int64_t local_id, int reply_to_id);
 enum { TGL_REPLY_UNKNOWN = 0, TGL_REPLY_READY = 1, TGL_REPLY_GONE = 2 };
 typedef struct {
     int state;
+    int ttl, expired;             /* disappearing media: text and media_name are empty */
     int64_t from_id;
     const char *from_name, *text, *media_name;
+    const tgl_fmt *fmt;           /* formatting of text when it is the whole text (spoilers), else NULL */
     tgl_msg_kind kind; tgl_service_kind service;
 } tgl_reply_preview;
 int tgl_chats_reply_preview(const tgl_chats *s, tgl_peer key, int id, tgl_reply_preview *out);
@@ -301,9 +342,9 @@ int tgl_chats_reply_fetch(tgl_chats *s);
  * USER_BANNED_IN_CHANNEL, PEER_ID_INVALID, FLOOD_WAIT_X (TGL_ERR_RPC). */
 /* Rights of message msg_id of chat p, from the open chat or a remembered chat. 0: the message is not in the store. */
 int tgl_chats_message_rights(const tgl_chats *s, tgl_peer p, int msg_id, tgl_msg_rights *out);
-/* messages.editMessage with plain text (a caption for media). The store keeps no entities, so this DROPS the formatting of
- * the message (view.has_entities tells the UI to warn first); links, mentions and hashtags are detected again by the server.
- * The text is trimmed; text identical to the current one is a success without a request (formatting stays); an empty text is
+/* messages.editMessage (a caption for media). The formatting of the unchanged parts is sent again (tgl_fmt_adjust) and the
+ * markers of tgl_fmt_markers typed now are added. The text is trimmed; text identical to the current one is a success without
+ * a request; an empty text is
  * only valid for a caption. MESSAGE_NOT_MODIFIED is a success. TGL_CHATS_ERR_RIGHTS: not editable. TGL_ERR_ARG: bad text. */
 int tgl_chats_edit_message(tgl_chats *s, tgl_peer p, int msg_id, const char *utf8);
 /* messages.deleteMessages (revoke != 0: for everyone) or channels.deleteMessages (always for everyone). 1..100 ids of chat p.
@@ -378,6 +419,18 @@ int tgl_chats_message_voice(const tgl_chats *s, size_t i, tgl_media_ref *ref);
 int tgl_chats_message_video(const tgl_chats *s, size_t i, tgl_media_ref *ref);
 /* Same for the real thumbnail of the video (a JPEG of at most 400 px): TGL_ERR_ARG when the document has none. */
 int tgl_chats_message_video_thumb(const tgl_chats *s, size_t i, tgl_media_ref *ref);
+/* The device whose decoder plays videos. With it set, a video message that carries smaller alternative versions of itself
+ * (alt_documents) is downloaded as one the device can surely play when the original is not; video_w / _h / _size then describe that
+ * version (the thumbnail stays the original's). Set it before messages are parsed. */
+void tgl_chats_set_video_device(tgl_chats *s, tgl_vdev dev);
+/* ---- photos sent as files ----
+ * Message i of the open chat. TGL_ERR_ARG: not a downloadable image document / no real thumbnail. No network. The file is the
+ * user's original: it may be tens of megapixels, so it is decoded downsampled and only after tgl_image_decode_ok. */
+int tgl_chats_message_image(const tgl_chats *s, size_t i, tgl_media_ref *ref);
+int tgl_chats_message_image_thumb(const tgl_chats *s, size_t i, tgl_media_ref *ref);
+/* The file of message i as it is (tgl_media_request_file). TGL_ERR_ARG: the message has none (has_file = 0). No network. */
+int tgl_chats_message_file(const tgl_chats *s, size_t i, tgl_media_ref *ref);
+int tgl_image_thumb_jpeg(const tgl_message_view *v, uint8_t **jpeg, size_t *n);
 /* The inline stripped thumbnail of a video message as a complete JPEG (*jpeg malloc'ed, caller frees). TGL_ERR_ARG without one. */
 int tgl_video_thumb_jpeg(const tgl_message_view *v, uint8_t **jpeg, size_t *n);
 /* ---- stickers (downloading: tgl_media.h; decoding the WebP: tgl_webp.h) ----
@@ -387,11 +440,33 @@ int tgl_chats_message_sticker_thumb(const tgl_chats *s, size_t i, tgl_media_ref 
 /* The inline stripped thumbnail of a sticker as a complete JPEG (*jpeg malloc'ed, caller frees). TGL_ERR_ARG without one. */
 int tgl_sticker_thumb_jpeg(const tgl_message_view *v, uint8_t **jpeg, size_t *n);
 
+/* The sticker of message i of the open chat, with the set it names. TGL_ERR_ARG: not a sticker message with a document. */
+int tgl_chats_message_sticker_doc(const tgl_chats *s, size_t i, tgl_sticker_doc *out);
+/* A PENDING sticker message in the OPEN chat (messages.sendMedia, inputMediaDocument); returns its local_id or a negative code
+ * (TGL_CHATS_ERR_RIGHTS: stickers not allowed here). Then exactly like a text message: tgl_chats_send_set_reply, _perform, _discard;
+ * the same random_id on every try. An expired file reference is renewed through the sticker library and tried once more.
+ * A pending sticker lives in memory only: the snapshot does not keep it (no format change), so after a restart it is gone. */
+int64_t tgl_chats_send_sticker_begin(tgl_chats *s, const tgl_sticker_doc *doc);
+
 /* [net] "Listened": messages.readMessageContents (channels.readMessageContents in channels and supergroups) for the voice
  * message msg_id of chat p, only if it is an incoming message still marked unread (otherwise TGL_OK without a request). The
  * flag is cleared in the store (and so in the snapshot) once the server confirmed; other devices' listening arrives as an update.
  * TGL_ERR_ARG: the message is not in the store or not a voice message. */
 int tgl_chats_voice_listened(tgl_chats *s, tgl_peer p, int msg_id);
+
+/* ---- disappearing media (received) ----
+ * The store never holds a reference to the content. tgl_chats_secret_fetch [net] reads the message again (getMessages) and fills a
+ * reference with ref->secret set (the loader keeps it in memory only and wipes its buffers). TGL_ERR_ARG: not an incoming
+ * disappearing message of the store, already shown, or gone (info->expired = 1). Fetching does not tell the sender anything.
+ * tgl_chats_secret_shown: call when the content is REALLY on screen (or audible). No network: from now on the message is expired
+ * here, and only its ids are kept in secure storage ("secret.seen") until messages/channels.readMessageContents went through;
+ * tgl_chats_sync sends it (tgl_chats_needs_sync is true meanwhile), also after a restart. TGL_ERR_ARG: unknown chat.
+ * tgl_chats_secret_forget: logout and reset. */
+#define TGL_TTL_ONCE 0x7FFFFFFF
+typedef struct { int kind /* tgl_msg_kind */, ttl, expired, duration, w, h; } tgl_secret_info;
+int tgl_chats_secret_fetch(tgl_chats *s, tgl_peer p, int msg_id, tgl_media_ref *ref, tgl_secret_info *info);
+int tgl_chats_secret_shown(tgl_chats *s, tgl_peer p, int msg_id);
+void tgl_chats_secret_forget(tgl_chats *s);
 
 /* Sending. 1) Record with tgl_voice_enc_* and call tgl_chats_send_voice_begin: the file is COPIED into a pending message of the
  * OPEN chat (memory only) and the call returns its local_id (> 0), or a negative code (TGL_ERR_ARG: no open chat, not writable,
@@ -434,6 +509,61 @@ int tgl_chats_send_step(tgl_chats *s, int64_t local_id);
  * the final sendMedia is in flight (sent == total then). No network. */
 int tgl_chats_send_progress(const tgl_chats *s, int64_t local_id, size_t *sent, size_t *total);
 
+/* ---- sending videos and round video messages ----
+ * The video is an MP4 file the app has produced (tgl_mp4_scrub_file applied). It is read from disk part by part, never whole.
+ * The call TAKES OWNERSHIP of the file: it is deleted when the message is sent or discarded, with the store, and at once when the
+ * call fails. Then exactly like a photo (same random_id on every retry, _step, _progress, _discard; _photo_data gives the
+ * thumbnail); a pending video is NOT in the snapshot, its temporary file does not outlive the run. */
+#define TGL_VIDEO_MAX_FILE  (100u << 20)          /* what this app sends at most */
+#define TGL_VIDEO_MAX_THUMB (60 << 10)            /* one upload part */
+#define TGL_ROUND_MAX_MS    60000
+#define TGL_ROUND_MAX_SIDE  640
+#define TGL_CHATS_ERR_TOO_BIG (-53)
+typedef struct {
+    const char *path;
+    const uint8_t *thumb; size_t thumb_len;       /* JPEG, at most 320 px; copied */
+    const char *caption;                          /* may be NULL; ignored for a round video */
+    int w, h, duration_ms, round, has_audio;
+} tgl_video_out;
+/* local_id (> 0) or a negative code: TGL_ERR_ARG, TGL_ERR_MEM, TGL_CHATS_ERR_RIGHTS, _CAPTION, _TOO_BIG. */
+int64_t tgl_chats_send_video_begin(tgl_chats *s, const tgl_video_out *v);
+/* 1 when local_id is a pending upload read from a file (a video): the app lets other messages go first. */
+int tgl_chats_send_is_file(const tgl_chats *s, int64_t local_id);
+
+/* ---- sending files ----
+ * Any file, sent as a document exactly as it is (the app removes metadata before, when asked to). Same rules as a video: the call
+ * TAKES OWNERSHIP of the file (deleted when sent, discarded or refused), it is read part by part, and a pending file is not in the
+ * snapshot. Unlike the other send_begin calls the chat need not be open (peer.type TGL_PEER_NONE = the open one). */
+#define TGL_FILE_MAX (500u << 20)
+typedef struct {
+    tgl_peer peer;
+    const char *path;
+    const char *name;                             /* cleaned here: no path, no control characters */
+    const char *mime;                             /* may be NULL or "": taken from the name's ending */
+    const char *caption;                          /* may be NULL */
+    const uint8_t *thumb; size_t thumb_len;       /* optional JPEG of a picture, at most TGL_VIDEO_MAX_THUMB; copied */
+    int w, h;                                     /* pixels of a picture, 0 = not one */
+} tgl_file_out;
+/* local_id (> 0) or a negative code: TGL_ERR_ARG, TGL_ERR_MEM, TGL_CHATS_ERR_RIGHTS, _CAPTION, _TOO_BIG. */
+int64_t tgl_chats_send_file_begin(tgl_chats *s, const tgl_file_out *f);
+
+/* ---- sending albums ----
+ * Photos and videos (up to TGL_ALBUM_MAX) that arrive as one group. Each is made with send_photo_begin / send_video_begin (the
+ * caption goes on the first), then joined with tgl_chats_send_set_album and the same album number (> 0, any value of the
+ * caller's). They are sent by the usual steps, one item after the other: an item's steps upload it (messages.uploadMedia) without
+ * sending; when all are uploaded, the step that finds it so sends them together (messages.sendMultiMedia) and returns 1. A step of
+ * an uploaded item whose companions are not returns TGL_CHATS_ALBUM_WAIT: nothing to do until another item is stepped. A failed
+ * item holds the album: retry it (tgl_chats_send_album_retry, then step it) or leave it out (tgl_chats_send_album_discard).
+ * Albums are not in the snapshot: after a restart nothing of an unsent one is sent. */
+#define TGL_ALBUM_MAX 10
+#define TGL_CHATS_ALBUM_WAIT 2
+int tgl_chats_send_set_album(tgl_chats *s, int64_t local_id, int64_t album);
+int64_t tgl_chats_send_album_of(const tgl_chats *s, int64_t local_id);      /* 0: not in an album */
+int tgl_chats_send_album_retry(tgl_chats *s, int64_t local_id);
+/* Removes a pending item (like tgl_chats_send_discard, which callers use for everything else). > 0: step this item now, it can
+ * carry the rest; 0: nothing to do; < 0: error. A lone survivor becomes an ordinary message. */
+int64_t tgl_chats_send_album_discard(tgl_chats *s, int64_t local_id);
+
 /* ---- profiles ---- */
 typedef struct {
     int loaded;                    /* a getFull answer arrived in this run (nothing of this is cached on disk) */
@@ -472,7 +602,8 @@ int tgl_chats_set_mute(tgl_chats *s, tgl_peer p, int seconds);
 #define TGL_CACHE_MAX_BYTES     (4 << 20)
 /* Changes whenever the snapshot would differ in a way worth saving: also when a photo of a message or a profile picture id
  * arrives or changes, or a file reference is renewed. Downloaded picture BYTES are not part of the snapshot (the app may cache them
- * itself, encrypted, keyed by photo id). The snapshot format version is 10 (adds replies; 5 added unsent photos: JPEG, size; 4 added voice messages: document reference, waveform, listened flag, unsent voice audio); versions 1 to 9 are still
+ * itself, encrypted, keyed by photo id). The snapshot format version is 11 (adds photos sent as files and the
+ * alternative version of a video; 10 added replies; 5 added unsent photos: JPEG, size; 4 added voice messages: document reference, waveform, listened flag, unsent voice audio); versions 1 to 10 are still
  * imported (without what they lack). */
 unsigned tgl_chats_cache_rev(const tgl_chats *s);
 /* Plaintext snapshot: needed peers, dialogs, contacts, remembered chats, pending and failed messages with their random_id.
@@ -491,4 +622,41 @@ int tgl_chats_calls_loaded(const tgl_chats *s);
 int tgl_chats_calls_complete(const tgl_chats *s);
 int tgl_chats_call_at(const tgl_chats *s, size_t i, tgl_call_view *out);
 int tgl_chats_calls_delete(tgl_chats *s, const int *ids, size_t n);   /* [net] messages.deleteMessages (for us), and out of the list */
+/* ---- shared media ----
+ * Everything of one kind exchanged in ONE chat (messages.search), newest first, in lists of their own: loading them never touches
+ * the open chat, its history, its unread state or the snapshot. One chat at a time: asking for another drops the lists. At most
+ * TGL_SHARED_MAX entries per list. New, edited and deleted messages announced by updates change the lists without a request.
+ * Self-destructing media is never listed. */
+typedef enum {
+    TGL_SHARED_MEDIA,        /* photos and videos */
+    TGL_SHARED_FILES,
+    TGL_SHARED_VOICE,        /* voice and round video messages */
+    TGL_SHARED_MUSIC,
+    TGL_SHARED_LINKS,
+    TGL_SHARED_CATS
+} tgl_shared_cat;
+#define TGL_SHARED_MAX 600
+#define TGL_SHARED_BASE ((size_t)1 << 30)   /* message indexes from here up name an entry of a shared list */
+typedef struct {
+    int total;               /* how many the server has, -1 unknown */
+    int loaded, complete;    /* a first page arrived; nothing older will be asked */
+    size_t count;            /* entries listed */
+} tgl_shared_state;
+typedef struct {
+    size_t index;            /* for tgl_chats_message_at and tgl_chats_message_{photo,voice,video,image}*; valid until the lists change */
+    int64_t size;            /* files: bytes, 0 unknown */
+    int duration;            /* seconds, 0 unknown */
+    const char *name;        /* file name, music title or link title; may be "" */
+    const char *info;        /* music performer or link address; may be "" */
+} tgl_shared_item;           /* strings valid until the next call that changes the store */
+/* [net] messages.getSearchCounters: the totals of every list. */
+int tgl_chats_shared_counters(tgl_chats *s, tgl_peer p);
+/* [net] The first page of list cat, or (more) the next older one. */
+int tgl_chats_shared_load(tgl_chats *s, tgl_peer p, int cat, int more);
+int tgl_chats_shared_state(const tgl_chats *s, tgl_peer p, int cat, tgl_shared_state *out);    /* 0: not the listed chat */
+int tgl_chats_shared_at(const tgl_chats *s, tgl_peer p, int cat, size_t i, tgl_shared_item *out);
+int tgl_chats_shared_index(const tgl_chats *s, tgl_peer p, int msg_id, size_t *index);       /* 0: not listed */
+unsigned tgl_chats_shared_rev(const tgl_chats *s);
+void tgl_chats_shared_close(tgl_chats *s, tgl_peer p);                      /* frees the lists if they are p's */
+
 #endif

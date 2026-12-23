@@ -11,6 +11,7 @@
     tgl_storage _storage;
     BOOL _test;
     NSString *_path, *_bookPath;
+    NSString *_stickerPath;
     const char *_keyName;
 }
 
@@ -28,6 +29,7 @@
         _keyName = test ? "test.cache.key" : "cache.key";
         _path = base ? [base stringByAppendingPathComponent:(test ? @"test-chats.lgc" : @"chats.lgc")] : nil;
         _bookPath = keep ? [keep stringByAppendingPathComponent:(test ? @"test-book.lgb" : @"book.lgb")] : nil;
+        _stickerPath = _path ? [[_path stringByDeletingLastPathComponent] stringByAppendingPathComponent:(test ? @"test-stickers.lgc" : @"stickers.lgc")] : nil;
     }
     return self;
 }
@@ -79,6 +81,7 @@
 {
     [self removeFile];
     [self removeBookFile];                       /* the sealed address book state is useless without the key */
+    if (_stickerPath) [[NSFileManager defaultManager] removeItemAtPath:_stickerPath error:NULL];
     if (_storage.remove) (void)_storage.remove(_storage.ctx, _keyName);
 }
 
@@ -98,6 +101,55 @@
 - (BOOL)bookFileExists { return _bookPath && [[NSFileManager defaultManager] fileExistsAtPath:_bookPath]; }
 - (BOOL)writeBookFile:(NSData *)data { return _bookPath && data && [self writeData:data toPath:_bookPath]; }
 - (void)removeBookFile { if (_bookPath) [[NSFileManager defaultManager] removeItemAtPath:_bookPath error:NULL]; }
+
+- (NSString *)stickerContextForUser:(int64_t)uid
+{
+    return [NSString stringWithFormat:@"legacygram.stickers.v1|%@|%lld", _test ? @"test" : @"prod", (long long)uid];
+}
+
+- (int)loadStickers:(tgl_stickers *)stickers userID:(int64_t)userID
+{
+    uint8_t key[TGL_CACHE_KEY_LEN];
+    NSData *box;
+    uint8_t *plain = NULL;
+    size_t plainN = 0;
+    int r, ok = 0;
+    if (!stickers || userID <= 0 || !_stickerPath) return 0;
+    box = [NSData dataWithContentsOfFile:_stickerPath options:0 error:NULL];
+    if (!box) return 0;
+    r = [self readKey:key];
+    if (r < 0) return -1;
+    if (r > 0 && tgl_cache_open(key, [[self stickerContextForUser:userID] UTF8String], (const uint8_t *)[box bytes], [box length],
+                                &plain, &plainN) == TGL_OK && plain)
+        ok = tgl_stickers_import(stickers, plain, plainN) == TGL_OK;
+    if (plain) {
+        tgl_wipe(plain, plainN);
+        free(plain);
+    }
+    tgl_wipe(key, sizeof key);
+    if (!ok) [[NSFileManager defaultManager] removeItemAtPath:_stickerPath error:NULL];
+    return ok;
+}
+
+- (BOOL)saveStickers:(const tgl_stickers *)stickers userID:(int64_t)userID
+{
+    uint8_t key[TGL_CACHE_KEY_LEN];
+    uint8_t *plain = NULL, *box = NULL;
+    size_t plainN = 0, boxN = 0;
+    BOOL ok = NO;
+    if (!stickers || userID <= 0 || !_stickerPath) return NO;
+    if (![self obtainKey:key]) return NO;
+    if (tgl_stickers_export(stickers, &plain, &plainN) == TGL_OK && plain &&
+        tgl_cache_seal(key, [[self stickerContextForUser:userID] UTF8String], plain, plainN, &box, &boxN) == TGL_OK && box)
+        ok = [self writeData:[NSData dataWithBytesNoCopy:box length:boxN freeWhenDone:NO] toPath:_stickerPath];
+    if (plain) {
+        tgl_wipe(plain, plainN);
+        free(plain);
+    }
+    if (box) free(box);
+    tgl_wipe(key, sizeof key);
+    return ok;
+}
 
 - (int)loadInto:(tgl_chats *)chats userID:(int64_t)userID
 {
