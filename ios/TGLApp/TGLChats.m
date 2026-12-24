@@ -9,6 +9,8 @@
 #import "TGLVideoPrep.h"
 #import "TGLChatsInternal.h"
 #import "TGLRich.h"
+#include "tgl_chats_bots.h"
+#import "TGLPolls.h"
 #import "TGLFormat.h"
 #import "TGLImages.h"
 #include "tgl_gif.h"
@@ -93,6 +95,9 @@ static NSString *TGLStrN(const char *s)
 @property (nonatomic, readwrite, copy) NSString *maskedText;
 @property (nonatomic, readwrite, copy) NSArray *entities, *reactions, *displayEntities;
 @property (nonatomic, readwrite) BOOL canListReactions;
+@property (nonatomic, readwrite, strong) NSData *markup;
+@property (nonatomic, readwrite, copy) NSString *botName;
+@property (nonatomic, readwrite, strong) TGLPoll *poll;
 @property (nonatomic, readwrite) BOOL secret, secretExpired;
 @property (nonatomic, readwrite) NSInteger secretKind, secretTTL;
 @property (nonatomic, readwrite) BOOL hasPhoto;
@@ -138,7 +143,7 @@ static NSString *TGLStrN(const char *s)
 @synthesize hasVideo, videoRound, videoThumbDownload, videoDuration, videoSize, videoWidth, videoHeight, videoMime, videoThumb;
 @synthesize hasImage, imageDownload, imageUnreadable, imageThumbDownload, imageWidth, imageHeight, imageSize, imageThumb, fileName, hasFile, fileSize, fileMime;
 @synthesize hasSticker, stickerDownload, stickerThumbDownload, stickerKind, stickerWidth, stickerHeight, stickerID, stickerAlt, stickerSet;
-@synthesize displayEntities, entities, maskedText, reactions, canListReactions;
+@synthesize displayEntities, entities, maskedText, reactions, canListReactions, markup, botName, poll;
 @synthesize forwarded, hasEntities, canCopy, canEdit, canDeleteForMe, canDeleteForAll, canForward, deleteForAllOnly, forwardName;
 @synthesize groupedID, canReply, replyToID, replyState, replyName, replyText;
 
@@ -156,15 +161,15 @@ static NSString *TGLStrN(const char *s)
 }
 @property (nonatomic, readwrite, strong) TGLPeer *peer;
 @property (nonatomic, readwrite, copy) NSString *title, *initials;
-@property (nonatomic, readwrite) BOOL isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived, canStickers, canVideo, canRound, canFiles;
+@property (nonatomic, readwrite) BOOL isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived, canStickers, canVideo, canRound, canFiles, canPolls;
 @property (nonatomic, readwrite) NSInteger members, unread;
-@property (nonatomic, readwrite) NSInteger mentions;
+@property (nonatomic, readwrite) NSInteger mentions, reactions;
 @property (nonatomic, readwrite) int64_t photoID;
 @property (nonatomic, readwrite, strong) TGLMessage *last;
 @end
 
 @implementation TGLDialog
-@synthesize peer, title, initials, isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived, members, unread, mentions, last, photoID;
+@synthesize peer, title, initials, isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived, members, unread, mentions, reactions, last, photoID;
 
 /* Computed when asked, so that "last seen 5 minutes ago" can age without rebuilding anything. */
 - (NSString *)statusText
@@ -375,6 +380,8 @@ static uint64_t TGLHashMessage(uint64_t h, const tgl_message_view *v)
     h = TGLHashStr(h, v->text);
     h = TGLHashBytes(h, v->fmt, v->fmt ? v->fmt->bytes : 0);
     h = TGLHashBytes(h, v->reactions, tgl_react_size(v->reactions));
+    h = TGLHashBytes(h, v->markup, tgl_markup_size(v->markup));
+    h = TGLHashBytes(h, v->poll, v->poll ? v->poll->size : 0);
     h = TGLHashStr(h, v->media_name);
     h = TGLHashStr(h, v->service_arg);
     h = TGLHashInt(h, v->grouped_id);
@@ -435,6 +442,7 @@ static uint64_t TGLHashDialog(const tgl_dialog_view *v)
     h = TGLHashInt(h, v->members);
     h = TGLHashInt(h, v->unread);
     h = TGLHashInt(h, v->mentions);
+    h = TGLHashInt(h, v->reactions_unread);
     h = TGLHashInt(h, v->photo_id);
     if (v->has_last) h = TGLHashMessage(h, &v->last);
     return h;
@@ -664,6 +672,9 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     sig = TGLHashInt(sig, ((int64_t)v->reply_to_id << 2) | rState | ((int64_t)v->rights.can_reply << 40));
     sig = TGLHashBytes(sig, [rName UTF8String], strlen([rName UTF8String]) + 1);
     sig = TGLHashBytes(sig, [rText UTF8String], strlen([rText UTF8String]) + 1);
+    /* the bot's name is only known with the store: a row built without it must be built again */
+    NSString *botName = v->markup ? TGLStrN(tgl_chats_bot_username(store, tgl_markup_bot(v->markup))) : nil;
+    sig = TGLHashBytes(sig, [botName UTF8String] ? [botName UTF8String] : "", strlen([botName UTF8String] ? [botName UTF8String] : ""));
     m = [_messageCache objectForKey:key];
     if (!m || m->_sig != sig) {
         m = [[TGLMessage alloc] init];
@@ -688,6 +699,11 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
         }
         m.reactions = TGLReactionsFrom(v->reactions);
         m.canListReactions = v->reactions && v->reactions->can_list;
+        if (v->markup) {
+            m.markup = [NSData dataWithBytes:v->markup length:tgl_markup_size(v->markup)];
+            m.botName = botName;
+        }
+        m.poll = TGLPollFrom(v->poll);
         m.maskedText = m.displayText;
         if (v->fmt) {
             char *hidden = tgl_fmt_mask(v->text, v->fmt);
@@ -846,6 +862,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     d.canStickers = v.can_stickers != 0;
     d.canVideo = v.can_video != 0;
     d.canFiles = v.can_files != 0;
+    d.canPolls = v.can_polls != 0;
     d.canRound = v.can_round != 0;
     d.pinned = v.pinned != 0;
     d.muted = v.muted != 0;
@@ -854,6 +871,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     d.members = v.members;
     d.unread = v.unread;
     d.mentions = v.mentions;
+    d.reactions = v.reactions_unread;
     d.photoID = v.photo_id;
     d->_deleted = v.is_deleted != 0;
     d->_statusKind = (NSInteger)v.status;

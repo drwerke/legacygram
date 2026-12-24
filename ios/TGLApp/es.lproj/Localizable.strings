@@ -1015,8 +1015,8 @@
 "language.restart.message" = "Cierra Legacygram y ábrelo de nuevo para usar el nuevo idioma.";
 /* English: Licences */
 "licenses.title" = "Licencias";
-/* English: Legacygram is free software: you can redistribute it and modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License or (at your option) any later version, with an additional permission to link with OpenSSL. It comes with no warranty. The source code is available from the project page.\n\nOpenSSL 1.1.1: OpenSSL and SSLeay licences.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause with patent grant, © Google Inc.\n\nEmoji graphics: Twemoji, CC-BY 4.0, © Twitter, Inc. and other contributors, © Jason Sofonia and Justine De Caires. Resized and repacked.\n\nEmoji data: © Unicode, Inc., Unicode License v3.\n\nCall key emoji list: from the Telegram clients (GPL).\n\nzlib: © Jean-loup Gailly and Mark Adler. */
-"licenses.body" = "Legacygram es software libre: puedes redistribuirlo y modificarlo bajo los términos de la Licencia Pública General de GNU publicada por la Free Software Foundation, ya sea la versión 3 de la licencia o (a tu elección) cualquier versión posterior, con un permiso adicional para enlazar con OpenSSL. Se distribuye sin ninguna garantía. El código fuente está disponible en la página del proyecto.\n\nOpenSSL 1.1.1: licencias OpenSSL y SSLeay.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause con concesión de patentes, © Google Inc.\n\nlibvpx (VP8): BSD 3-clause with patent grant, © 2010 The WebM Project authors.\n\nFFmpeg 7.1.6 (libavcodec y libavutil, solo los decodificadores H.264 y HEVC): GNU LGPL 2.1 o posterior, © los desarrolladores de FFmpeg.\n\nGráficos de emojis: Twemoji, CC-BY 4.0, © Twitter, Inc. y otros colaboradores, © Jason Sofonia y Justine De Caires. Redimensionados y reempaquetados.\n\nDatos de emojis: © Unicode, Inc., Unicode License v3.\n\nLista de emojis de la clave de llamada: de los clientes de Telegram (GPL).\n\nzlib: © Jean-loup Gailly y Mark Adler.";
+/* English: Legacygram is free software: you can redistribute it and modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License or (at your option) any later version, with an additional permission to link with OpenSSL. It comes with no warranty. The source code is available from the project page.\n\nOpenSSL 3.5: Apache License 2.0, © The OpenSSL Project Authors.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause with patent grant, © Google Inc.\n\nEmoji graphics: Twemoji, CC-BY 4.0, © Twitter, Inc. and other contributors, © Jason Sofonia and Justine De Caires. Resized and repacked.\n\nEmoji data: © Unicode, Inc., Unicode License v3.\n\nCall key emoji list: from the Telegram clients (GPL).\n\nzlib: © Jean-loup Gailly and Mark Adler. */
+"licenses.body" = "Legacygram es software libre: puedes redistribuirlo y modificarlo bajo los términos de la Licencia Pública General de GNU publicada por la Free Software Foundation, ya sea la versión 3 de la licencia o (a tu elección) cualquier versión posterior, con un permiso adicional para enlazar con OpenSSL. Se distribuye sin ninguna garantía. El código fuente está disponible en la página del proyecto.\n\nOpenSSL 3.5: Apache License 2.0, © The OpenSSL Project Authors.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause con concesión de patentes, © Google Inc.\n\nlibvpx (VP8): BSD 3-clause with patent grant, © 2010 The WebM Project authors.\n\nFFmpeg 7.1.6 (libavcodec y libavutil, solo los decodificadores H.264 y HEVC): GNU LGPL 2.1 o posterior, © los desarrolladores de FFmpeg.\n\nGráficos de emojis: Twemoji, CC-BY 4.0, © Twitter, Inc. y otros colaboradores, © Jason Sofonia y Justine De Caires. Redimensionados y reempaquetados.\n\nDatos de emojis: © Unicode, Inc., Unicode License v3.\n\nLista de emojis de la clave de llamada: de los clientes de Telegram (GPL).\n\nzlib: © Jean-loup Gailly y Mark Adler.";
 
 /* Calls */
 "a11y.chat.call" = "Llamada de voz";
@@ -1386,3 +1386,83 @@
 "storage.unit.kb" = "KB";
 "storage.unit.mb" = "MB";
 "storage.unit.gb" = "GB";
+
+/* reactions to our messages: notifications */
+"notifications.reactions" = "Reacciones";
+"reactn.someone" = "Alguien";
+"reactn.generic" = "Nueva reacción";
+"reactn.emoji.quoted" = "%@ reaccionó %@ a: “%@”";
+"reactn.emoji.plain" = "%@ reaccionó %@ a tu mensaje";
+"reactn.word.quoted" = "%@ reaccionó a: “%@”";
+"reactn.word.plain" = "%@ reaccionó a tu mensaje";
+"a11y.reactions" = "Reacciones sin leer";
+"diag.ev.reaction" = "Recibidos: reacciones";
+"diag.ev.reaction.skip" = "Reacciones no mostradas";
+
+"sched.title" = "Mensajes programados";
+"sched.title.reminders" = "Recordatorios";
+"sched.reminder" = "Recordatorio";
+"sched.silent" = "Enviar sin sonido";
+"sched.schedule" = "Programar mensaje";
+"sched.reminder.set" = "Crear recordatorio";
+"sched.online" = "Enviar cuando esté en línea";
+"sched.send.hint" = "Mantén pulsado para programar";
+"sched.send.today" = "Enviar hoy a las %@";
+"sched.send.tomorrow" = "Enviar mañana a las %@";
+"sched.send.on" = "Enviar el %1$@ a las %2$@";
+"sched.remind.today" = "Recordármelo hoy a las %@";
+"sched.remind.tomorrow" = "Recordármelo mañana a las %@";
+"sched.remind.on" = "Recordármelo el %1$@ a las %2$@";
+"sched.when.today" = "Hoy a las %@";
+"sched.when.tomorrow" = "Mañana a las %@";
+"sched.when.on" = "%1$@ a las %2$@";
+"sched.when.online" = "Cuando esté en línea";
+"sched.send_now" = "Enviar ahora";
+"sched.reschedule" = "Reprogramar";
+"sched.copy" = "Copiar";
+"sched.empty" = "No hay nada programado.";
+"sched.loading" = "Cargando…";
+"sched.offline" = "No se ha podido cargar la lista.";
+"sched.error.time" = "Elige una hora futura, como máximo dentro de un año.";
+"sched.error.full" = "Este chat ya tiene 100 mensajes programados.";
+"sched.error.gone" = "Este mensaje ya no está programado.";
+"sched.error.online" = "Su estado no es visible para ti: elige una hora.";
+
+"bot.unsupported" = "Esta app no admite este botón.";
+"bot.url.title" = "¿Abrir esta dirección?";
+"bot.url.refused" = "Esta dirección no se puede abrir.";
+"bot.phone.title" = "Compartir tu número";
+"bot.phone.ask" = "El bot recibirá tu número de teléfono y tu nombre.";
+"bot.phone.share" = "Compartir";
+"bot.start" = "INICIAR";
+"bot.keyboard.a11y" = "Teclado del bot";
+
+/* Polls */
+"poll.type.anonymous" = "Encuesta anónima";
+"poll.type.public" = "Encuesta pública";
+"poll.type.quiz" = "Cuestionario anónimo";
+"poll.type.quiz_public" = "Cuestionario";
+"poll.type.final" = "Resultados finales";
+"poll.votes.none" = "Aún no hay votos";
+"poll.results.later" = "resultados al cerrar";
+"poll.vote" = "Votar";
+"poll.view_results" = "Ver resultados";
+"poll.more" = "Cargar más";
+"poll.menu.retract" = "Retirar voto";
+"poll.menu.stop" = "Cerrar encuesta";
+"poll.stop.ask" = "Nadie podrá votar ya. No se puede deshacer.";
+"poll.attach" = "Encuesta";
+"poll.new.title" = "Nueva encuesta";
+"poll.new.question" = "Pregunta";
+"poll.new.options" = "Respuestas";
+"poll.new.option" = "Opción %ld";
+"poll.new.anonymous" = "Anónima";
+"poll.new.multiple" = "Varias respuestas";
+"poll.new.quiz" = "Modo cuestionario";
+"poll.new.solution" = "Explicación (opcional)";
+"poll.new.send" = "Enviar";
+"poll.a11y.chosen" = "tu voto";
+"poll.a11y.correct" = "respuesta correcta";
+"poll.a11y.wrong" = "respuesta incorrecta";
+"poll.votes.count.one" = "%ld voto";
+"poll.votes.count.other" = "%ld votos";

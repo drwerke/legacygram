@@ -11,6 +11,8 @@
 #include "tgl_client.h"
 #include "tgl_fmt.h"
 #include "tgl_react.h"
+#include "tgl_markup.h"
+#include "tgl_poll.h"
 #include "tgl_media.h"
 #include "tgl_mp4.h"
 #include "tgl_stickers.h"
@@ -81,6 +83,8 @@ typedef struct {
                                     * were not kept */
     const tgl_fmt *fmt;            /* formatting of `text` (NULL = none), valid like the strings */
     const tgl_react *reactions;    /* NULL = none */
+    const tgl_markup *markup;      /* buttons and keyboards of a bot; NULL = none, valid like the strings */
+    const tgl_poll *poll;          /* kind POLL (media_name = question); NULL when unknown, valid like the strings */
     tgl_msg_rights rights;         /* open chat messages only (zeros for a dialog's last message); pending: only can_copy */
     tgl_send_state send_state;
     tgl_msg_kind kind; tgl_service_kind service;
@@ -170,12 +174,14 @@ typedef struct {
     int can_stickers;              /* stickers may be sent here (can_write and no sticker or media ban) */
     int can_video, can_round;      /* the same for videos and round video messages */
     int can_files;                 /* the same for documents */
+    int can_polls;                 /* a poll may be created here (tgl_chats_poll.h) */
     int can_write;                 /* 0: kicked, left, deactivated, broadcast channel without post rights, banned, ... */
     int pinned, muted;
     int archived;                  /* the chat is in the archive (folder 1) */
     int unread;                    /* unread_mark with 0 messages is reported as unread = 0, unread_mark = 1 */
     int unread_mark;
     int mentions;                  /* unread messages that mention us (the "@" badge); 0 = none. Also in muted chats */
+    int reactions_unread;          /* unread reactions to our messages (the heart badge); memory only */
     int has_last; tgl_message_view last;
     tgl_user_status status; int was_online;     /* users only */
     int64_t photo_id;              /* profile picture, 0 = none: request it with tgl_chats_avatar_ref; a new id = a new picture */
@@ -254,7 +260,7 @@ int tgl_chats_mark_read(tgl_chats *s);
  * reload that follows a (re)connect (the catch-up). The UI drains it after every poll/command with tgl_chats_notify_take.
  * Rules (all enforced here, so every front end behaves the same):
  *   - only after the first complete dialog load of this run (never the initial load, never history, never a snapshot);
- *   - never our own messages, nothing in Saved Messages, never service messages;
+ *   - never our own messages, nothing in Saved Messages (except a reminder going off: from_scheduled), never service messages;
  *   - never a message that is already read (also when another device read it while the event waited: it is purged);
  *   - never twice for the same peer + message id (a ring of the last 64 ids survives take);
  *   - never in a muted chat. The chat's own mute_until wins; without one the default of its class (users, groups and
@@ -263,6 +269,13 @@ int tgl_chats_mark_read(tgl_chats *s);
  *   - message.silent (sent without sound) still produces an event, flagged silent: show it, do not make a sound;
  *   - more than TGL_NOTIFY_SUMMARY_AFTER events taken at once collapse into one summary; the queue holds TGL_NOTIFY_QUEUE
  *     events and an overflow drops the OLDEST (they still count in a summary).
+ *
+ * Reactions (events with `reaction` set): somebody reacted to one of OUR messages. From updateMessageReactions, or after a
+ * reload whose unread_reactions_count grew (messages.getUnreadReactions, at most two chats). Only unread ones of others, newer
+ * than the first load, never twice for the same message + person + reaction; a muted chat stays silent; the account's
+ * reaction settings are obeyed (nobody / contacts / everybody, previews, sound). A changed reaction replaces the waiting
+ * event, a withdrawn or read one cancels it, a deleted message too. msg_id is our message, sender who reacted, text our
+ * message when known. They are never counted in a summary and never push a message out of the queue.
  * Texts are wiped from the queue as soon as they are taken, and on tgl_chats_clear. */
 #define TGL_NOTIFY_QUEUE         16
 #define TGL_NOTIFY_SUMMARY_AFTER 5
@@ -277,7 +290,15 @@ typedef struct {
     tgl_msg_kind kind;             /* TGL_MSG_TEXT or a media kind: the UI makes the label ("Photo", ...) when text is empty */
     char sender[96], title[96];    /* UTF-8, cut on a character boundary; title = chat title */
     char text[168];                /* message text or caption (cut), else the media name; may be empty */
+    int reaction;                  /* 0: a message. TGL_NOTIFY_RX_* */
+    int known;                     /* reaction: our message is at hand (kind and text describe it) */
+    int no_preview;                /* reaction: the account asks for no names and texts */
+    char emoji[32];                /* TGL_NOTIFY_RX_EMOJI */
+    int actor_type; int64_t actor_id; uint64_t rx_hash;    /* who and what, to replace and cancel */
 } tgl_notify_event;
+enum { TGL_NOTIFY_RX_EMOJI = 1, TGL_NOTIFY_RX_CUSTOM = 2 };
+/* The app's own "Reactions" switch: off queues nothing and asks the server for nothing. On by default. */
+void tgl_chats_reactn_enable(tgl_chats *s, int on);
 
 /* Moves the queued events to out (room for at least TGL_NOTIFY_SUMMARY_AFTER) and wipes them here. Returns how many (0..max).
  * More than TGL_NOTIFY_SUMMARY_AFTER queued, or any overflow: ONE summary event. max too small: 0, nothing consumed. */
@@ -287,7 +308,8 @@ size_t tgl_chats_notify_pending(const tgl_chats *s);
 void tgl_chats_notify_discard(tgl_chats *s);
 /* Diagnostics: how many messages each rule above decided since the last call (the counters are reset by it). Numbers only. */
 enum { TGL_NSTAT_QUEUED = 0, TGL_NSTAT_QUEUED_SILENT, TGL_NSTAT_EARLY, TGL_NSTAT_OWN, TGL_NSTAT_SERVICE, TGL_NSTAT_HIDDEN,
-       TGL_NSTAT_READ, TGL_NSTAT_MUTED, TGL_NSTAT_DUPLICATE, TGL_NSTAT_COUNT };
+       TGL_NSTAT_READ, TGL_NSTAT_MUTED, TGL_NSTAT_DUPLICATE, TGL_NSTAT_RX_QUEUED,
+       TGL_NSTAT_RX_SKIPPED, TGL_NSTAT_COUNT };
 void tgl_chats_notify_stats_take(tgl_chats *s, unsigned out[TGL_NSTAT_COUNT]);
 /* Unread messages of every chat that is not muted (Saved Messages excluded; a chat marked unread counts 1), for the icon badge. */
 int tgl_chats_unread_total(const tgl_chats *s);
@@ -312,6 +334,8 @@ int tgl_chats_send_discard(tgl_chats *s, int64_t local_id);     /* removes a PEN
  * reply_to_id of the same chat: messages.sendMessage / sendMedia carry inputReplyToMessage on every try, and the reply survives a
  * snapshot (version 10). TGL_ERR_ARG: unknown or finished message, reply_to_id <= 0. */
 int tgl_chats_send_set_reply(tgl_chats *s, int64_t local_id, int reply_to_id);
+/* The next tgl_chats_send_begin is sent without sound. Not kept in the snapshot: a retry after a restart rings. */
+void tgl_chats_next_silent(tgl_chats *s);
 
 /* Preview of message `id` of chat `key` (the target of a reply header): sender, text and kind. state: READY = the fields are valid;
  * UNKNOWN = not cached yet (tgl_chats_reply_fetch asks for it); GONE = deleted or not returned by the server ("Deleted message").
@@ -527,6 +551,9 @@ typedef struct {
 } tgl_video_out;
 /* local_id (> 0) or a negative code: TGL_ERR_ARG, TGL_ERR_MEM, TGL_CHATS_ERR_RIGHTS, _CAPTION, _TOO_BIG. */
 int64_t tgl_chats_send_video_begin(tgl_chats *s, const tgl_video_out *v);
+/* What became of a message we sent: 1 delivered (*peer and *id are where), 0 still pending or failed, -1 unknown (discarded, or
+ * long ago: the last SENT_RING are remembered). The app keeps the file of a video until then and puts it in its cache. */
+int tgl_chats_sent_id(const tgl_chats *s, int64_t local_id, tgl_peer *peer, int *id);
 /* 1 when local_id is a pending upload read from a file (a video): the app lets other messages go first. */
 int tgl_chats_send_is_file(const tgl_chats *s, int64_t local_id);
 

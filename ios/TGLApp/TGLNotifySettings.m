@@ -9,6 +9,7 @@ static NSString *const kEnabled = @"org.legacygram.notify.enabled";
 static NSString *const kStay = @"org.legacygram.notify.stay";
 static NSString *const kPreview = @"org.legacygram.notify.preview";
 static NSString *const kSound = @"org.legacygram.notify.sound";
+static NSString *const kReactions = @"org.legacygram.notify.reactions";
 
 @implementation TGLNotifySettings
 
@@ -16,7 +17,8 @@ static NSString *const kSound = @"org.legacygram.notify.sound";
 {
     [[NSUserDefaults standardUserDefaults] registerDefaults:
         [NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithBool:YES], kEnabled, [NSNumber numberWithBool:YES], kStay,
-         [NSNumber numberWithBool:YES], kPreview, [NSNumber numberWithBool:YES], kSound, nil]];
+         [NSNumber numberWithBool:YES], kPreview, [NSNumber numberWithBool:YES], kSound,
+         [NSNumber numberWithBool:YES], kReactions, nil]];
 }
 
 + (BOOL)get:(NSString *)key { return [[NSUserDefaults standardUserDefaults] boolForKey:key]; }
@@ -39,5 +41,7 @@ static NSString *const kSound = @"org.legacygram.notify.sound";
 + (void)setPreview:(BOOL)on { [self set:on key:kPreview]; }
 + (BOOL)sound { return [self get:kSound]; }
 + (void)setSound:(BOOL)on { [self set:on key:kSound]; }
++ (BOOL)reactions { return [self get:kReactions]; }
++ (void)setReactions:(BOOL)on { [self set:on key:kReactions]; }
 
 @end

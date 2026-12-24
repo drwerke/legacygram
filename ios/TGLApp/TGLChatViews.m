@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Legacygram contributors */
 /* TGLChatViews.m */
 #import "TGLChatViews.h"
+#import "TGLBots.h"
 #include "tgl_album.h"
 #import "TGLSecretMedia.h"
 #import "TGLChatsExtras.h"
@@ -56,10 +57,10 @@ static UIImage *TGLBubbleImage(BOOL outgoing)
     CGRect _photoRect, _timePillRect, _voiceRect;
     NSArray *_album, *_tiles;
     NSData *_voiceBars;
-    NSArray *_reactionRects;
+    NSArray *_reactionRects, *_buttonRects;
     BOOL _spoilersRevealed;
 }
-@synthesize reactionRects = _reactionRects, spoilersRevealed = _spoilersRevealed;
+@synthesize reactionRects = _reactionRects, spoilersRevealed = _spoilersRevealed, buttonRects = _buttonRects, pollBubble = _pollBubble;
 @synthesize hasImageFile = _hasImageFile, hasGif = _hasGif, hasSecret = _hasSecret;
 @synthesize hasVideo = _hasVideo, bubbleless = _bubbleless, hasSticker = _hasSticker;
 @synthesize quoteRect = _quoteRect;
@@ -238,7 +239,7 @@ static UIFont *TGLQuoteTextFont(void) { return [UIFont systemFontOfSize:13]; }
         CGFloat w = 8 + ceil([TGLEmojiText widthOfText:r.emoji font:TGLReactionFont()]) + 4 + ceil([count sizeWithFont:TGLPillFont()].width) + 8;
         [widths addObject:[NSNumber numberWithFloat:MAX(w, 36)]];
     }
-    y = CGRectGetMaxY(_bubbleRect) + 2;
+    y = CGRectGetMaxY(_buttonRects ? [[_buttonRects lastObject] CGRectValue] : _bubbleRect) + 2;
     left = CGRectGetMinX(_bubbleRect) + (_bubbleless || out ? 0 : kTail);
     right = CGRectGetMaxX(_bubbleRect) - (_bubbleless || !out ? 0 : kTail);
     for (i = 0; i <= n; i++) {
@@ -578,9 +579,55 @@ static const CGFloat kVoiceBtn = 38, kVoiceGap = 8, kBarW = 2, kBarGap = 1;
     }
 }
 
+/* A poll takes the full bubble width; the time sits under it. */
+- (void)layoutPollForWidth:(CGFloat)W
+{
+    TGLMessage *m = _message;
+    BOOL out = m.outgoing;
+    CGFloat maxBubble = MIN(floor(W * 0.82), 330), contentW = maxBubble - kTail - 2 * kPadX;
+    CGFloat tw, statusW = 0, blockW, header, bubbleW, bubbleH, x, contentX, fwdH = m.forwarded ? kFwdH : 0;
+    NSString *time;
+    _pollBubble = [TGLPollBubble bubbleWithPoll:m.poll width:contentW];
+    _timeString = time = [self timeText];
+    tw = ceil([time sizeWithFont:TGLTimeFont()].width);
+    _statusImage = nil;
+    if (out) {
+        if (m.sendState == TGLSendStatePending) _statusImage = [UIImage imageNamed:@"TGLClockGreen"];
+        else if (m.sendState == TGLSendStateNone) _statusImage = [UIImage imageNamed:m.read ? @"TGLCheckReadGreen" : @"TGLCheckSentGreen"];
+        statusW = _statusImage ? _statusImage.size.width : 0;
+    }
+    blockW = tw + (statusW > 0 ? 3 + statusW : 0);
+    header = (_showSender ? kNameH : 0) + fwdH + [self quoteHeight];
+    bubbleW = contentW + kTail + 2 * kPadX;
+    bubbleH = kPadTop + header + _pollBubble.height + kTimeH + kPadBottom;
+    x = out ? W - kSide - bubbleW : kSide;
+    contentX = x + (out ? 0 : kTail) + kPadX;
+    _bubbleRect = CGRectMake(x, kGap, bubbleW, bubbleH);
+    _textOrigin = CGPointMake(contentX, kGap + kPadTop + header);
+    _nameRect = CGRectMake(contentX, kGap + kPadTop - 1, contentW, kNameH);
+    _fwdRect = m.forwarded ? CGRectMake(contentX, kGap + kPadTop - 1 + (_showSender ? kNameH : 0), contentW, kFwdH) : CGRectZero;
+    _quoteRect = [self quoteHeight] > 0 ? CGRectMake(contentX, _textOrigin.y - kQuoteH, contentW, kQuoteH - 3) : CGRectZero;
+    _timeOrigin = CGPointMake(contentX + contentW - blockW, kGap + bubbleH - kPadBottom - kTimeH + 1);
+    if (statusW > 0) _statusOrigin = CGPointMake(contentX + contentW - statusW, _timeOrigin.y + floor((kTimeH - _statusImage.size.height) / 2) + 1);
+    _failedRect = (out && m.sendState == TGLSendStateFailed) ? CGRectMake(x - 26, kGap + bubbleH - 22, 20, 20) : CGRectZero;
+    _height = bubbleH + 2 * kGap;
+    {
+        NSMutableString *a = [NSMutableString string];
+        if (!out && [m.fromName length] && _showSender) [a appendFormat:@"%@, ", m.fromName];
+        if (m.forwarded) [a appendFormat:@"%@ %@, ", NSLocalizedString(@"chat.fwd.from", nil), m.forwardName];
+        if (m.replyToID > 0) [a appendFormat:@"%@, ", [self quoteAccessibility]];
+        [a appendFormat:@"%@, %@", [_pollBubble accessibilityText], time];
+        _accessibilityText = a;
+    }
+}
+
 - (void)layoutMessageForWidth:(CGFloat)W
 {
     TGLMessage *m = _message;
+    if (m.poll) {
+        [self layoutPollForWidth:W];
+        return;
+    }
     if (m.hasPhoto || m.hasVideo || m.hasGif || m.secret) {
         [self layoutPhotoForWidth:W];
         return;
@@ -669,6 +716,8 @@ static const CGFloat kVoiceBtn = 38, kVoiceGap = 8, kBarW = 2, kBarGap = 1;
         [self layoutPillForWidth:W];
     } else {
         [self layoutMessageForWidth:W];
+        _buttonRects = TGLBotButtonRects(_message.markup, _bubbleRect, _message.outgoing, _bubbleless, W);
+        if (_buttonRects) _height = MAX(_height, CGRectGetMaxY([[_buttonRects lastObject] CGRectValue]) + kGap);
         [self layoutReactionsForWidth:W];
     }
 }
@@ -1805,6 +1854,7 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     TGLChatStickerView *_stickerView;
     TGLGifView *_gifView;
     NSMutableArray *_albumViews;
+    TGLBotButtonsView *_botView;
     BOOL _flash;
 }
 @synthesize row = _row, menuText = _menuText, menuMask, menuMessageID, menuTarget;
@@ -2005,12 +2055,16 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     if (action == @selector(tglReadAt:)) return (menuMask & TGLMenuReadAt) != 0;
     if (action == @selector(tglReact:)) return (menuMask & TGLMenuReact) != 0;
     if (action == @selector(tglReactions:)) return (menuMask & TGLMenuReactions) != 0;
+    if (action == @selector(tglRetract:)) return (menuMask & TGLMenuRetract) != 0;
+    if (action == @selector(tglStopPoll:)) return (menuMask & TGLMenuStopPoll) != 0;
     return NO;
 }
 - (void)tglPin:(id)sender     { [menuTarget chatCellView:self menuAction:TGLChatMenuPin messageID:menuMessageID]; }
 - (void)tglUnpin:(id)sender   { [menuTarget chatCellView:self menuAction:TGLChatMenuUnpin messageID:menuMessageID]; }
 - (void)tglReact:(id)sender     { [menuTarget chatCellView:self menuAction:TGLChatMenuReact messageID:menuMessageID]; }
 - (void)tglReactions:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuReactions messageID:menuMessageID]; }
+- (void)tglRetract:(id)sender  { [menuTarget chatCellView:self menuAction:TGLChatMenuRetract messageID:menuMessageID]; }
+- (void)tglStopPoll:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuStopPoll messageID:menuMessageID]; }
 - (void)tglOpen:(id)sender    { [menuTarget chatCellView:self menuAction:TGLChatMenuOpen messageID:menuMessageID]; }
 - (void)tglReply:(id)sender   { [menuTarget chatCellView:self menuAction:TGLChatMenuReply messageID:menuMessageID]; }
 - (void)tglForward:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuForward messageID:menuMessageID]; }
@@ -2105,6 +2159,7 @@ static NSString *TGLVideoClock(NSTimeInterval t)
                           maxLines:1];
         }
         [r drawText];
+        if (r.pollBubble) [r.pollBubble drawAtPoint:r.textOrigin outgoing:m.outgoing];
         if (r.hasSecret)
             TGLSecretDraw(r.photoRect, m, r.timeOnPhoto ? r.timeString : nil, r.timeOnPhoto ? r.statusImage : nil);
         if (!r.timeOnPhoto) {
@@ -2115,6 +2170,21 @@ static NSString *TGLVideoClock(NSTimeInterval t)
         if (!CGRectIsEmpty(r.failedRect)) [[UIImage imageNamed:@"TGLFailed"] drawInRect:r.failedRect];
         [self drawReactions:r];
     }
+}
+
+- (void)showButtonsIfNeeded
+{
+    if (!_row.buttonRects) {
+        _botView.hidden = YES;
+        return;
+    }
+    if (!_botView) {
+        _botView = [[TGLBotButtonsView alloc] initWithFrame:self.bounds];
+        _botView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    }
+    [self addSubview:_botView];                   /* above the pictures */
+    _botView.hidden = NO;
+    [_botView configureForRow:_row target:menuTarget];
 }
 
 - (BOOL)isAccessibilityElement { return NO; }
@@ -2212,7 +2282,9 @@ static UIImage *TGLSelectionImage(BOOL checked)
     [_chatView showImageFileIfNeeded];
     [_chatView showStickerIfNeeded];
     [_chatView showGifIfNeeded];
+    [_chatView showButtonsIfNeeded];
     self.accessibilityLabel = row.accessibilityText;
+    self.isAccessibilityElement = row.buttonRects == nil;        /* else the bubble and each button are their own */
 }
 
 /* A voice bubble says what a tap does now (asked when VoiceOver reads it, so it is always current). */
@@ -2396,6 +2468,29 @@ static UIImage *TGLStickerGlyph(BOOL keyboard)
 
 #define TGL_STICKER_W 32.0
 
+#define TGL_CLOCK_W 30.0
+
+/* A small clock face, drawn once. */
+static UIImage *TGLClockGlyph(void)
+{
+    static UIImage *image;
+    if (!image) {
+        CGContextRef c;
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(20, 20), NO, 0);
+        c = UIGraphicsGetCurrentContext();
+        CGContextSetRGBStrokeColor(c, 0.45, 0.50, 0.58, 1);
+        CGContextSetLineWidth(c, 1.6);
+        CGContextStrokeEllipseInRect(c, CGRectMake(2, 2, 16, 16));
+        CGContextMoveToPoint(c, 10, 5.5);
+        CGContextAddLineToPoint(c, 10, 10);
+        CGContextAddLineToPoint(c, 13.5, 11.5);
+        CGContextStrokePath(c);
+        image = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+    }
+    return image;
+}
+
 @implementation TGLInputBar {
     UIImageView *_background, *_field;
     UITextView *_textView;
@@ -2416,10 +2511,14 @@ static UIImage *TGLStickerGlyph(BOOL keyboard)
     UIView *_recView, *_recDot;
     UILabel *_recTime, *_recSlide;
     BOOL _recording;
-    UIButton *_stickerButton;
+    UIButton *_stickerButton, *_botButton;
     BOOL _stickerOpen;
+    UIButton *_scheduledButton;
+    BOOL _hasScheduled;
 }
+@synthesize botButton = _botButton;
 @synthesize stickerButton = _stickerButton, stickerPanelOpen = _stickerOpen;
+@synthesize scheduledButton = _scheduledButton, hasScheduled = _hasScheduled;
 @synthesize micRecordsVideo = _micRecordsVideo, micButton = _micButton, recording = _recording, attachButton = _attachButton, attachEnabled = _attachEnabled;
 @synthesize textView = _textView, sendButton = _sendButton, blockedText = _blockedText, editText = _editText, cancelEditButton = _cancelEdit;
 @synthesize cancelReplyButton = _cancelReply, replying = _replying;
@@ -2485,6 +2584,14 @@ static UIImage *TGLStickerGlyph(BOOL keyboard)
         [_stickerButton setImage:TGLStickerGlyph(NO) forState:UIControlStateNormal];
         _stickerButton.accessibilityLabel = NSLocalizedString(@"a11y.stickers", nil);
         [self addSubview:_stickerButton];
+        _scheduledButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_scheduledButton setImage:TGLClockGlyph() forState:UIControlStateNormal];
+        _scheduledButton.accessibilityLabel = NSLocalizedString(@"sched.title", nil);
+        _scheduledButton.hidden = YES;
+        [self addSubview:_scheduledButton];
+        _botButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _botButton.hidden = YES;
+        [self addSubview:_botButton];
 
         _attachButton = [UIButton buttonWithType:UIButtonTypeCustom];
         [_attachButton setImage:TGLPaperclipGlyph() forState:UIControlStateNormal];
@@ -2607,6 +2714,7 @@ static UIImage *TGLStickerGlyph(BOOL keyboard)
     _micButton.hidden = !mic && !_recording;
     _sendButton.hidden = _blockedText != nil || mic || _recording;
     _stickerButton.hidden = _blockedText != nil || _editText != nil || _recording;
+    _botButton.alpha = _stickerButton.hidden ? 0 : 1;            /* its own `hidden` says whether there is a bot keyboard */
     attach = _attachEnabled && !_blockedText && _editText == nil && !_recording;
     if (_attachButton.hidden == attach) {                              /* the field makes room for the paperclip, or takes it back */
         _attachButton.hidden = !attach;
@@ -2646,7 +2754,8 @@ static UIImage *TGLStickerGlyph(BOOL keyboard)
         a.duration = 0.6;
         a.autoreverses = YES;
         a.repeatCount = HUGE_VALF;
-        [_recDot.layer addAnimation:a forKey:@"blink"];
+        /* one core: a blinking dot has the whole screen put together again 60 times a second, and the video loses pictures */
+        if (!_micRecordsVideo || TGLVideoDevice() == TGL_VDEV_A5) [_recDot.layer addAnimation:a forKey:@"blink"];
     } else {
         [_recDot.layer removeAllAnimations];
     }
@@ -2687,7 +2796,15 @@ static UIImage *TGLStickerGlyph(BOOL keyboard)
 }
 
 /* The room the button takes inside the field (none while editing). */
-- (CGFloat)stickerWidth { return _editText == nil ? TGL_STICKER_W : 0; }
+- (CGFloat)stickerWidth { return (_editText == nil ? TGL_STICKER_W + (_botButton.hidden ? 0 : TGL_STICKER_W) : 0) + [self clockWidth]; }
+
+- (CGFloat)clockWidth { return _hasScheduled && _editText == nil && ![_textView.text length] ? TGL_CLOCK_W : 0; }
+
+- (void)setHasScheduled:(BOOL)has
+{
+    _hasScheduled = has;
+    [self setNeedsLayout];
+}
 
 /* The panel above the field: the edit bar or the reply panel (never both). */
 - (CGFloat)editHeight { return (_editText || _replying) && !_blockedText ? TGL_EDIT_BAR_H : 0; }
@@ -2724,6 +2841,7 @@ static UIImage *TGLStickerGlyph(BOOL keyboard)
     _background.frame = b;
     if (_blockedText) {
         _blockedLabel.frame = CGRectMake(12, 4, b.size.width - 24, b.size.height - 8);
+        _scheduledButton.hidden = YES;
         return;
     }
     _editBar.frame = CGRectMake(0, 0, b.size.width, eh);
@@ -2739,6 +2857,9 @@ static UIImage *TGLStickerGlyph(BOOL keyboard)
     _field.frame = CGRectMake(8 + [self attachWidth], 7 + eh, fw, fh);
     _textView.frame = CGRectMake(12 + [self attachWidth], 7 + 2 + eh, fw - 8 - [self stickerWidth], tvH);
     _stickerButton.frame = CGRectMake(CGRectGetMaxX(_field.frame) - TGL_STICKER_W - 2, b.size.height - 6 - 31, TGL_STICKER_W, 31);
+    _scheduledButton.hidden = [self clockWidth] == 0 || _recording;
+    _scheduledButton.frame = CGRectMake(CGRectGetMinX(_stickerButton.frame) - TGL_CLOCK_W, _stickerButton.frame.origin.y, TGL_CLOCK_W, 31);
+    _botButton.frame = CGRectOffset(_stickerButton.frame, -TGL_STICKER_W - [self clockWidth], 0);
     _sendButton.frame = CGRectMake(b.size.width - 8 - TGL_SEND_W, b.size.height - 6 - 29 - 1, TGL_SEND_W, 29);
     _micButton.frame = _sendButton.frame;
     _recView.frame = _field.frame;
@@ -2754,5 +2875,6 @@ static UIImage *TGLStickerGlyph(BOOL keyboard)
     NSString *t = [_textView.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     _sendButton.enabled = [t length] > 0;
     [self refreshButtons];
+    if (_hasScheduled) [self setNeedsLayout];
 }
 @end

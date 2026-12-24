@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Legacygram contributors */
 /* The only place that includes libcrypto. Use only APIs present in both OpenSSL 1.1.1 and 3.x and not deprecated.
- * On device: the real OpenSSL 1.1.1 headers. On a host without the -dev package (TGL_OPENSSL_MIN): minimal prototypes, same ABI. */
+ * On device: the real OpenSSL headers (3.5 LTS). On a host without the -dev package (TGL_OPENSSL_MIN): minimal prototypes, same ABI. */
 #ifndef TGL_OPENSSL_H
 #define TGL_OPENSSL_H
 #ifndef TGL_OPENSSL_MIN
+#define OPENSSL_SUPPRESS_DEPRECATED          /* HMAC_CTX and BN_is_prime_ex: deprecated in 3.x, the only form that 1.1.1 has too */
 #include <openssl/evp.h>
 #include <openssl/bn.h>
 #include <openssl/hmac.h>

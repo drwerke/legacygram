@@ -31,7 +31,7 @@ enum { kSecMain = 0, kSecBackground, kSecDisplay, kSecTools, kSecCount };
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return kSecCount; }
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (s == kSecDisplay || s == kSecTools) ? 2 : 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == kSecDisplay ? 3 : s == kSecTools ? 2 : 1; }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s
 {
@@ -68,7 +68,8 @@ enum { kSecMain = 0, kSecBackground, kSecDisplay, kSecTools, kSecCount };
     if (ip.section == kSecMain)            { title = NSLocalizedString(@"notifications.enable", nil); on = enabled; sw.tag = 1; }
     else if (ip.section == kSecBackground) { title = NSLocalizedString(@"notifications.background", nil); on = [TGLNotifySettings stayConnected]; sw.tag = 2; }
     else if (ip.row == 0)                  { title = NSLocalizedString(@"notifications.preview", nil); on = [TGLNotifySettings preview]; sw.tag = 3; }
-    else                                   { title = NSLocalizedString(@"notifications.sound", nil); on = [TGLNotifySettings sound]; sw.tag = 4; }
+    else if (ip.row == 1)                  { title = NSLocalizedString(@"notifications.sound", nil); on = [TGLNotifySettings sound]; sw.tag = 4; }
+    else                                   { title = NSLocalizedString(@"notifications.reactions", nil); on = [TGLNotifySettings reactions]; sw.tag = 5; }
     cell.textLabel.text = title;
     sw.on = on;
     sw.enabled = ip.section == kSecMain ? YES : enabled;           /* the others do nothing while notifications are off */
@@ -90,6 +91,7 @@ enum { kSecMain = 0, kSecBackground, kSecDisplay, kSecTools, kSecCount };
     case 2: [TGLNotifySettings setStayConnected:sw.on]; break;
     case 3: [TGLNotifySettings setPreview:sw.on]; break;
     case 4: [TGLNotifySettings setSound:sw.on]; break;
+    case 5: [TGLNotifySettings setReactions:sw.on]; break;
     }
 }
 

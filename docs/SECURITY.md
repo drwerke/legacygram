@@ -81,8 +81,8 @@ of content, and the Diagnostics screen shows counters and times only. Host tools
   that is not jailbroken is preferable but needs sideloading with periodic re-signing. Change the root password, do not expose
   SSH on untrusted networks.
 - **Use a secondary account** for experiments, and terminate the session from another device if you lose the phone.
-- MTProto 2.0 does not use TLS: the security rests on the cryptography of the core. The OpenSSL 1.1.1 series is end of life.
-- **Cloud chats only.** Secret chats (end-to-end encrypted) are not implemented. Calls are signalling-only (no audio).
+- MTProto 2.0 does not use TLS: the security rests on the cryptography of the core. The app uses OpenSSL 3.5 LTS (fixes until April 2030); a fix reaches users only with a new build.
+- **Cloud chats only.** Secret chats (end-to-end encrypted) are not implemented. Calls (voice and video, one to one) are encrypted end to end; compare the four emoji.
 - No push notifications: background delivery is best effort and stops when the app is killed or before the first unlock.
 - The device clock can be wrong; the core corrects with `time_offset`, which is not a substitute for NTP.
 - Most of the app side has not been tried on a device, and the project has had no external security review. Treat it as

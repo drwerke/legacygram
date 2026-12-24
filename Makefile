@@ -6,7 +6,7 @@ CFLAGS = -std=c99 -D_GNU_SOURCE -DTGL_OPENSSL_MIN -Wall -Wextra -Werror -g -O1 -
 LIBS = toolchain/opus-host/lib/libopus.a toolchain/webp-host/lib/libwebpdecoder.a toolchain/vpx-host/lib/libvpx.a toolchain/ffmpeg-av-host/lib/libavcodec.a toolchain/ffmpeg-av-host/lib/libavutil.a $(SSL) $(CRYPTO) -lz -lm -lpthread
 CORE = $(wildcard core/*.c)
 HDR = $(wildcard core/*.h) $(wildcard core/*.inc)
-T = crypto tl schema session client cache chats media book voice wakebudget mp4 webp emoji plural call callsig callmgr stun srtp dtls ice callnet resample rtcp jitter callaudio video callseen layout stickers wallpaper model swdec callpeer gif seen h264rtp heic files vwriter typing more groups fmt album diskuse tone
+T = crypto tl schema session client cache chats media book voice wakebudget mp4 webp emoji plural call callsig callmgr stun srtp dtls ice callnet resample rtcp jitter callaudio video callseen layout stickers wallpaper model swdec callpeer gif seen h264rtp heic files vwriter typing more groups fmt album diskuse tone reactn sched markup poll
 # The core once, for every program below (the same flags, sanitizers included)
 build/obj/%.o: core/%.c $(HDR)
 	@mkdir -p build/obj
@@ -19,7 +19,8 @@ all: build/tgl_probe build/tgl_login build/tgl_voice_tool
 build/tgl_probe: host/tgl_probe.c build/libcore.a $(HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ $< build/libcore.a $(LIBS)
-build/tgl_login: host/tgl_login.c build/libcore.a $(HDR) host/rich_cmds.h
+build/tgl_login: host/tgl_login.c build/libcore.a $(HDR) host/rich_cmds.h host/bot_cmds.h
+build/tgl_login: host/tgl_login.c build/libcore.a $(HDR) host/rich_cmds.h host/poll_cmds.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ $< build/libcore.a $(LIBS)
 build/tgl_voice_tool: host/tgl_voice_tool.c build/libcore.a $(HDR)
@@ -34,7 +35,11 @@ test: $(T:%=build/test_%) build/tgl_probe build/tgl_login
 	python3 tests/test_handshake.py
 	python3 tests/test_chats.py || exit 1
 	python3 tests/test_groups.py || exit 1
+	python3 tests/test_bots.py || exit 1
 	python3 tests/test_rich.py || exit 1
+	python3 tests/test_reactn.py || exit 1
+	python3 tests/test_sched.py || exit 1
+	python3 tests/test_polls.py || exit 1
 	@if [ -f tests/test_login.py ]; then python3 tests/test_login.py || exit 1; fi
 probe: build/tgl_probe
 	./build/tgl_probe --test

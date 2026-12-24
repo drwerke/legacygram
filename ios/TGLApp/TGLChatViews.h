@@ -8,6 +8,7 @@
 #import "TGLChats.h"
 #import "TGLRich.h"
 #import "TGLTextLayout.h"
+#import "TGLPollBubble.h"
 
 typedef NS_ENUM(NSInteger, TGLRowKind) { TGLRowMessage = 0, TGLRowPill /* day separator or service message */ };
 
@@ -64,16 +65,21 @@ typedef NS_ENUM(NSInteger, TGLRowKind) { TGLRowMessage = 0, TGLRowPill /* day se
 /* Reaction chips under the bubble: one rect (NSValue) per message.reactions entry, empty when there are none. */
 @property (nonatomic, readonly, strong) NSArray *reactionRects;
 - (TGLReaction *)reactionAtPoint:(CGPoint)point;
+/* A bot's buttons under the bubble (TGLBots): one rect per button, row after row; nil when there are none. */
+@property (nonatomic, readonly, strong) NSArray *buttonRects;
 @property (nonatomic) BOOL spoilersRevealed;
+@property (nonatomic, readonly, strong) TGLPollBubble *pollBubble;      /* polls, drawn at textOrigin */
 - (void)drawText;                                                   /* message rows: text at textOrigin in the current context */
 - (void)discardLayout;
 @end
 
 typedef NS_ENUM(NSInteger, TGLChatMenuAction) { TGLChatMenuForward = 0, TGLChatMenuEdit, TGLChatMenuDelete, TGLChatMenuMore, TGLChatMenuReply, TGLChatMenuSeen, TGLChatMenuOpen,
-                                              TGLChatMenuPin, TGLChatMenuUnpin, TGLChatMenuReact, TGLChatMenuReactions, TGLChatMenuCopied };
+                                              TGLChatMenuPin, TGLChatMenuUnpin, TGLChatMenuReact, TGLChatMenuReactions, TGLChatMenuCopied, TGLChatMenuRetract,
+                                              TGLChatMenuStopPoll };
 enum { TGLMenuCopy = 1, TGLMenuForward = 2, TGLMenuEdit = 4, TGLMenuDelete = 8, TGLMenuMore = 16, TGLMenuReply = 32,
        TGLMenuSeen = 64, TGLMenuListened = 128, TGLMenuReadAt = 256, TGLMenuOpen = 512,        /* seen, listened, read at open the same screen */
-       TGLMenuPin = 1024, TGLMenuUnpin = 2048, TGLMenuReact = 4096, TGLMenuReactions = 8192 };
+       TGLMenuPin = 1024, TGLMenuUnpin = 2048, TGLMenuReact = 4096, TGLMenuReactions = 8192,
+       TGLMenuRetract = 16384, TGLMenuStopPoll = 32768 };
 
 @class TGLChatCellView;
 @protocol TGLChatCellMenuTarget <NSObject>
@@ -147,6 +153,7 @@ UIImage *TGLVideoGlyph(BOOL unplayable);
 @property (nonatomic) BOOL attachEnabled;
 /* Inside the field on the right: opens the sticker panel; while it is open (stickerPanelOpen) it shows a keyboard and goes back. */
 @property (nonatomic, readonly, strong) UIButton *stickerButton;
+@property (nonatomic, readonly, strong) UIButton *botButton;     /* bot keyboard / system keyboard; hidden by default */
 @property (nonatomic) BOOL stickerPanelOpen;
 /* Recording look: the field is replaced by a red dot, the timer and "slide to cancel". */
 @property (nonatomic, readonly) BOOL recording;
@@ -163,6 +170,9 @@ UIImage *TGLVideoGlyph(BOOL unplayable);
 @property (nonatomic, readonly) BOOL replying;
 @property (nonatomic, readonly, strong) UIButton *cancelReplyButton;
 - (void)setReplyName:(NSString *)name text:(NSString *)text;
+/* A clock in the field while the chat has scheduled messages and nothing is being typed (TGLSched.h). */
+@property (nonatomic, readonly, strong) UIButton *scheduledButton;
+@property (nonatomic) BOOL hasScheduled;
 - (CGFloat)heightForWidth:(CGFloat)width;
 - (void)textChanged;                                                /* refreshes the Send button */
 @end

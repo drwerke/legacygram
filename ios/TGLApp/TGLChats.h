@@ -26,6 +26,8 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @property (nonatomic, readonly) int64_t peerID;
 @end
 
+@class TGLPoll;
+
 @interface TGLMessage : NSObject
 @property (nonatomic, readonly) int32_t messageID;                /* 0 while not confirmed */
 @property (nonatomic, readonly) int64_t localID;
@@ -110,6 +112,9 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @property (nonatomic, readonly, copy) NSString *maskedText;
 @property (nonatomic, readonly, copy) NSArray *reactions;          /* TGLReaction, nil = none */
 @property (nonatomic, readonly) BOOL canListReactions;
+@property (nonatomic, readonly, strong) NSData *markup;           /* a tgl_markup block: bot buttons or keyboard; nil = none */
+@property (nonatomic, readonly, copy) NSString *botName;          /* public name of the bot behind the markup */
+@property (nonatomic, readonly, strong) TGLPoll *poll;           /* TGLPolls.h; nil: not a poll (or one the store could not read) */
 /* What the user may do with this message, computed by the core (limits from the server's config, rights in the chat, protected
  * content). Server refusals are still possible and are reported. */
 @property (nonatomic, readonly) BOOL canCopy, canEdit, canDeleteForMe, canDeleteForAll, canForward;
@@ -134,8 +139,10 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @property (nonatomic, readonly) BOOL canStickers;                 /* writing is allowed and stickers are not banned */
 @property (nonatomic, readonly) BOOL canVideo, canRound;          /* the same for videos and round video messages */
 @property (nonatomic, readonly) BOOL canFiles;                    /* and for documents */
+@property (nonatomic, readonly) BOOL canPolls;                    /* a poll may be created here */
 @property (nonatomic, readonly) NSInteger members, unread;
 @property (nonatomic, readonly) NSInteger mentions;                /* unread messages that mention us: the "@" badge */
+@property (nonatomic, readonly) NSInteger reactions;               /* unread reactions to our messages: the heart */
 @property (nonatomic, readonly, strong) TGLMessage *last;         /* may be nil */
 @property (nonatomic, readonly, copy) NSString *statusText;       /* users: "online", "last seen ..."; else empty */
 @property (nonatomic, readonly) BOOL online;

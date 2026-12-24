@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Legacygram contributors */
-/* DTLS 1.2 endpoint for DTLS-SRTP (RFC 5764 / 6347) on OpenSSL 1.1.1 with memory BIOs: it never touches a socket. The owner feeds
+/* DTLS 1.2 endpoint for DTLS-SRTP (RFC 5764 / 6347) on OpenSSL with memory BIOs: it never touches a socket. The owner feeds
  * received datagrams in and sends the datagrams it pops. One self-signed ECDSA P-256 certificate per object (so per call); the
  * peer is authenticated ONLY by the SHA-256 fingerprint it announced in the signalling (InitialSetup), checked when the handshake
  * ends; the certificate chain is not otherwise validated (as in WebRTC). Offers use_srtp SRTP_AES128_CM_SHA1_80 and _32 and exports

@@ -24,6 +24,7 @@
 @implementation TGLAppDelegate {
     UIBackgroundTaskIdentifier _bgTask;
     UIBackgroundTaskIdentifier _wakeTask;
+    UIBackgroundTaskIdentifier _callTask;    /* a call that lives in background, ringing included */
     NSTimer *_wakeWatchdog;
     NSTimeInterval _wakeHardEnd;             /* reference date: the wake task must be over by then (15 s before iOS's limit) */
     NSUInteger _wakeGeneration;              /* a late completion of an older wake must not end the task of a newer one */
@@ -45,6 +46,7 @@
     [TGLFileFlow cleanInboxExcept:[launchOptions objectForKey:UIApplicationLaunchOptionsURLKey]];
     _bgTask = UIBackgroundTaskInvalid;
     _wakeTask = UIBackgroundTaskInvalid;
+    _callTask = UIBackgroundTaskInvalid;
     [TGLNotifySettings registerDefaults];
     [TGLTheme apply];
     (void)[TGLBook sharedBook];       /* registers observers for the daily re-sync (after the user turned it on); reads nothing */
@@ -57,6 +59,7 @@
         __weak TGLAppDelegate *weak = self;
         [TGLClient sharedClient].wakeHandler = ^(TGLWakeReason reason) { [weak wakeForReason:reason]; };
         [TGLClient sharedClient].wakeExtendHandler = ^(NSTimeInterval until) { [weak extendWakeWatchdogTo:until]; };
+        [TGLClient sharedClient].callBackgroundHandler = ^(BOOL begins) { [weak callInBackground:begins]; };
     }
     {
         /* Started by a tap on a notification: iOS 6 passes it only here. The notifier waits until the tabs exist. */
@@ -191,8 +194,33 @@
     [self endBackgroundTaskIfNeeded];
 }
 
+- (void)endCallTask
+{
+    if (_callTask != UIBackgroundTaskInvalid) {
+        [[UIApplication sharedApplication] endBackgroundTask:_callTask];
+        _callTask = UIBackgroundTaskInvalid;
+    }
+}
+
+/* A call takes the client out of the connected background (it polls as in foreground), which ends the tasks that kept us running:
+ * while it rings there is no audio yet, so it gets a task of its own. When it is over the background is entered again from the
+ * start: new task, new serving time, then the watcher armed. */
+- (void)callInBackground:(BOOL)begins
+{
+    UIApplication *app = [UIApplication sharedApplication];
+    BOOL background = [app applicationState] == UIApplicationStateBackground;
+    if (begins) {
+        if (background && _callTask == UIBackgroundTaskInvalid)
+            _callTask = [app beginBackgroundTaskWithExpirationHandler:^{ [self endCallTask]; }];
+        return;
+    }
+    if (background) [self applicationDidEnterBackground:app];
+    [self endCallTask];                                     /* after the new task has begun: never a moment without one */
+}
+
 - (void)endWakeTask
 {
+    [[TGLClient sharedClient] wakeTaskEnded];
     [_wakeWatchdog invalidate];
     _wakeWatchdog = nil;
     _wakeGeneration++;                       /* completions of the wakes that were running are void from now on */
@@ -251,6 +279,7 @@
 {
     [application clearKeepAliveTimeout];
     [self endWakeTask];
+    [self endCallTask];
     [[TGLClient sharedClient] resume];
     _bgKeeping = NO;
     [self endBackgroundTaskIfNeeded];                       /* the active phase is over: it was only for the background */

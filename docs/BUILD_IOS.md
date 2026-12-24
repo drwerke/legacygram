@@ -12,6 +12,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the app is organised and [SECURIT
 - A 64-bit Linux box (tested: Debian 13), `bash`, `curl`, `tar`, `xz`, `sha256sum`, `make`, `gcc`, `python3` (3.8+) and `zip`.
   No autotools are needed (the Opus tarball ships its own `configure`).
 - About 3 GB of free disk space for `toolchain/` and build output, and a network connection for the first setup only.
+- `git`, which also fetches the OpenSSL recipe, `perl` and `patch`.
 - For the host tests: the OpenSSL 3 runtime library (`libcrypto.so.3`, package `libssl3`), `zlib` and Python 3. Pillow is only
   needed to regenerate artwork or emoji atlases.
 - No Mac, no Xcode. Nothing in the app needs root.
@@ -31,7 +32,7 @@ This downloads into `toolchain/` and checks the hashes of:
 |---|---|
 | Theos toolchain for Linux | clang 11, ld64 609, lipo, ldid. A classic linker is needed: the linker of recent Xcode versions produces armv7 binaries that crash on iOS 5/6 (https://theos.dev/docs/32-bit-deployment). |
 | iPhoneOS 9.3 SDK from `theos/sdks` | A community copy, not distributed by Apple. |
-| OpenSSL 1.1.1w | Built from source for armv7 and armv7s, with ARM assembly. The 1.1.1 series no longer receives public patches. OpenSSL 3.x does not build against these old SDKs. |
+| OpenSSL 3.5.10 | LTS, supported until April 2030. Built from source for armv7 and armv7s, with ARM assembly, by `ios/tools/build_openssl.sh` with the recipe [openssl-ios6](https://github.com/drwerke/openssl-ios6) at a fixed commit (also run by the setup script) into `toolchain/openssl35`. Options, patch and checks are in the recipe. To update OpenSSL, change it there, put the new commit into the script, delete `toolchain/openssl35`, rebuild, and try a login and a call on a device. |
 
 The script also fixes two defects of the SDK stubs: a reference to `liblaunch` without a file, and eight functions
 (`memcpy`, `strcmp`, ...) missing from the `libsystem_c` stub.

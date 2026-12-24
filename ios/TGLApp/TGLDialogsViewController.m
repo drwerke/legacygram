@@ -180,6 +180,16 @@ static NSString *TGLFlatten(NSString *s)
         previewRight = x - 6;
     }
 
+    if (d.reactions > 0) {                                 /* somebody reacted to us: a heart, left of the rest */
+        CGFloat x = previewRight - 22;
+        [[UIColor colorWithRed:0.88 green:0.30 blue:0.36 alpha:1] set];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(x, 38, 22, 22)] fill];
+        [[UIColor whiteColor] set];
+        [@"\u2665" drawInRect:CGRectMake(x, 40, 22, 18) withFont:[UIFont boldSystemFontOfSize:14] lineBreakMode:NSLineBreakByClipping
+                   alignment:NSTextAlignmentCenter];
+        previewRight = x - 6;
+    }
+
     /* preview: somebody typing takes its place; group chats show the sender's name on its own line, other chats two lines of
      * text */
     NSString *busy = [[TGLMore shared] typingTextForPeer:d.peer];
@@ -271,6 +281,7 @@ static NSString *TGLFlatten(NSString *s)
     if (d.unread > 0) [parts addObject:[TGLPlural stringForKey:@"a11y.unread.count" count:d.unread]];
     else if (d.unreadMark) [parts addObject:NSLocalizedString(@"a11y.marked_unread", nil)];
     if (d.mentions > 0) [parts addObject:NSLocalizedString(@"a11y.mentions", nil)];
+    if (d.reactions > 0) [parts addObject:NSLocalizedString(@"a11y.reactions", nil)];
     if (d.muted) [parts addObject:NSLocalizedString(@"a11y.muted", nil)];
     if (d.pinned) [parts addObject:NSLocalizedString(@"a11y.pinned", nil)];
     if ([[TGLMore shared] draftForPeer:d.peer].text.length)

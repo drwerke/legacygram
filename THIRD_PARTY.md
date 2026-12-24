@@ -12,7 +12,7 @@ Compatibility conclusions (checked 2026-12):
 | FFmpeg libavcodec and libavutil (H.264 and HEVC decoders only) | LGPL-2.1-or-later | yes (LGPL 2.1 "or later" allows use under GPLv3; no GPL, version-3 or nonfree part is configured; LGPL code may be linked with OpenSSL) |
 | Twemoji graphics / code | CC-BY 4.0 / MIT | yes as separate image data files that keep their own licence, with attribution and a note of the changes (shown in the app); not mixed into GPL source code |
 | Unicode data and CLDR rules | Unicode License v3 | yes (permissive) |
-| OpenSSL 1.1.1w | OpenSSL + SSLeay licence | NOT compatible with the GPL without a permission: covered by `LICENSE-EXCEPTION` |
+| OpenSSL 3.5.10 | Apache-2.0 | yes, with GPLv3 (versions up to 0.3.0 used OpenSSL 1.1.1w, covered by `LICENSE-EXCEPTION`) |
 | zlib | zlib licence | yes |
 | Telegram TL schema, RSA public keys | published protocol data (core.telegram.org; the keys are public constants) | yes; the schema is protocol description, and Telegram's own open-source clients that carry it are GPL |
 
@@ -201,13 +201,14 @@ PATENTS file of the same release (the additional IP rights grant):
 
 The app must show this notice (for instance in an About / licenses screen) when it is distributed.
 
-## OpenSSL 1.1.1w
+## OpenSSL 3.5.10
 
-Apache-style OpenSSL/SSLeay license (the dual OpenSSL and SSLeay licence of the 1.1.1 series), linked statically into the app
-(`toolchain/openssl`, built by `ios/tools/setup_toolchain.sh`; source archive SHA-256 `cf3098950cb4d853ad95c0841f1f9c6d3dc102dccfcacd521d93925208b76ac8`).
-Its licence text must be reproduced when the app is distributed: the OpenSSL / SSLeay notice is in the `LICENSE` file of the OpenSSL
-1.1.1w source tree, https://www.openssl.org/source/license-openssl-ssleay.txt. The OpenSSL 1.1.1 series is end of life. On the host,
-the tests link the system OpenSSL 3 (Apache-2.0) dynamically.
+Apache License 2.0, text in `ios/tools/openssl/LICENSE`. Copyright The OpenSSL Project Authors. Linked statically into the app
+(`toolchain/openssl35`, built by `ios/tools/build_openssl.sh`; source archive SHA-256
+`809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03`). The build recipe is
+https://github.com/drwerke/openssl-ios6 (Apache-2.0), at the commit named in that script; it modifies one file of OpenSSL
+(`crypto/perlasm/arm-xlate.pl`, see `patches/` there).
+On the host, the tests link the system OpenSSL 3 dynamically.
 
 ## Twemoji 17.0.3 (jdecked/twemoji), graphics CC-BY 4.0, code MIT
 

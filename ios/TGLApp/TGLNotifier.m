@@ -3,6 +3,8 @@
 /* TGLNotifier.m */
 #import "TGLPlural.h"
 #import "TGLNotifier.h"
+#import "TGLReactnText.h"
+#import "TGLShared.h"
 #import "TGLSecretMedia.h"
 #import "TGLCalls.h"
 #import "TGLClient.h"
@@ -21,7 +23,7 @@
 #define TGL_SOUND_ID 1007          /* the short "new message" system sound of iOS 6 */
 
 @implementation TGLNotifyEvent
-@synthesize peerType, peerID, messageID, count, kind, summary, silent, group, sender, title, text;
+@synthesize peerType, peerID, messageID, count, kind, summary, silent, group, sender, title, text, reaction, known, noPreview, emoji;
 @end
 
 /* ---- the banner (iOS 6 / 2013 style: dark translucent bar, avatar, bold name, two lines) -------------------------- */
@@ -102,6 +104,7 @@
     /* a tapped notification waiting for the main screen to exist */
     TGLPeer *_pendingPeer;
     BOOL _pendingSummary;
+    NSInteger _pendingMessage;            /* a reaction: scroll to our message */
     int64_t _pendingUID;
     NSTimeInterval _pendingUntil;
 }
@@ -243,9 +246,18 @@
     if (n > 99999) n = 99999;
     if ([app applicationIconBadgeNumber] != n) [app setApplicationIconBadgeNumber:n];
     if (n == 0 && [_posted count]) {                 /* nothing unread anywhere: clear the notification centre as well */
-        [_posted removeAllObjects];
-        [app cancelAllLocalNotifications];
-        [[TGLCalls shared] localNotificationsWereCancelled];
+        NSIndexSet *rx = [_posted indexesOfObjectsPassingTest:^BOOL(id p, NSUInteger i, BOOL *stop) { return [p objectForKey:@"rx"] != nil; }];
+        if ([rx count]) {                            /* reactions stay: one by one instead of all at once */
+            for (NSUInteger i = [_posted count]; i-- > 0;)
+                if (![rx containsIndex:i]) {
+                    [app cancelLocalNotification:[[_posted objectAtIndex:i] objectForKey:@"note"]];
+                    [_posted removeObjectAtIndex:i];
+                }
+        } else {
+            [_posted removeAllObjects];
+            [app cancelAllLocalNotifications];
+            [[TGLCalls shared] localNotificationsWereCancelled];
+        }
     }
 }
 
@@ -260,7 +272,8 @@
         TGLPeer *peer = [TGLPeer peerWithType:(TGLPeerType)[[p objectForKey:@"type"] integerValue]
                                        peerID:[[p objectForKey:@"id"] longLongValue]];
         TGLDialog *d = [chats dialogForPeer:peer];
-        if (d && d.unread == 0 && !d.unreadMark) {
+        /* a reaction sits on a read chat: it goes when the reactions are read */
+        if (d && ([p objectForKey:@"rx"] ? d.reactions == 0 : d.unread == 0 && !d.unreadMark)) {
             [app cancelLocalNotification:[p objectForKey:@"note"]];
             [_posted removeObjectAtIndex:i];
         }
@@ -331,6 +344,11 @@ static NSString *TGLEventBody(TGLNotifyEvent *e)
 static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, NSString **text, NSString **body)
 {
     NSString *tt = [e.title length] ? e.title : NSLocalizedString(@"app.name", nil), *bb;
+    if (e.reaction) {
+        bb = e.known && (e.secret || e.kind != TGL_MSG_TEXT || [e.text length]) ? TGLEventBody(e) : nil;
+        TGLReactionStrings(e, preview && !e.noPreview, bb, title, text, body);
+        return;
+    }
     if (e.summary) {
         *title = NSLocalizedString(@"app.name", nil);
         *text = [TGLPlural stringForKey:@"notify.summary.count" count:(NSInteger)e.count];
@@ -381,6 +399,8 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
     if (![TGLNotifySettings enabled]) { [dg count:@"ev.disabled" by:(NSInteger)[events count]]; return; }
     if (!info || info.state != TGLLoginStateReady || info.userID != userID) { [dg count:@"ev.login" by:(NSInteger)[events count]]; return; }
     for (TGLNotifyEvent *e in events) {
+        if (!e.summary && e.peerType == TGLPeerTypeUser && e.peerID == userID)     /* only a reminder gets this far */
+            e.title = NSLocalizedString(@"sched.reminder", nil);
         if (active) {
             [self showBannerForEvent:e sound:[self soundAllowedFor:e]];
         } else {
@@ -404,7 +424,7 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
     if (!root || !window || ![root canShowBanner]) { [[TGLDiagnostics shared] count:@"ev.other"]; return; }
     if (peer && [peer isEqual:[chats openPeer]]) { [[TGLDiagnostics shared] count:@"ev.chatopen"]; return; }   /* on screen: it shows it, and marks it read */
     TGLEventStrings(e, [TGLNotifySettings preview], &title, &text, &body);
-    if ([TGLNotifySettings preview] && peer) {
+    if ([TGLNotifySettings preview] && !e.noPreview && peer) {
         d = [chats dialogForPeer:peer];
         _bannerAvatar = [[TGLAvatarSource alloc] init];
         img = [TGLTheme avatarWithInitials:d.initials ? d.initials : @"" userID:e.peerID size:44];
@@ -425,11 +445,13 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
         [_bannerAvatar setPeerType:e.peerType peerID:e.peerID photoID:d.photoID points:44];
         if (_bannerAvatar.image) [_banner setAvatar:_bannerAvatar.image];
     }
+    NSInteger mid = e.reaction ? e.messageID : 0;
     _banner.tapped = ^{
         TGLNotifier *s = weakSelf;
         if (!s) return;
         [s hideBanner];
         [[s root] openChat:peer];
+        [s showMessage:mid peer:peer];
     };
     top = [[UIApplication sharedApplication] statusBarFrame].size.height;
     if (top > 20) top = 20;                                            /* a taller status bar (call) overlaps: still readable */
@@ -474,6 +496,7 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
         [ui setObject:[NSNumber numberWithInteger:e.peerType] forKey:@"pt"];
         [ui setObject:[NSNumber numberWithLongLong:e.peerID] forKey:@"pid"];
     }
+    if (e.reaction) [ui setObject:[NSNumber numberWithInteger:e.messageID] forKey:@"mid"];
     n.userInfo = ui;
     [[UIApplication sharedApplication] presentLocalNotificationNow:n];
     [[TGLDiagnostics shared] count:@"presented"];
@@ -481,7 +504,8 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
     if (e.peerType != TGLPeerTypeNone) {
         [_posted addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInteger:e.peerType], @"type",
                             [NSNumber numberWithLongLong:e.peerID], @"id",
-                            [NSNumber numberWithInteger:(e.summary || e.count > 1) ? 0 : e.messageID], @"mid", n, @"note", nil]];
+                            [NSNumber numberWithInteger:(e.summary || e.count > 1) ? 0 : e.messageID], @"mid", n, @"note",
+                            e.reaction ? [NSNumber numberWithBool:YES] : nil, @"rx", nil]];
         while ([_posted count] > TGL_POSTED_MAX) [_posted removeObjectAtIndex:0];
     }
 }
@@ -499,6 +523,7 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
     if (![env isEqualToString:[TGLClient sharedClient].testServer ? @"test" : @"public"]) return;     /* another server */
     _pendingPeer = nil;
     _pendingSummary = NO;
+    _pendingMessage = [[ui objectForKey:@"mid"] isKindOfClass:[NSNumber class]] ? [[ui objectForKey:@"mid"] integerValue] : 0;
     if (pt == nil && pid == nil) {
         _pendingSummary = YES;                                      /* a summary: just the chat list */
     } else {
@@ -528,6 +553,15 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
     _pendingPeer = nil;
     _pendingSummary = NO;
     [root openChat:peer];
+    [self showMessage:_pendingMessage peer:peer];
+}
+
+/* The open chat screen scrolls to it (the history around it is fetched when it is not loaded). */
+- (void)showMessage:(NSInteger)mid peer:(TGLPeer *)peer
+{
+    if (mid <= 0 || mid > INT32_MAX || !peer) return;
+    [[NSNotificationCenter defaultCenter] postNotificationName:TGLShowMessageNotification object:self
+        userInfo:[NSDictionary dictionaryWithObjectsAndKeys:peer, @"peer", [NSNumber numberWithInteger:mid], @"message", nil]];
 }
 
 @end

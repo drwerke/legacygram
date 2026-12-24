@@ -126,7 +126,8 @@ typedef NS_ENUM(NSInteger, TGLActionOp) {
     TGLActionGroups,               /* TGLGroups.h: messageIDs = one request dictionary */
     TGLActionGroupsLocal,          /* the same, no network */
     TGLActionReactLocal,           /* TGLRich.h: seconds = TGLReactOp, targetID = message id, text = emoji; no network */
-    TGLActionReact                 /* the same, from the server */
+    TGLActionReact,                /* the same, from the server */
+    TGLActionBot                   /* TGLBots.h: seconds = TGLBotOp, targetID = message id, targetType = argument */
 };
 typedef void (^TGLActionCompletion)(id result, NSError *error);
 
@@ -292,6 +293,11 @@ typedef NS_ENUM(NSInteger, TGLWakeReason) { TGLWakeData = 1, TGLWakeTimer = 2, T
 - (void)wakeInBackground:(TGLWakeReason)reason newWake:(BOOL)isNew taskEnd:(NSTimeInterval)taskEnd completion:(void (^)(void))completion;
 /* Main thread: the client wants the wake's watchdog moved to (at most) `until`; the delegate clamps it to the task's own end. */
 @property (nonatomic, copy) void (^wakeExtendHandler)(NSTimeInterval until);
+/* Main thread. YES: a call lives while the app is in background (it needs a background task until the audio runs). NO: that call is
+ * over and the app is still in background: enter the background again, with a new task. */
+@property (nonatomic, copy) void (^callBackgroundHandler)(BOOL begins);
+/* Any thread: the background task of the running wake is over. */
+- (void)wakeTaskEnded;
 /* Wake budget, for the diagnostics. Any thread. wakesInWindow: wake-ups in the last 300 s. */
 - (NSUInteger)wakesInWindow;
 /* Set by the app delegate (main thread): the system woke us (data on the watched socket, or the network changed while in

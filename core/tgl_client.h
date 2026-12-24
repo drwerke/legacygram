@@ -128,6 +128,8 @@ uint64_t tgl_client_key_id(const tgl_client *c);    /* public identifier, 0 if n
 tgl_client *tgl_client_new_media(tgl_client *home, int dc);     /* NULL: invalid dc, one already exists, out of memory */
 unsigned tgl_client_epoch(const tgl_client *home);              /* changes on logout / reset: media keys are gone then */
 int64_t tgl_client_now_ms(void);                                /* monotonic clock */
+/* Unix time by the server's clock (the device's plus the measured difference; the device's own before a connection). */
+int64_t tgl_client_server_time(const tgl_client *c);
 void tgl_client_media_forget_key(tgl_client *media);            /* drops the connection and the stored key of a media client */
 
 /* ---- the api_id / api_hash pair ----

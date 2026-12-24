@@ -283,6 +283,8 @@ static NSString *TGLEndText(NSInteger c)
     [r appendString:[self line:NSLocalizedString(@"diag.ev.early", nil) count:@"ev.early"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.other", nil) count:@"ev.other"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.dup", nil) count:@"ev.dup"]];
+    [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction", nil) count:@"ev.reaction"]];
+    [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction.skip", nil) count:@"ev.reaction.skip"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.disabled", nil) count:@"ev.disabled"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.chatopen", nil) count:@"ev.chatopen"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.login", nil) count:@"ev.login"]];

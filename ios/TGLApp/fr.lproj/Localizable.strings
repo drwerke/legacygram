@@ -1015,8 +1015,8 @@
 "language.restart.message" = "Fermez Legacygram et rouvrez-le pour utiliser la nouvelle langue.";
 /* English: Licences */
 "licenses.title" = "Licences";
-/* English: Legacygram is free software: you can redistribute it and modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License or (at your option) any later version, with an additional permission to link with OpenSSL. It comes with no warranty. The source code is available from the project page.\n\nOpenSSL 1.1.1: OpenSSL and SSLeay licences.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause with patent grant, © Google Inc.\n\nEmoji graphics: Twemoji, CC-BY 4.0, © Twitter, Inc. and other contributors, © Jason Sofonia and Justine De Caires. Resized and repacked.\n\nEmoji data: © Unicode, Inc., Unicode License v3.\n\nCall key emoji list: from the Telegram clients (GPL).\n\nzlib: © Jean-loup Gailly and Mark Adler. */
-"licenses.body" = "Legacygram est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de la licence publique générale GNU telle que publiée par la Free Software Foundation, soit la version 3 de la licence, soit (à votre choix) toute version ultérieure, avec une permission supplémentaire de liaison avec OpenSSL. Il est fourni sans aucune garantie. Le code source est disponible sur la page du projet.\n\nOpenSSL 1.1.1 : licences OpenSSL et SSLeay.\n\nOpus : BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp : BSD 3-clause avec concession de brevets, © Google Inc.\n\nlibvpx (VP8): BSD 3-clause with patent grant, © 2010 The WebM Project authors.\n\nFFmpeg 7.1.6 (libavcodec et libavutil, décodeurs H.264 et HEVC seulement) : GNU LGPL 2.1 ou ultérieure, © les développeurs de FFmpeg.\n\nGraphismes des emoji : Twemoji, CC-BY 4.0, © Twitter, Inc. et autres contributeurs, © Jason Sofonia et Justine De Caires. Redimensionnés et réassemblés.\n\nDonnées des emoji : © Unicode, Inc., Unicode License v3.\n\nListe d’emoji de la clé d’appel : issue des clients Telegram (GPL).\n\nzlib : © Jean-loup Gailly et Mark Adler.";
+/* English: Legacygram is free software: you can redistribute it and modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License or (at your option) any later version, with an additional permission to link with OpenSSL. It comes with no warranty. The source code is available from the project page.\n\nOpenSSL 3.5: Apache License 2.0, © The OpenSSL Project Authors.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause with patent grant, © Google Inc.\n\nEmoji graphics: Twemoji, CC-BY 4.0, © Twitter, Inc. and other contributors, © Jason Sofonia and Justine De Caires. Resized and repacked.\n\nEmoji data: © Unicode, Inc., Unicode License v3.\n\nCall key emoji list: from the Telegram clients (GPL).\n\nzlib: © Jean-loup Gailly and Mark Adler. */
+"licenses.body" = "Legacygram est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de la licence publique générale GNU telle que publiée par la Free Software Foundation, soit la version 3 de la licence, soit (à votre choix) toute version ultérieure, avec une permission supplémentaire de liaison avec OpenSSL. Il est fourni sans aucune garantie. Le code source est disponible sur la page du projet.\n\nOpenSSL 3.5 : Apache License 2.0, © The OpenSSL Project Authors.\n\nOpus : BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp : BSD 3-clause avec concession de brevets, © Google Inc.\n\nlibvpx (VP8): BSD 3-clause with patent grant, © 2010 The WebM Project authors.\n\nFFmpeg 7.1.6 (libavcodec et libavutil, décodeurs H.264 et HEVC seulement) : GNU LGPL 2.1 ou ultérieure, © les développeurs de FFmpeg.\n\nGraphismes des emoji : Twemoji, CC-BY 4.0, © Twitter, Inc. et autres contributeurs, © Jason Sofonia et Justine De Caires. Redimensionnés et réassemblés.\n\nDonnées des emoji : © Unicode, Inc., Unicode License v3.\n\nListe d’emoji de la clé d’appel : issue des clients Telegram (GPL).\n\nzlib : © Jean-loup Gailly et Mark Adler.";
 
 /* Calls */
 "a11y.chat.call" = "Appel vocal";
@@ -1386,3 +1386,83 @@
 "storage.unit.kb" = "Ko";
 "storage.unit.mb" = "Mo";
 "storage.unit.gb" = "Go";
+
+/* reactions to our messages: notifications */
+"notifications.reactions" = "Réactions";
+"reactn.someone" = "Quelqu’un";
+"reactn.generic" = "Nouvelle réaction";
+"reactn.emoji.quoted" = "%@ a réagi %@ à : « %@ »";
+"reactn.emoji.plain" = "%@ a réagi %@ à votre message";
+"reactn.word.quoted" = "%@ a réagi à : « %@ »";
+"reactn.word.plain" = "%@ a réagi à votre message";
+"a11y.reactions" = "Réactions non lues";
+"diag.ev.reaction" = "Reçus : réactions";
+"diag.ev.reaction.skip" = "Réactions non affichées";
+
+"sched.title" = "Messages programmés";
+"sched.title.reminders" = "Rappels";
+"sched.reminder" = "Rappel";
+"sched.silent" = "Envoyer sans son";
+"sched.schedule" = "Programmer le message";
+"sched.reminder.set" = "Créer un rappel";
+"sched.online" = "Envoyer quand en ligne";
+"sched.send.hint" = "Maintenir pour programmer";
+"sched.send.today" = "Envoyer aujourd’hui à %@";
+"sched.send.tomorrow" = "Envoyer demain à %@";
+"sched.send.on" = "Envoyer le %1$@ à %2$@";
+"sched.remind.today" = "Me le rappeler aujourd’hui à %@";
+"sched.remind.tomorrow" = "Me le rappeler demain à %@";
+"sched.remind.on" = "Me le rappeler le %1$@ à %2$@";
+"sched.when.today" = "Aujourd’hui à %@";
+"sched.when.tomorrow" = "Demain à %@";
+"sched.when.on" = "%1$@ à %2$@";
+"sched.when.online" = "Quand en ligne";
+"sched.send_now" = "Envoyer maintenant";
+"sched.reschedule" = "Reprogrammer";
+"sched.copy" = "Copier";
+"sched.empty" = "Rien n’est programmé.";
+"sched.loading" = "Chargement…";
+"sched.offline" = "Impossible de charger la liste.";
+"sched.error.time" = "Choisissez une date future, dans un an au plus.";
+"sched.error.full" = "Cette discussion a déjà 100 messages programmés.";
+"sched.error.gone" = "Ce message n’est plus programmé.";
+"sched.error.online" = "Son statut ne vous est pas visible : choisissez une heure.";
+
+"bot.unsupported" = "Ce bouton n’est pas pris en charge par cette application.";
+"bot.url.title" = "Ouvrir cette adresse ?";
+"bot.url.refused" = "Impossible d’ouvrir cette adresse.";
+"bot.phone.title" = "Partager votre numéro";
+"bot.phone.ask" = "Le bot recevra votre numéro de téléphone et votre nom.";
+"bot.phone.share" = "Partager";
+"bot.start" = "DÉMARRER";
+"bot.keyboard.a11y" = "Clavier du bot";
+
+/* Polls */
+"poll.type.anonymous" = "Sondage anonyme";
+"poll.type.public" = "Sondage public";
+"poll.type.quiz" = "Quiz anonyme";
+"poll.type.quiz_public" = "Quiz";
+"poll.type.final" = "Résultats finaux";
+"poll.votes.none" = "Aucun vote pour l’instant";
+"poll.results.later" = "résultats à la clôture";
+"poll.vote" = "Voter";
+"poll.view_results" = "Voir les résultats";
+"poll.more" = "Charger plus";
+"poll.menu.retract" = "Retirer le vote";
+"poll.menu.stop" = "Arrêter le sondage";
+"poll.stop.ask" = "Plus personne ne pourra voter. Cette action est irréversible.";
+"poll.attach" = "Sondage";
+"poll.new.title" = "Nouveau sondage";
+"poll.new.question" = "Question";
+"poll.new.options" = "Réponses";
+"poll.new.option" = "Option %ld";
+"poll.new.anonymous" = "Anonyme";
+"poll.new.multiple" = "Réponses multiples";
+"poll.new.quiz" = "Mode quiz";
+"poll.new.solution" = "Explication (facultative)";
+"poll.new.send" = "Envoyer";
+"poll.a11y.chosen" = "votre vote";
+"poll.a11y.correct" = "bonne réponse";
+"poll.a11y.wrong" = "mauvaise réponse";
+"poll.votes.count.one" = "%ld vote";
+"poll.votes.count.other" = "%ld votes";

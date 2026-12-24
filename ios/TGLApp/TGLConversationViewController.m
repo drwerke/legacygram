@@ -41,6 +41,8 @@
 #import "TGLVoiceRecorder.h"
 #import "TGLRoundRecorder.h"
 #import "TGLSendFiles.h"
+#import "TGLSched.h"
+#include "tgl_chats.h"
 #import "TGLVideoPreviewViewController.h"
 #import "TGLCalls.h"
 #import "TGLShared.h"
@@ -50,16 +52,19 @@
 #import "TGLChatSearchBar.h"
 #import <QuartzCore/QuartzCore.h>
 #import "TGLLinks.h"
+#import "TGLPollUI.h"
 #import "TGLReactionBar.h"
 #import "TGLRich.h"
+#import "TGLBots.h"
 
 /* Message actions: the menu on a long press (Copy, Forward, Edit, Delete, More...), editing in the composer, delete and forward,
  * and the selection mode. Every action names its messages by server id and chat, never by row, and checks them again against the
  * live list when it runs: the list may have changed under an open menu, sheet or picker. */
 static const NSInteger kAttachFile = 100;          /* not a UIImagePickerControllerSourceType */
 static const NSInteger kAttachAlbum = 101;
+static const NSInteger kAttachPoll = 102;
 
-@interface TGLConversationViewController () <TGLChatCellMenuTarget, UIAlertViewDelegate, TGLMicButtonDelegate, TGLVoiceRecorderDelegate,
+@interface TGLConversationViewController () <TGLSchedHost, TGLChatCellMenuTarget, UIAlertViewDelegate, TGLMicButtonDelegate, TGLVoiceRecorderDelegate,
                                               UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIPopoverControllerDelegate,
                                               TGLPhotoPreviewDelegate, TGLStickerPanelDelegate,
                                               TGLRoundRecorderDelegate, TGLVideoPreviewDelegate>
@@ -76,6 +81,7 @@ static NSString *const kChatCell = @"chat";
     TGLInputBar *_bar;
     TGLChatGroupExtras *_groupExtras;             /* groups and channels only */
     TGLStickerPanel *_stickers;                   /* nil while closed: everything it holds goes with it */
+    TGLBotsController *_bots;                     /* bot keyboard, START, commands, buttons */
     CGFloat _kbHeight[2];                         /* the last keyboard height seen, portrait and landscape */
     TGLStickerSet *_addSet;                       /* offered by the alert */
     UIActivityIndicatorView *_centerSpinner, *_headerSpinner;
@@ -111,6 +117,7 @@ static NSString *const kChatCell = @"chat";
     NSString *_draftShown;                        /* the draft as this screen last put it in the field (or saved it) */
     int32_t _draftReply, _draftReplyShown;        /* _draftReply: its reply waits for the message to be loaded */
     TGLPinBar *_pinBar;
+    TGLSchedFlow *_sched;                         /* scheduled messages (TGLSched.h) */
     NSUInteger _pinIndex;                         /* which pinned message the strip shows, 0 = newest */
     int32_t _pinNewest, _pinPending;              /* _pinPending: waiting for the "notify members" answer */
     TGLChatSearchBar *_chatSearch;                /* not nil while searching in this chat */
@@ -281,6 +288,9 @@ static NSString *const kChatCell = @"chat";
     _bar.micRecordsVideo = [self videoMode];
     [_bar.attachButton addTarget:self action:@selector(attachTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:_bar];
+    _sched = [[TGLSchedFlow alloc] initWithController:self peer:_peer bar:_bar];
+    if (!_bots) _bots = [[TGLBotsController alloc] initWithOwner:self peer:_peer];
+    [_bots attachToView:self.view bar:_bar];
     [_bar.stickerButton addTarget:self action:@selector(stickerTapped) forControlEvents:UIControlEventTouchUpInside];
     [self updateAttach];
     [_bar.cancelEditButton addTarget:self action:@selector(cancelEditTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -300,6 +310,8 @@ static NSString *const kChatCell = @"chat";
     [UIMenuController sharedMenuController].menuItems = [NSArray arrayWithObjects:
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.react", nil) action:@selector(tglReact:)],
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.reactions", nil) action:@selector(tglReactions:)],
+        [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"poll.menu.retract", nil) action:@selector(tglRetract:)],
+        [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"poll.menu.stop", nil) action:@selector(tglStopPoll:)],
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.reply", nil) action:@selector(tglReply:)],
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.open", nil) action:@selector(tglOpen:)],
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.pin", nil) action:@selector(tglPin:)],
@@ -395,6 +407,7 @@ static NSString *const kChatCell = @"chat";
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
+    [_sched refresh];
     _visible = YES;
     [self maybeMarkRead];
     [self gifSettle];
@@ -445,6 +458,7 @@ static NSString *const kChatCell = @"chat";
     [_reactionBar dismiss];
     TGLChats *c = [TGLChats sharedChats];
     if (_closed) return;
+    [_sched close];
     [self endSearch];
     [self saveDraft];
     [self abandonRecording];
@@ -457,6 +471,7 @@ static NSString *const kChatCell = @"chat";
     [_openAlert dismissWithClickedButtonIndex:[_openAlert cancelButtonIndex] animated:NO];
     _openAlert = nil;
     [self closeStickers];
+    [_bots close];
     [[TGLGifPlayer sharedPlayer] stopForPeer:_peer];
     [_bar.textView resignFirstResponder];
     _picker = nil;                                             /* a form sheet: the split takes it down */
@@ -485,13 +500,14 @@ static NSString *const kChatCell = @"chat";
 {
     CGRect b = self.view.bounds;
     CGFloat barH = _selecting ? 44 : [_bar heightForWidth:b.size.width];
-    CGFloat panelH = _stickers ? [self stickerPanelHeight] : 0;
+    CGFloat panelH = _stickers ? [self stickerPanelHeight] : [_bots panelHeight];
     CGFloat bottom = MAX(b.size.height - MAX(_kbOverlap, panelH), barH);
     _stickers.frame = CGRectMake(0, b.size.height - panelH, b.size.width, panelH);
     CGRect barFrame = CGRectMake(0, bottom - barH, b.size.width, barH);
     CGFloat top = _chatSearch ? TGL_CHAT_SEARCH_HEIGHT : _pinBar && !_pinBar.hidden ? TGL_PIN_BAR_HEIGHT : 0;
     _latestButton.frame = CGRectMake(b.size.width - 52, bottom - barH - 52, 44, 44);
     [self.view bringSubviewToFront:_latestButton];
+    [_bots layoutWithBarFrame:barFrame];
     CGRect tableFrame = CGRectMake(0, top, b.size.width, bottom - barH - top);
     CGFloat oldH = _table.frame.size.height;
     if (CGRectEqualToRect(barFrame, _bar.frame) && CGRectEqualToRect(tableFrame, _table.frame)) return;
@@ -590,6 +606,7 @@ static NSString *const kChatCell = @"chat";
         return;
     }
     if (_selecting || _editMessageID) return;
+    [_bots hidePanel];
     _stickers = [[TGLStickerPanel alloc] initWithFrame:CGRectMake(0, self.view.bounds.size.height, self.view.bounds.size.width,
                                                                   [self stickerPanelHeight])];
     _stickers.delegate = self;
@@ -610,7 +627,7 @@ static NSString *const kChatCell = @"chat";
     [self layoutBarAndTable];
 }
 
-- (void)textViewDidBeginEditing:(UITextView *)tv { [self closeStickers]; }
+- (void)textViewDidBeginEditing:(UITextView *)tv { [self closeStickers]; [_bots systemKeyboardOpens]; }
 
 - (void)stickerPanel:(TGLStickerPanel *)panel didPick:(TGLSticker *)sticker
 {
@@ -708,6 +725,7 @@ static NSString *const kChatCell = @"chat";
         [[TGLMore shared] setTypingAction:[[tv.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]
                                               ? TGL_TYPING_TEXT : TGL_TYPING_NONE forPeer:_peer];
     [_bar textChanged];
+    [_bots textChanged];
     [self relayoutBarAnimated];
 }
 
@@ -759,6 +777,28 @@ static NSString *const kChatCell = @"chat";
     if ([[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length] == 0) return;
     _forceBottom = YES;
     [[TGLChats sharedChats] sendText:text replyTo:_replyToID];
+    [[TGLMore shared] messageSent];
+    _draftShown = @""; _draftReply = _draftReplyShown = 0;
+    [self endReply];
+    _bar.textView.text = @"";
+    [_bar textChanged];
+    [_bots textChanged];
+    [self relayoutBarAnimated];
+}
+
+/* ---- scheduled messages (TGLSchedHost) ---- */
+
+- (int32_t)schedReplyID { return _replyToID; }
+
+- (void)schedSendSilently
+{
+    [[TGLClient sharedClient] storeLocal:YES work:^int(struct tgl_chats *s) { tgl_chats_next_silent(s); return TGL_OK; } completion:nil];
+    [self sendTapped];                                      /* local commands keep their order: this one is the silent one */
+}
+
+- (void)schedDidSchedule:(NSString *)text
+{
+    if (![_bar.textView.text isEqualToString:text]) return;
     [[TGLMore shared] messageSent];
     _draftShown = @""; _draftReply = _draftReplyShown = 0;
     [self endReply];
@@ -1464,6 +1504,7 @@ static NSString *const kChatCell = @"chat";
 
 - (void)dialogsChanged
 {
+    if ([self isViewLoaded] && [TGLChats sharedChats].openPeer == _peer) [_bots messagesChanged];   /* a bot chat is known late */
     if (![self isViewLoaded]) return;
     [self updateHeader];
     [self maybeMarkRead];
@@ -1505,6 +1546,7 @@ static NSString *const kChatCell = @"chat";
     [[UIMenuController sharedMenuController] setMenuVisible:NO animated:NO];    /* its message may be a different one now */
     [self revalidateActions];
     [self applyDraftReply];
+    [_sched refresh];
     if (!_laidOut) { _needsApply = YES; return; }
     [self applyMessages];
 }
@@ -1636,6 +1678,7 @@ static NSString *const kChatCell = @"chat";
     [self maybeMarkRead];
     [self loadOlderIfNeeded];
     if (_jumpID) [self continueJump];
+    [_bots messagesChanged];
 }
 
 - (void)loadOlderIfNeeded
@@ -1679,7 +1722,7 @@ static NSString *const kChatCell = @"chat";
         if (r.message && !r.message.outgoing && [r newestMessageID] > 0) { newest = [r newestMessageID]; break; }
     }
     d = [self dialog];
-    unread = (d && (d.unread > 0 || d.unreadMark)) || newest > _readMark;
+    unread = (d && (d.unread > 0 || d.unreadMark || d.reactions > 0)) || newest > _readMark;
     if (!unread) return;
     if (newest > _readMark) _readMark = newest;
     [c markRead];
@@ -1704,6 +1747,7 @@ static NSString *const kChatCell = @"chat";
     if (!cell) cell = [[TGLChatCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kChatCell];
     if ((NSUInteger)ip.row < [_rows count]) {
         TGLChatRow *r = [_rows objectAtIndex:ip.row];
+        cell.chatView.menuTarget = self;
         [cell setRow:r width:[self rowWidthForTable:tv]];
         cell.chatView.flash = _flashKey != nil && [r.key isEqualToString:_flashKey];
         [cell setSelecting:_selecting && r.kind == TGLRowMessage && r.message.messageID > 0
@@ -1763,6 +1807,8 @@ static NSString *const kChatCell = @"chat";
     if (row && cell && row.kind == TGLRowMessage) {
         CGPoint p = [g locationInView:cell.chatView];
         TGLMessage *m = row.message;
+        for (NSValue *v in row.buttonRects)
+            if (CGRectContainsPoint([v CGRectValue], p)) return;          /* a bot button: it has its own action */
         {
             TGLReaction *rx = [row reactionAtPoint:p];
             if (rx) {
@@ -1830,6 +1876,11 @@ static NSString *const kChatCell = @"chat";
             }
             return;
         }
+        if (row.pollBubble && m.messageID > 0 && CGRectContainsPoint(CGRectInset(row.bubbleRect, -4, -4), p) &&
+            [TGLPollUI tap:CGPointMake(p.x - row.textOrigin.x, p.y - row.textOrigin.y) row:row view:cell.chatView peer:_peer controller:self]) {
+            [_bar.textView resignFirstResponder];
+            return;
+        }
         {
             TGLTextHit *hit = [row hitAtPoint:p];
             if (hit) { [self openHit:hit row:row cell:cell]; return; }
@@ -1869,6 +1920,15 @@ static NSString *const kChatCell = @"chat";
         break;
     }
 }
+
+/* ---- bots ---- */
+
+- (void)botButtonTappedInMessage:(TGLMessage *)m row:(int)row column:(int)column
+{
+    if (!_selecting && [TGLChats sharedChats].openPeer == _peer) [_bots tapButtonOfMessage:m row:row column:column];
+}
+
+- (void)botReplyTo:(TGLMessage *)m { [self beginReply:m]; }
 
 /* ---- reactions ---- */
 
@@ -1926,6 +1986,7 @@ static NSString *const kChatCell = @"chat";
     if (!CGRectContainsPoint(row.bubbleRect, p)) return;
     m = [row tileAtPoint:p] ? [row tileAtPoint:p].message : row.message;      /* an album: reply answers the pressed item */
     text = row.album ? row.message.caption : (m.hasPhoto || m.hasVideo || m.hasImage || m.hasFile || m.hasGif) ? m.caption : m.displayText;
+    if (m.poll) text = [m.poll copyText];
     if (m.canCopy && [text length]) mask |= TGLMenuCopy;
     if (m.messageID > 0 && m.sendState == TGLSendStateNone && !m.service) {      /* actions need a message the server knows */
         if (m.canReply) mask |= TGLMenuReply;
@@ -1934,6 +1995,8 @@ static NSString *const kChatCell = @"chat";
         if (m.canDeleteForMe || m.canDeleteForAll) mask |= TGLMenuDelete;
         mask |= TGLMenuMore;
         mask |= TGLMenuReact;
+        if (m.poll && [m.poll canRetract]) mask |= TGLMenuRetract;
+        if (m.poll && !m.poll.closed && m.outgoing && !m.forwarded) mask |= TGLMenuStopPoll;
         if (m.canListReactions && [m.reactions count] && _peer.type != TGLPeerTypeUser) mask |= TGLMenuReactions;
         switch (TGLSeenOffer(_peer, [self dialog], m)) {
         case TGL_SEEN_OFFER_SEEN:      mask |= TGLMenuSeen; break;
@@ -1978,6 +2041,8 @@ static NSString *const kChatCell = @"chat";
     case TGLChatMenuPin:     [self pinMessage:m]; break;
     case TGLChatMenuUnpin:   [self setPinned:NO message:m.messageID silent:NO]; break;
     case TGLChatMenuReact:   [self showReactionBarForMessage:messageID]; break;
+    case TGLChatMenuRetract: [TGLPollUI retract:messageID peer:_peer controller:self]; break;
+    case TGLChatMenuStopPoll: [TGLPollUI stop:messageID peer:_peer controller:self]; break;
     case TGLChatMenuReactions:
         [_bar.textView resignFirstResponder];
         [self.navigationController pushViewController:[[TGLSeenViewController alloc] initReactionsWithPeer:_peer messageID:messageID]
@@ -2405,6 +2470,7 @@ static NSString *const kChatCell = @"chat";
 
 - (void)enterSelectionWith:(int32_t)messageID
 {
+    [_bots hidePanel];
     if (_selecting) return;
     [self closeStickers];
     if (_editMessageID) [self endEdit];
@@ -2601,6 +2667,10 @@ static NSString *const kChatCell = @"chat";
             [choices addObject:[NSNumber numberWithInteger:kAttachFile]];
         }
     }
+    if ([self dialog].canPolls) {
+        [s addButtonWithTitle:NSLocalizedString(@"poll.attach", nil)];
+        [choices addObject:[NSNumber numberWithInteger:kAttachPoll]];
+    }
     if ([choices count] == 0) return;
     s.cancelButtonIndex = [s addButtonWithTitle:NSLocalizedString(@"alert.cancel", nil)];
     s.tag = kSheetAttach;
@@ -2614,11 +2684,22 @@ static NSString *const kChatCell = @"chat";
     else [s showInView:self.view];
 }
 
+- (void)presentPollForm
+{
+    __weak TGLConversationViewController *weak = self;
+    _photoBusy = NO;
+    [self updateAttach];
+    [TGLPollUI createInPeer:_peer broadcast:[self dialog].broadcast replyTo:_replyToID controller:self sent:^{ [weak pollSent]; }];
+}
+
+- (void)pollSent { [self endReply]; }
+
 - (void)presentPickerForSource:(UIImagePickerControllerSourceType)src
 {
     UIImagePickerController *p;
     BOOL camera;
     if ((NSInteger)src == kAttachAlbum) { [self presentAlbumPicker]; return; }
+    if ((NSInteger)src == kAttachPoll) { [self presentPollForm]; return; }
     _pickAsFile = (NSInteger)src == kAttachFile;
     if (_pickAsFile) src = UIImagePickerControllerSourceTypePhotoLibrary;
     camera = src == UIImagePickerControllerSourceTypeCamera;

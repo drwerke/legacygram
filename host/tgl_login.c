@@ -14,6 +14,7 @@
 #include "tgl_chats.h"
 #include "tgl_chats_more.h"
 #include "tgl_groups.h"
+#include "tgl_sched.h"
 #include "tgl_seen.h"
 #include "tgl_crypto.h"
 #include "tgl_client.h"
@@ -838,9 +839,9 @@ static void print_dialog(size_t i, const tgl_dialog_view *d)
 {
     char t[600], x[8300], n[600];
     say("DIALOG %lu peer=%s:%lld archived=%d unread=%d mark=%d pinned=%d muted=%d write=%d self=%d deleted=%d bot=%d broadcast=%d "
-        "verified=%d mentions=%d members=%d last=%d last_id=%d last_out=%d last_read=%d last_kind=%d last_svc=%d status=%d was=%d photo=%lld\ttitle=%s\ttext=%s\tfrom=%s",
+        "verified=%d mentions=%d rxun=%d members=%d last=%d last_id=%d last_out=%d last_read=%d last_kind=%d last_svc=%d status=%d was=%d photo=%lld\ttitle=%s\ttext=%s\tfrom=%s",
         (unsigned long)i, ptype_name(d->peer.type), (long long)d->peer.id, d->archived, d->unread, d->unread_mark, d->pinned, d->muted,
-        d->can_write, d->is_self, d->is_deleted, d->is_bot, d->is_broadcast, d->verified, d->mentions, d->members, d->has_last,
+        d->can_write, d->is_self, d->is_deleted, d->is_bot, d->is_broadcast, d->verified, d->mentions, d->reactions_unread, d->members, d->has_last,
         d->has_last ? d->last.id : 0, d->has_last ? d->last.out : 0, d->has_last ? d->last.read : 0,
         d->has_last ? (int)d->last.kind : 0, d->has_last ? (int)d->last.service : 0, (int)d->status, d->was_online,
         (long long)d->photo_id, oneline(d->title, t, sizeof t),
@@ -867,6 +868,8 @@ static void print_dialogs(tgl_chats *s)
 }
 
 #include "rich_cmds.h"
+#include "bot_cmds.h"
+#include "poll_cmds.h"
 
 static void print_messages(tgl_chats *s)
 {
@@ -1656,6 +1659,8 @@ static void groups_cmd(char *args)
         say("MISSING id=%lld", (long long)missing[i]);
 }
 
+#include "sched_cmds.h"
+
 static int repl_cmd(tgl_client *c, char *line)
 {
     char *tok[8];
@@ -1666,6 +1671,16 @@ static int repl_cmd(tgl_client *c, char *line)
         p++;
     if (media_cmd(c, p))
         return 0;
+    if (!strncmp(p, "s ", 2)) {
+        sched_cmd(p + 2);
+        say("DONE");
+        return 0;
+    }
+    if (!strncmp(p, "b ", 2)) {
+        bot_cmd(g_chats, p + 2);
+        say("DONE");
+        return 0;
+    }
     if (!strncmp(p, "g ", 2)) {
         groups_cmd(p + 2);
         say("DONE");
@@ -1679,9 +1694,9 @@ static int repl_cmd(tgl_client *c, char *line)
             *p++ = 0;
         while (*p == ' ')
             p++;
-        if ((nt == 1 && (!strcmp(tok[0], "send") || !strcmp(tok[0], "begin") || !strcmp(tok[0], "vidbegin") || !strcmp(tok[0], "fbegin") || !strcmp(tok[0], "abegin"))) ||
+        if ((nt == 1 && (!strcmp(tok[0], "send") || !strcmp(tok[0], "begin") || !strcmp(tok[0], "vidbegin") || !strcmp(tok[0], "fbegin") || !strcmp(tok[0], "abegin") || !strcmp(tok[0], "pollnew"))) ||
             (nt == 2 && (!strcmp(tok[0], "pbegin") || !strcmp(tok[0], "psend") || !strcmp(tok[0], "add") || !strcmp(tok[0], "bookadd") || !strcmp(tok[0], "edit"))) ||
-            (nt == 3 && (!strcmp(tok[0], "sendto"))) || (nt == 2 && !strcmp(tok[0], "stk"))) {
+            (nt == 3 && (!strcmp(tok[0], "sendto") || !strcmp(tok[0], "pollvoters"))) || (nt == 2 && !strcmp(tok[0], "stk"))) {
             rest = p;
             break;
         }
@@ -1692,6 +1707,8 @@ static int repl_cmd(tgl_client *c, char *line)
     }
     if (!strcmp(tok[0], "stk") && nt >= 2) {
         stk_cmd(c, tok[1], rest ? rest : "");
+    } else if (poll_cmd(g_chats, tok, nt, rest)) {
+        /* handled */
     } else if (rich_cmd(g_chats, tok, nt)) {
         /* handled */
     } else if (nt > 0 && book_cmd(c, tok, nt, rest, &rc)) {
@@ -1731,9 +1748,10 @@ static int repl_cmd(tgl_client *c, char *line)
         say("EVENTS %lu pending=%lu", (unsigned long)n, (unsigned long)tgl_chats_notify_pending(g_chats));
         for (i = 0; i < n; i++) {
             char t[400], x[800], sn[400];
-            say("EVENT peer=%s:%lld id=%d count=%d summary=%d silent=%d group=%d kind=%d date=%d\tsender=%s\ttitle=%s\ttext=%s",
+            say("EVENT peer=%s:%lld id=%d count=%d summary=%d silent=%d group=%d kind=%d date=%d rx=%d known=%d nopv=%d emoji=%s\tsender=%s\ttitle=%s\ttext=%s",
                 ptype_name(ev[i].peer.type), (long long)ev[i].peer.id, ev[i].msg_id, ev[i].count, ev[i].summary, ev[i].silent,
-                ev[i].is_group, (int)ev[i].kind, ev[i].date, oneline(ev[i].sender, sn, sizeof sn),
+                ev[i].is_group, (int)ev[i].kind, ev[i].date, ev[i].reaction, ev[i].known, ev[i].no_preview, ev[i].emoji,
+                oneline(ev[i].sender, sn, sizeof sn),
                 oneline(ev[i].title, t, sizeof t), oneline(ev[i].text, x, sizeof x));
         }
     } else if (!strcmp(tok[0], "badge")) {
@@ -1890,6 +1908,12 @@ static int repl_cmd(tgl_client *c, char *line)
         }
         tgl_chats_send_progress(g_chats, atoll(tok[1]), &sent, &total);
         say("VSTEP rc=%d sent=%lu total=%lu", rc, (unsigned long)sent, (unsigned long)total);
+    } else if (!strcmp(tok[0], "sentid") && tok[1]) {       /* sentid LOCAL: what became of a message we sent */
+        tgl_peer sp;
+        int sid = 0, src;
+        memset(&sp, 0, sizeof sp);
+        src = tgl_chats_sent_id(g_chats, atoll(tok[1]), &sp, &sid);
+        say("SENTID rc=%d peer=%lld id=%d", src, (long long)sp.id, sid);
     } else if (!strcmp(tok[0], "vidbegin") && rest) {   /* vidbegin PATH THUMB W H MS ROUND AUDIO [CAPTION] */
         char path[256], tpath[256], cap[256] = "";
         tgl_video_out vo;

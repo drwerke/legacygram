@@ -7,9 +7,11 @@
 #define TGL_CHATS_INT_H
 #include "tgl_chats.h"
 #include "tgl_seen.h"
+#include "tgl_sched.h"
 tgl_client *tgl_chats_x_client(const tgl_chats *s);
 /* Like tgl_client_call (consumes q) but without the flood timer; TGL_ERR_LOGGED_OUT clears the store. */
 int tgl_chats_x_call(tgl_chats *s, tgl_value *q, tgl_value **out);
+int tgl_chats_x_call_ms(tgl_chats *s, tgl_value *q, int most_ms, tgl_value **out);    /* waits at most most_ms */
 void tgl_chats_x_merge_users(tgl_chats *s, const tgl_value *users);      /* Vector<User> from a server answer */
 int tgl_chats_x_is_contact(const tgl_chats *s, int64_t user_id);          /* as the store knows it now */
 void tgl_chats_x_set_contact(tgl_chats *s, int64_t user_id, int on);
@@ -20,6 +22,11 @@ tgl_seen_limits *tgl_chats_x_seen_limits(tgl_chats *s);
 /* For tgl_chats_react.c: the reactions of a stored message (history, remembered chats, dialog row). */
 const tgl_react *tgl_chats_x_reactions(const tgl_chats *s, tgl_peer p, int msg_id);
 void tgl_chats_x_set_reactions(tgl_chats *s, tgl_peer p, int msg_id, const tgl_react *rx);
+/* For tgl_chats_poll.c: the poll of a stored message; every stored copy of poll `poll_id` is replaced by what fn returns
+ * (a new allocation, or NULL to leave it); whether the chat takes a new poll. */
+const tgl_poll *tgl_chats_x_poll(const tgl_chats *s, tgl_peer p, int msg_id);
+void tgl_chats_x_map_polls(tgl_chats *s, int64_t poll_id, tgl_poll *(*fn)(const tgl_poll *old, void *ctx), void *ctx);
+int tgl_chats_x_can_poll(const tgl_chats *s, tgl_peer p);
 /* The sticker library (tgl_stickers.c) hooks into the store: a sticker's expired file reference, a sticker that was sent (it
  * becomes recent) and the wipe on logout. NULL removes them. */
 typedef struct {
@@ -44,6 +51,9 @@ int tgl_chats_x_group(const tgl_chats *s, tgl_peer p, tgl_x_group *out);
 const char *tgl_chats_x_title(const tgl_chats *s, tgl_peer p);
 tgl_value *tgl_chats_x_input_user(const tgl_chats *s, int64_t id);
 int64_t tgl_chats_x_self(const tgl_chats *s);
+/* For tgl_chats_bots.c: the markup of a stored message, and a user's public name ("" unknown). */
+const tgl_markup *tgl_chats_x_markup(const tgl_chats *s, tgl_peer p, int msg_id);
+const char *tgl_chats_x_username(const tgl_chats *s, int64_t user_id);
 void tgl_chats_x_merge(tgl_chats *s, const tgl_value *users, const tgl_value *chats);
 void tgl_chats_x_merge_chat(tgl_chats *s, const tgl_value *chat);
 void tgl_chats_x_apply(tgl_chats *s, const tgl_value *updates);          /* an Updates object answered by the server */
@@ -52,4 +62,14 @@ void tgl_chats_x_forget_dialog(tgl_chats *s, tgl_peer p, int left);      /* we l
 void tgl_chats_x_set_profile(tgl_chats *s, tgl_peer p, const char *about, const char *invite);   /* NULL: keep */
 void tgl_chats_x_preview_photo(tgl_chats *s, tgl_peer key, const tgl_value *photo);   /* makes it downloadable like a profile picture */
 void tgl_chats_x_add_mentions(tgl_chats *s, tgl_peer p, int delta, int msg_id);
+/* For tgl_sched.c, whose messages the store itself never holds. */
+tgl_sched_state *tgl_chats_x_sched_state(tgl_chats *s);
+int tgl_chats_x_peer(const tgl_value *peer, tgl_peer *out);
+/* A Message -> out (which owns its strings) and the chat it belongs to. 0: empty, a service message or invalid. */
+int tgl_chats_x_parse_message(tgl_chats *s, const tgl_value *v, tgl_peer *p, tgl_sched_item *out);
+void tgl_chats_x_touch_open(tgl_chats *s, tgl_peer p);                  /* if p is the open chat: "something changed" */
+/* Typed text -> trimmed text without markers and their entities (both malloc'ed). TGL_ERR_ARG: empty or too long. */
+int tgl_chats_x_compose(const char *utf8, size_t max_units, int may_be_empty, char **text, tgl_fmt **fmt);
+tgl_value *tgl_chats_x_add_entities(tgl_chats *s, tgl_value *q, const tgl_fmt *f);     /* takes q; NULL on failure */
+void tgl_chats_x_draft_sent(tgl_chats *s, tgl_peer p);
 #endif

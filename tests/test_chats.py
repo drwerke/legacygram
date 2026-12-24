@@ -3848,6 +3848,7 @@ def sc_video_send(t):
     t.check(loc > 0, 'begin %d' % loc)
     t.eq([(x['state'], x['out']) for x in vid_rows(c)], [(1, 1)], 'pending bubble at once')
     t.eq(srv.upload_log, [], 'nothing sent yet')
+    t.eq(c.cmd('sentid %d' % loc).rc('SENTID'), 0, 'not delivered yet')
     r = c.cmd('vstep %d' % loc)
     t.eq((r.kv('VSTEP')['rc'], r.kv('VSTEP')['sent']), ('0', '0'), 'first the thumbnail')
     r = c.cmd('vstep %d' % loc)
@@ -3861,6 +3862,9 @@ def sc_video_send(t):
     t.check(abs(v['attr']['duration'] - 4.2) < 0.001, 'duration')
     t.check(not os.path.exists(fpath(t, 'v.mp4')), 'the temporary file is deleted after sending')
     t.eq([(x['state'], x['kind']) for x in vid_rows(c)], [(0, 7)], 'delivered')
+    r = c.cmd('sentid %d' % loc).kv('SENTID')
+    t.eq((r['rc'], int(r['id'])), ('1', vid_rows(c)[0]['id']), 'the app learns which message its file became')
+    t.eq(c.cmd('sentid 999999').rc('SENTID'), -1, 'an unknown one')
     # a normal video with a caption and no sound
     video_files(t, 70000)
     loc = vid_begin(t, c, w=640, h=360, round_=0, audio=0, caption='look here')
@@ -3895,6 +3899,7 @@ def sc_video_big(t):
     loc = vid_begin(t, c, 'w.mp4')
     c.cmd('vstep %d 3' % loc)
     t.eq(c.cmd('discard %d' % loc).rc('DISCARD'), 0, 'cancel')
+    t.eq(c.cmd('sentid %d' % loc).rc('SENTID'), -1, 'never delivered')
     t.check(not os.path.exists(fpath(t, 'w.mp4')), 'deleted on cancel')
     t.eq(len(srv.media_calls), 1, 'one message only')
     # a pending video is not in the snapshot, and quitting deletes its file

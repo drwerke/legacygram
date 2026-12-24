@@ -51,6 +51,8 @@
 #import "TGLGroups.h"
 #import "TGLRich.h"
 #include "tgl_chats_react.h"
+#import "TGLBots.h"
+#include "tgl_chats_poll.h"
 #import "TGLImagesInternal.h"
 #import "TGLVideoPlayer.h"
 #import "TGLImages.h"
@@ -205,7 +207,7 @@ typedef NS_ENUM(NSInteger, TGLCommandKind) {
     TGLCmdContactsLoad, TGLCmdContactAdd, TGLCmdContactDelete, TGLCmdContactResolve,
     TGLCmdActEdit, TGLCmdActDelete, TGLCmdActForward, TGLCmdProfileLocal, TGLCmdProfileLoad, TGLCmdProfilePhotos, TGLCmdActMute,
     TGLCmdChatLoadArchive, TGLCmdActArchive,
-    TGLCmdSharedLocal, TGLCmdShared, TGLCmdActSeen, TGLCmdActGroups, TGLCmdGroupsLocal, TGLCmdReactLocal, TGLCmdReact,
+    TGLCmdSharedLocal, TGLCmdShared, TGLCmdActSeen, TGLCmdActGroups, TGLCmdGroupsLocal, TGLCmdReactLocal, TGLCmdReact, TGLCmdBot,
     TGLCmdStkLocal, TGLCmdStkNet, TGLCmdStkSend,
     TGLCmdSecretShown,
     TGLCmdStore, TGLCmdStoreLocal,                       /* a block of TGLMore on the chat store */
@@ -263,7 +265,7 @@ static void TGLWipeBlob(TGLClientCommand *c)
 typedef NS_ENUM(NSInteger, TGLLoopAction) {
     TGLActNone = 0, TGLActRun, TGLActConnect, TGLActPoll, TGLActDisconnect, TGLActFail, TGLActMarkSuspended, TGLActMarkIdle,
     TGLActBoot, TGLActSaveCache, TGLActMedia, TGLActSwitch,
-    TGLActBgEnter, TGLActBgLeave, TGLActBgWake, TGLActBgServe, TGLActNetwork, TGLActHook
+    TGLActBgEnter, TGLActBgLeave, TGLActBgWake, TGLActBgServe, TGLActNetwork, TGLActHook, TGLActCallBg, TGLActCallBgEnd
 };
 
 /* ------------------------------------------------------------------------------------------------------ */
@@ -334,6 +336,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     NSTimeInterval _mediaRetryAt;
     int _mediaBackoff;
     TGLChatsBuilder *_builder;
+    NSMutableDictionary *_sentVideos;        /* local id -> path of our second name of its file, until it is delivered (keepVideo:) */
     NSMutableArray *_unsent;                 /* local ids of PENDING messages not yet performed (text, and voice uploaded in steps) */
     NSTimeInterval _unsentRetryAt;           /* after a network error or an interruption: not before this time */
     BOOL _unsentTurn;                        /* the previous loop turn did a send step: the pictures get this one */
@@ -368,13 +371,15 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     BOOL _keepsBackground;
     void (^_wakeHandler)(TGLWakeReason);
     void (^_wakeExtendHandler)(NSTimeInterval);
+    void (^_callBackgroundHandler)(BOOL);
+    BOOL _callBg;                            /* guarded by _cond: a call is (or was, until the background is entered again) alive in background */
     /* Wake budget (guarded by _cond): wake times for the sliding 300 s window, and the end of the running wake's task. */
     tgl_wb _wb;
     NSTimeInterval _wakeTaskEnd;
 }
 
 @synthesize connectionState = _connectionState, dc = _dc, loginInfo = _loginInfo, environmentGeneration = _envGen;
-@synthesize keepsConnectionInBackground = _keepsBackground, wakeHandler = _wakeHandler, wakeExtendHandler = _wakeExtendHandler, keysState = _keysState;
+@synthesize keepsConnectionInBackground = _keepsBackground, wakeHandler = _wakeHandler, wakeExtendHandler = _wakeExtendHandler, callBackgroundHandler = _callBackgroundHandler, keysState = _keysState;
 
 + (TGLClient *)sharedClient
 {
@@ -406,6 +411,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         _wakeWaiters = [NSMutableArray array];
         tgl_wb_init(&_wb);
         _unsent = [NSMutableArray array];
+        _sentVideos = [NSMutableDictionary dictionary];
         _mediaInbox = [NSMutableArray array];
         _callInbox = [NSMutableArray array];
         _mediaWaiting = [NSMutableArray array];
@@ -582,6 +588,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         if (lid < 0) { [item discard]; continue; }
         if (ov) {
             tgl_video_out o;
+            NSString *kept = [self keepVideo:ov];
             memset(&o, 0, sizeof o);
             o.path = [ov.path fileSystemRepresentation];
             o.thumb = (const uint8_t *)[ov.thumb bytes]; o.thumb_len = [ov.thumb length];
@@ -589,6 +596,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
             o.w = (int)ov.width; o.h = (int)ov.height; o.duration_ms = (int)ov.durationMs;
             o.has_audio = ov.hasAudio;
             lid = tgl_chats_send_video_begin(_chats, &o);
+            [self video:kept isMessage:lid];
             item.video = nil;                                    /* the file is the core's now, whatever happens */
         } else {
             lid = tgl_chats_send_photo_begin(_chats, (const uint8_t *)[item.jpeg bytes], [item.jpeg length], words);
@@ -620,6 +628,48 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     [self push:cmd];
 }
 
+/* A video we send must not be downloaded to be seen. The core deletes its file once it is sent, so the file gets a second name (a hard
+ * link: no copy, same protection), and when the message has its id it goes into the sealed cache. nil when it is too big to be kept. */
+- (NSString *)keepVideo:(TGLOutVideo *)video
+{
+    NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:video.path error:NULL];
+    NSString *path;
+    if (![TGLImages keepsVideoOfSize:[a fileSize]]) return nil;
+    path = [TGLSendFiles newPathWithExtension:@"mp4"];
+    return link([video.path fileSystemRepresentation], [path fileSystemRepresentation]) == 0 ? path : nil;
+}
+
+- (void)video:(NSString *)kept isMessage:(int64_t)lid
+{
+    if (!kept) return;
+    if (lid > 0) [_sentVideos setObject:kept forKey:[NSNumber numberWithLongLong:lid]];
+    else [TGLSendFiles remove:kept];
+}
+
+- (void)seedSentVideos
+{
+    for (NSNumber *n in [_sentVideos allKeys]) {
+        NSString *path = [_sentVideos objectForKey:n];
+        tgl_peer p;
+        int mid = 0, st = tgl_chats_sent_id(_chats, [n longLongValue], &p, &mid);
+        if (st == 0) continue;
+        [_sentVideos removeObjectForKey:n];
+        if (st > 0) {
+            NSInteger type = (NSInteger)p.type;
+            int64_t pid = p.id;
+            [self postMain:^{ [[TGLImages sharedImages] seedVideoPeerType:type peerID:pid messageID:mid path:path]; }];
+        } else {
+            [TGLSendFiles remove:path];
+        }
+    }
+}
+
+- (void)forgetSentVideos
+{
+    for (NSString *path in [_sentVideos allValues]) [TGLSendFiles remove:path];
+    [_sentVideos removeAllObjects];
+}
+
 /* Videos are uploaded for minutes: everything else goes in front of them. */
 - (void)queueUnsent:(int64_t)lid
 {
@@ -637,7 +687,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
 {
     static const TGLCommandKind kinds[] = {
         TGLCmdActEdit, TGLCmdActDelete, TGLCmdActForward, TGLCmdProfileLocal, TGLCmdProfileLoad, TGLCmdProfilePhotos, TGLCmdActMute,
-        TGLCmdActArchive, TGLCmdSharedLocal, TGLCmdShared, TGLCmdActSeen, TGLCmdActGroups, TGLCmdGroupsLocal, TGLCmdReactLocal, TGLCmdReact
+        TGLCmdActArchive, TGLCmdSharedLocal, TGLCmdShared, TGLCmdActSeen, TGLCmdActGroups, TGLCmdGroupsLocal, TGLCmdReactLocal, TGLCmdReact, TGLCmdBot
     };
     TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
     cmd.kind = kinds[op];
@@ -811,6 +861,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     _bgEnterRequested = NO;
     _serveUntil = 0;
     _serveStop = YES;
+    _callBg = NO;
     [self signalThread];
     [_cond unlock];
     _keepsBackground = NO;
@@ -849,6 +900,14 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     }
     [_cond unlock];
     if (!run && completion) completion();                    /* nothing to do: the caller ends its background task */
+}
+
+/* Without a task the process can be suspended at any moment: a hold must not go on (see settleBeforeSleep). */
+- (void)wakeTaskEnded
+{
+    [_cond lock];
+    _wakeTaskEnd = 0;
+    [_cond unlock];
 }
 
 - (NSUInteger)wakesInWindow
@@ -1269,6 +1328,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     _mediaBackoff = 0;
     [_builder reset];
     [_unsent removeAllObjects];
+    [self forgetSentVideos];
     _forceDialogs = _forceMessages = _forceContacts = _forceInfo = _forceSelf = YES;
     _pubDialogsRev = _pubMessagesRev = _pubContactsRev = 0;
     _pubDialogsFlags = _pubMessagesFlags = _pubContactsFlags = 0;
@@ -1356,6 +1416,9 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
                     break;
                 }
                 if (_foreground || _callPubAny) {           /* a live call keeps the loop (and the connection) running with the app in the background: the audio mode keeps the process alive */
+                    /* A call in background, ringing included: first a background task of its own (the main queue is FIFO, so it begins
+                     * before the tasks that end below), then this loop as in foreground. */
+                    if (!_foreground && !_callBg) { _callBg = YES; action = TGLActCallBg; break; }
                     if (_bgActive) { action = TGLActBgLeave; break; }           /* back from a connected background */
                     if (_c) tgl_client_clear_interrupt(_c);
                     if (_networkHint) { _networkHint = NO; action = TGLActNetwork; break; }
@@ -1404,6 +1467,10 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
                         action = TGLActFail;
                         break;
                     }
+                    /* A call has just ended in background. The connected background was left for it, and its task and serving time
+                     * are gone: sleeping here would leave the VoIP streams open with nobody listening. Every packet would then
+                     * resume the app without being read or counted, until iOS kills it (15 wakes in 300 s). Enter it again. */
+                    if (_callBg) { _callBg = NO; _bgEnterRequested = NO; action = TGLActCallBgEnd; break; }
                     if (_keepBackground) {
                         /* Connected background: nothing polls and nothing times out here. The thread sleeps on the condition
                          * until the main thread hands it a bounded piece of work (a wake-up), so an idle app costs no CPU. */
@@ -1477,6 +1544,8 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
             case TGLActBgLeave:    [self backgroundLeave]; break;
             case TGLActBgWake:     [self backgroundWork:wakeReasons]; break;
             case TGLActBgServe:    [self backgroundServe:wakeReasons]; break;
+            case TGLActCallBg:     [self callInBackground:YES]; break;
+            case TGLActCallBgEnd:  [self callInBackground:NO]; break;
             case TGLActNetwork:    _nextAttempt = 0; _backoff = 0; _pingNow = _connected; break;
             case TGLActHook:       [self refreshWatcher]; break;
             case TGLActBoot:       [self bootStep]; break;
@@ -1497,6 +1566,14 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
              * (A local command that ran in background may have changed the store: it is saved too.) */
             if ([waiters count] || (inBackground && action == TGLActRun)) [self saveCacheIfDirty];
             [self noteCache];
+            {                                      /* a call came in during this work: its task begins before the ones below end */
+                BOOL callBegins;
+                [_cond lock];
+                callBegins = _callPubAny && !_foreground && !_callBg;
+                if (callBegins) _callBg = YES;
+                [_cond unlock];
+                if (callBegins) [self callInBackground:YES];
+            }
             for (void (^w)(void) in waiters) [self postMain:w];
             for (void (^w)(void) in wakeWaiters) [self postMain:w];       /* after the events: FIFO on the main queue */
         }
@@ -1570,13 +1647,18 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
                 if (![[TGLKeepAlive shared] active] && [dg numberForKey:@"watcher"] == TGLWatcherActive)
                     [dg setWatcherState:TGLWatcherNoSocket];
             } else {
-                tgl_client_set_background(_c, 0);
+                /* The link died just now. Unless the login or the key did too, stay in this mode like without a network: the serving
+                 * loop reconnects at once, or else the 10-minute timer. Giving up would mean no notifications until the app is opened. */
                 [self noteFailure:rc];
                 res = TGLBgResultPingFailed;
+                ok = !_blocked && [self isReady];
+                if (ok && !_connected) { _backoff = 0; _nextAttempt = 0; [dg count:@"bgpingretry"]; }
+                else if (!ok) tgl_client_set_background(_c, 0);
             }
         } else if (!_blocked) {
             /* No network right now: stay in this mode without a socket. The serving loop and the 10-minute timer reconnect;
              * giving up here would mean no notifications until the app is opened again. */
+            tgl_client_set_background(_c, 1);                 /* for the connection the loop will make */
             ok = YES;
             res = TGLBgResultNoConnection;
         }
@@ -1737,6 +1819,13 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     if ([self cacheDue] > 0 && now >= [self cacheDue]) [self saveCacheIfDirty];
 }
 
+/* Client thread -> the app delegate, which owns the background tasks. */
+- (void)callInBackground:(BOOL)begins
+{
+    [[TGLDiagnostics shared] count:begins ? @"callbg.begin" : @"callbg.end"];
+    [self postMain:^{ void (^h)(BOOL) = _callBackgroundHandler; if (h) h(begins); }];
+}
+
 - (void)releaseWakeWaiters
 {
     NSArray *w;
@@ -1870,13 +1959,15 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
 {
     NSTimeInterval now;
     while ((now = [NSDate timeIntervalSinceReferenceDate]) < until) {
-        BOOL stop;
+        BOOL stop, taskOver;
         unsigned dr;
         size_t pend;
         int rc;
         [_cond lock];
-        stop = _foreground || _pendingSwitch;
+        stop = _foreground || _pendingSwitch || _callPubAny;                   /* a call that rings has its own way (threadMain) */
+        taskOver = _wakeTaskEnd == 0;
         [_cond unlock];
+        if (taskOver) return YES;                                              /* decide again: without a task that is SLEEP or DISARMED */
         if (stop || !_connected || !_c || !_chats || ![self watcherWanted]) return NO;
         dr = tgl_chats_dialogs_rev(_chats);
         pend = tgl_chats_notify_pending(_chats);
@@ -1944,6 +2035,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         [dg count:@"key404.shown" by:(NSInteger)rj[TGL_REJECT_SHOWN]];
     }
     if (!_chats) return;
+    tgl_chats_reactn_enable(_chats, [TGLNotifySettings enabled] && [TGLNotifySettings reactions]);
     {
         /* what the core's rules decided since the last call: counters for the diagnostics, nothing else leaves */
         unsigned st[TGL_NSTAT_COUNT];
@@ -1957,6 +2049,8 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         [dg count:@"ev.early" by:(NSInteger)st[TGL_NSTAT_EARLY]];
         [dg count:@"ev.other" by:(NSInteger)(st[TGL_NSTAT_SERVICE] + st[TGL_NSTAT_HIDDEN])];
         [dg count:@"ev.dup" by:(NSInteger)st[TGL_NSTAT_DUPLICATE]];
+        [dg count:@"ev.reaction" by:(NSInteger)st[TGL_NSTAT_RX_QUEUED]];
+        [dg count:@"ev.reaction.skip" by:(NSInteger)st[TGL_NSTAT_RX_SKIPPED]];
     }
     if (tgl_chats_notify_pending(_chats) == 0) return;
     if (![TGLNotifySettings enabled]) {
@@ -1983,6 +2077,10 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         e.sender = TGLStr(ev[i].sender);
         e.title = TGLStr(ev[i].title);
         e.text = TGLStr(ev[i].text);
+        e.reaction = ev[i].reaction;
+        e.known = ev[i].known != 0;
+        e.noPreview = ev[i].no_preview != 0;
+        e.emoji = TGLStr(ev[i].emoji);
         [list addObject:e];
     }
     tgl_wipe(ev, sizeof ev);
@@ -3376,6 +3474,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     _cacheSeenRev = _chats ? tgl_chats_cache_rev(_chats) : 0;
     _cacheDone = YES;
     [_unsent removeAllObjects];
+    [self forgetSentVideos];
     _unsentRetryAt = 0;
     [_builder reset];
     _forceDialogs = YES;
@@ -3455,6 +3554,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
 {
     BOOL busy = NO, sentTurn = NO;
     if (!_chats) return NO;
+    if ([_sentVideos count]) [self seedSentVideos];
     if (_connected && [self idleInForeground] && [self isReady]) {
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
         if ([self unsentDueAt:now] && !(_unsentTurn && [self mediaDue])) {
@@ -3474,7 +3574,8 @@ static NSString *TGLCallInitials(const char *first, const char *last)
                 _contactsRetryAt = now + _contactsBackoff;
             }
         } else if (now >= _syncRetryAt && !tgl_chats_needs_sync(_chats) && tgl_chats_history_loaded(_chats) &&
-                   (tgl_chats_reply_fetch(_chats) > 0 || tgl_chats_react_poll(_chats) > 0)) {
+                   (tgl_chats_reply_fetch(_chats) > 0 || tgl_chats_react_poll(_chats) > 0 ||
+                    tgl_chats_poll_refresh(_chats) > 0)) {
             busy = YES;                                      /* quoted originals that no cache held: one batched, rate limited request */
         } else if (now >= _syncRetryAt && tgl_chats_needs_sync(_chats)) {
             int rc = tgl_chats_sync(_chats);
@@ -3669,6 +3770,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             const char *u = [(cmd.arg1 ? cmd.arg1 : @"") UTF8String];
             tgl_video_out o;
             int64_t lid;
+            NSString *kept = [self keepVideo:ov];
             memset(&o, 0, sizeof o);
             o.path = [ov.path fileSystemRepresentation];
             o.thumb = (const uint8_t *)[ov.thumb bytes]; o.thumb_len = [ov.thumb length];
@@ -3676,6 +3778,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             o.w = (int)ov.width; o.h = (int)ov.height; o.duration_ms = (int)ov.durationMs;
             o.round = ov.round; o.has_audio = ov.hasAudio;
             lid = tgl_chats_send_video_begin(_chats, &o);                        /* the file is the core's now, whatever happens */
+            [self video:kept isMessage:lid];
             if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);
             if (lid > 0) [self queueUnsent:lid];
             else err = [self simpleError:(NSInteger)lid];
@@ -3820,6 +3923,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             break;
         case TGLCmdActGroups:       cmd.actionResult = TGLGroupsPerform(_chats, peer, [cmd.entries lastObject], &rc); break;
         case TGLCmdActSeen:         cmd.actionResult = TGLSeenPerform(_chats, peer, (int)cmd.targetID, _builder, &rc); break;
+        case TGLCmdBot:             cmd.actionResult = TGLBotsPerform(_chats, peer, cmd.seconds, (int)cmd.targetID, (int)cmd.targetType, &rc); break;
         case TGLCmdReact:           cmd.actionResult = TGLReactPerform(_chats, peer, cmd.seconds, (int)cmd.targetID, nil, _builder, &rc); break;
         case TGLCmdStkNet:          [self loadStickersIfNeeded]; rc = [self runStickerCommand:cmd]; break;
         case TGLCmdContactsLoad:    rc = tgl_chats_load_contacts(_chats); break;

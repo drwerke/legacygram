@@ -13,7 +13,7 @@ between the device and Telegram. Telegram's official clients are used as protoco
    |
  Session / TL               tgl_session  tgl_schema (dynamic TL)  tgl_tl
    |
- Crypto                     tgl_crypto (OpenSSL 1.1.1)  tgl_auth (key exchange)  tgl_cache (AES-GCM)
+ Crypto                     tgl_crypto (OpenSSL 3.5)    tgl_auth (key exchange)  tgl_cache (AES-GCM)
    |
  Transport                  tgl_transport (TCP, abridged framing)
 ```
@@ -23,7 +23,7 @@ between the device and Telegram. Telegram's official clients are used as protoco
 | Layer | Files | Notes |
 |---|---|---|
 | Transport | `tgl_transport.c` | TCP "abridged" framing, `poll()` with deadlines on a monotonic clock, 16 MiB packet cap, 4-byte transport errors (`-404`, `-429`) reported as such. POSIX only. |
-| Crypto | `tgl_crypto.c`, `tgl_openssl.h` | Everything goes through OpenSSL libcrypto (1.1.1 on device, 3.x on the host; only APIs present in both). AES-256-IGE built on AES-ECB, RSA_PAD, SHA-1/SHA-256, MTProto 2.0 `msg_key`, DH parameter validation, 2FA SRP. No home-made primitives. |
+| Crypto | `tgl_crypto.c`, `tgl_openssl.h` | Everything goes through OpenSSL libcrypto (3.5 LTS on the device, the system 3.x on the host). AES-256-IGE built on AES-ECB, RSA_PAD, SHA-1/SHA-256, MTProto 2.0 `msg_key`, DH parameter validation, 2FA SRP. No home-made primitives. |
 | Key exchange | `tgl_auth.c` | `req_pq_multi` -> `req_DH_params` -> `set_client_DH_params`; embedded RSA keys (`docs/telegram_public_keys.txt`); test DC uses `dc + 10000`. |
 | Session | `tgl_session.c` | Encrypted session: auth_key, salt, session_id, msg_id/seq_no rules, acks, containers, gzip, resend after `bad_msg_notification` / `bad_server_salt` / new session, duplicate window. Blocking, one thread. |
 | TL | `tgl_tl.c`, `tgl_schema.c`, `schema/api.tl` | Read/write buffers with sticky errors; a **dynamic schema**: `api.tl` (layer 237, reduced) is parsed at run time and values are encoded/decoded from it, so a new layer needs no generated code. Hostile-input limits: depth 64, node budget, gzip expansion caps. |
@@ -143,6 +143,9 @@ iOS 6 has no push for an app without a server and a real signature, so Legacygra
   of 300 s with a limit of 8 (one reserved for timer and network wakes). At the end of a job it decides **SLEEP** (watcher armed),
   **HOLD** (stay awake in the same task and serve the connection while old wakes leave the window) or **DISARMED** (tear the watcher
   down until the next timer). Late notifications are better than a killed app.
+- **Calls.** A call that lives in the background (ringing included) runs the client loop as in the foreground, under a task of its own.
+  When it ends the background is entered again from the start; without that the VoIP streams stay open with nobody listening, and each
+  packet is a wake that is neither served nor counted.
 - Limits: nothing after the app is killed from the app switcher or before the first unlock after a restart. No APNs.
 - **Diagnostics** (Settings > Notifications > Diagnostics) shows counters and times only (no names, text, numbers or ids), with a
   test notification and a copyable report.

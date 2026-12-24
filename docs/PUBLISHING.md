@@ -8,7 +8,7 @@
   package.
 - Follow the Telegram API terms (https://core.telegram.org/api/terms) and the MTProto security guidelines
   (https://core.telegram.org/mtproto/security_guidelines).
-- The project is GPL-3.0-or-later with an OpenSSL linking exception (`LICENSE`, `LICENSE-EXCEPTION`). Whoever receives a binary must
+- The project is GPL-3.0-or-later with a linking exception for OpenSSL 1.1.1 (`LICENSE`, `LICENSE-EXCEPTION`), no longer needed since OpenSSL 3.5. Whoever receives a binary must
   be able to get the matching source. Keep `THIRD_PARTY.md` accurate.
 
 ## Checks before every commit and release

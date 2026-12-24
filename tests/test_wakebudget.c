@@ -31,6 +31,8 @@ static void unit(void)
     CHECK(tgl_wb_decide(&b, 107, 1000, &until) == TGL_WB_HOLD);
     CHECK(fabs(until - 400.0) < 1e-9);                       /* the oldest (t=100) leaves the window at 400 */
     CHECK(tgl_wb_decide(&b, 107, 400, &until) == TGL_WB_DISARMED);       /* not before the task must be over */
+    CHECK(tgl_wb_decide(&b, 107, -2, &until) == TGL_WB_DISARMED);        /* the task is already over (the app passes 0 - 2) */
+    CHECK(tgl_wb_decide(&b, 1000, -2, &until) == TGL_WB_SLEEP);
     CHECK(tgl_wb_decide(&b, 107, 400.5, &until) == TGL_WB_HOLD);
     CHECK(tgl_wb_count(&b, 399.9) == 7);
     CHECK(tgl_wb_count(&b, 400.0) == 6);                     /* exactly 300 s old: outside */

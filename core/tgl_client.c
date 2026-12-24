@@ -1597,6 +1597,11 @@ int tgl_client_keepalive(tgl_client *c, int timeout_ms)
     return TGL_OK;
 }
 
+int64_t tgl_client_server_time(const tgl_client *c)
+{
+    return (int64_t)time(NULL) + (c && c->sess ? tgl_session_auth(c->sess)->time_offset : 0);
+}
+
 int tgl_client_dc(const tgl_client *c) { return c ? c->home_dc : 0; }
 uint64_t tgl_client_key_id(const tgl_client *c) { return c ? c->key_id : 0; }
 

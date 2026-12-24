@@ -134,9 +134,9 @@ voice player when a call rings or starts.
 
 ## 6. Phase 2 (network): DONE, `core/tgl_{stun,ice,dtls,srtp,callnet}.{h,c}`
 Code map: `tgl_stun` (STUN codec, HMAC-SHA1 integrity, CRC32 fingerprint, TURN long-term key), `tgl_ice` (full ICE agent + TURN client + reflector framing; no I/O of
-its own), `tgl_dtls` (DTLS 1.2 on OpenSSL 1.1.1 memory BIOs), `tgl_srtp` (own SRTP/SRTCP on OpenSSL AES-CTR and HMAC-SHA1), `tgl_callnet` (sockets, glue, RFC 7983
-demux, the `tgl_callmedia` that plugs into the manager). The app links `libssl.a` next to `libcrypto.a` (`ios/tools/setup_toolchain.sh` builds it; DTLS and
-SRTP are not configured out of OpenSSL 1.1.1w).
+its own), `tgl_dtls` (DTLS 1.2 on OpenSSL memory BIOs), `tgl_srtp` (own SRTP/SRTCP on OpenSSL AES-CTR and HMAC-SHA1), `tgl_callnet` (sockets, glue, RFC 7983
+demux, the `tgl_callmedia` that plugs into the manager). The app links `libssl.a` next to `libcrypto.a` (`ios/tools/build_openssl.sh` builds it; DTLS and
+SRTP are not configured out).
 
 Confirmed from the 7.0.0 sources (tgcalls `v2/NativeNetworkingImpl`, the reflector port, the Swift / ObjC connection glue):
 - Plain FULL ICE over UDP (TCP disabled); the outgoing side is controlling; DTLS 1.2 with an ECDSA certificate per call, fingerprint hash "sha-256".

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0 (2026-12-24)
+
+- Bots: buttons under messages, bot keyboards, the START button and the command list.
+- Polls: see and vote (also quizzes and multiple answers), retract a vote, see who voted in public polls, create polls and stop your own.
+- Scheduled messages and reminders (text): hold Send to pick a date, send when the other side is online or send without sound; see, edit,
+  move or delete what is waiting.
+- Notifications when somebody reacts to your messages (emoji and a quote; follows your account's reaction settings), a heart in the chat
+  list, and a Reactions switch.
+- Cryptography: OpenSSL 3.5 LTS (3.5.10) instead of 1.1.1w, which no longer receives fixes; built with the openssl-ios6 recipe. The
+  crypto, DTLS and SRTP tests pass on an iPhone 3GS and an iPad 4.
+- Background: after a call that rang while the app was in background, the app goes back to its connected sleep. Before, it stopped
+  listening: no notifications until it was opened, and iOS could kill it for waking up too often.
+- Videos and round video messages you send (up to 6 MB) stay on the device: watching them no longer downloads them.
+- Background: when the link dies in the moment you leave the app, it reconnects instead of staying offline until opened again.
+- Round video messages are smooth on old devices: pictures are cut, turned and scaled by the app and the camera gets its buffers back
+  at once (a 3GS recorded 1.6 a second), on devices with one core the screen is hardly redrawn meanwhile, and the recording begins when the encoder and the microphone are ready.
+- The app is built without a compiler pass that can swap a write and a read (found in OpenSSL; no case was found in our code).
+
 ## 0.3.0 (2026-12-23)
 
 - iPad: two columns, chats on the left and the conversation on the right, in every orientation.

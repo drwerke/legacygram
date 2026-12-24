@@ -659,7 +659,7 @@ static void test_snapshot_v8_archive(void)
         CHECK(t3 && tgl_chats_import(t3, snap, n) == TGL_OK && tgl_chats_export(t3, &e, &en) == TGL_OK);
         t2 = tgl_chats_new(g_c);
         CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
-        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 16);
+        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 18);
         CHECK(tgl_chats_archive_count(t2) == 2 && tgl_chats_dialog_count(t2) == 1);
         tgl_chats_free(t2); tgl_chats_free(t3);
         free(e); free(e2);
@@ -950,7 +950,7 @@ static void test_snapshot_v3(void)
         CHECK(tgl_chats_message_count(g_s) == 5);
     }
     /* the snapshot written by the store reads back identically, and is version 5 */
-    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 18);
     t2 = tgl_chats_new(g_c);
     CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
     CHECK(en == en2 && memcmp(e, e2, en) == 0);
@@ -1187,7 +1187,7 @@ static void test_snapshot_v6_video(void)
         CHECK(t3 && tgl_chats_import(t3, snap, n) == TGL_OK && tgl_chats_export(t3, &e, &en) == TGL_OK);
         t2 = tgl_chats_new(g_c);
         CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
-        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 16);
+        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 18);
         CHECK(tgl_chats_open(t2, U(5001)) == TGL_OK && tgl_chats_message_at(t2, 0, &m) && m.has_video && m.video_w == 640);
         tgl_chats_free(t2); tgl_chats_free(t3);
         free(e); free(e2);
@@ -1330,7 +1330,7 @@ static void test_snapshot_v11_files(void)
           ref.size_hint == 555555);
     CHECK(tgl_chats_message_video_thumb(g_s, 1, &ref) == TGL_OK && ref.id == 7001 && ref.dc_id == 2);    /* the original's */
     CHECK(tgl_chats_message_image(g_s, 1, &ref) == TGL_ERR_ARG && tgl_chats_message_image(g_s, 9, &ref) == TGL_ERR_ARG);
-    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 18);
     t2 = tgl_chats_new(g_c); t3 = tgl_chats_new(g_c);
     CHECK(t2 && t3 && tgl_chats_import(t3, e, en) == TGL_OK);
     free(e);
@@ -1489,7 +1489,7 @@ static void test_snapshot_v7_sticker(void)
         CHECK(t3 && tgl_chats_import(t3, snap, n) == TGL_OK && tgl_chats_export(t3, &e, &en) == TGL_OK);
         t2 = tgl_chats_new(g_c);
         CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
-        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 16);
+        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 18);
         CHECK(tgl_chats_open(t2, U(5001)) == TGL_OK && tgl_chats_message_at(t2, 0, &m) && m.has_sticker && strcmp(m.sticker_set, "cats") == 0);
         tgl_chats_free(t2); tgl_chats_free(t3);
         free(e); free(e2);
@@ -1584,7 +1584,7 @@ static void test_snapshot_v4_voice(void)
         CHECK(t3 && tgl_chats_import(t3, snap, n) == TGL_OK && tgl_chats_export(t3, &e, &en) == TGL_OK);
         t2 = tgl_chats_new(g_c);
         CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK);
-        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 16);
+        CHECK(en == en2 && memcmp(e, e2, en) == 0 && e[4] == 18);
         tgl_chats_free(t2); tgl_chats_free(t3);
         free(e); free(e2);
     }
@@ -1799,7 +1799,7 @@ static void test_photo_pending_and_snapshot(void)
     b = tgl_chats_send_photo_begin(g_s, big, bn, "second");
     c3 = tgl_chats_send_photo_begin(g_s, big, bn, "third");
     CHECK(b > 0 && c3 > 0 && a != b && b != c3);
-    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 18);
     t2 = tgl_chats_new(g_c);
     CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_export(t2, &e2, &en2) == TGL_OK && en == en2 && memcmp(e, e2, en) == 0);
     CHECK(tgl_chats_open(t2, U(5001)) == TGL_OK);
@@ -1913,7 +1913,7 @@ static void test_reply_pending(void)
     CHECK(tgl_chats_reply_preview(g_s, U(5000), 10, &pv) == TGL_REPLY_UNKNOWN);   /* history not loaded: not in any cache */
     CHECK(tgl_chats_reply_preview(g_s, U(5000), 0, &pv) == TGL_REPLY_GONE);
     CHECK(tgl_chats_reply_fetch(g_s) == 0);                               /* nothing loaded, nothing to ask */
-    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 18);
     t2 = tgl_chats_new(g_c);
     CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK && tgl_chats_open(t2, U(5000)) == TGL_OK);
     CHECK(tgl_chats_message_at(t2, 0, &m) && m.local_id == a && m.reply_to_id == 10 && m.send_state == TGL_SEND_FAILED);
@@ -1989,7 +1989,7 @@ static void test_album_snapshot(void)
     m = msg(20, 5000, 0, 2000, "one");
     CHECK(tgl_v_set(m, "grouped_id", tgl_v_int(777777777777LL)) == TGL_OK);
     apply(upd_new(m, 0, NULL));
-    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 16);
+    CHECK(tgl_chats_export(g_s, &e, &en) == TGL_OK && e[4] == 18);
     t2 = tgl_chats_new(g_c);
     CHECK(t2 && tgl_chats_import(t2, e, en) == TGL_OK);
     for (i = 0; i < tgl_chats_dialog_count(t2); i++) {

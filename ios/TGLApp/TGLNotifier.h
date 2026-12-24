@@ -22,6 +22,9 @@
 @property (nonatomic) BOOL summary, silent, group;
 @property (nonatomic) BOOL secret, expired;                  /* disappearing media: the words only */
 @property (nonatomic, copy) NSString *sender, *title, *text;
+@property (nonatomic) NSInteger reaction;                    /* != 0: somebody (sender) reacted to our message messageID */
+@property (nonatomic) BOOL known, noPreview;
+@property (nonatomic, copy) NSString *emoji;
 @end
 
 @interface TGLNotifier : NSObject

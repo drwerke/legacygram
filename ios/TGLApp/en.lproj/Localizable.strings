@@ -517,7 +517,7 @@
 "language.restart.title" = "Restart required";
 "language.restart.message" = "Close Legacygram and open it again to use the new language.";
 "licenses.title" = "Licences";
-"licenses.body" = "Legacygram is free software: you can redistribute it and modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License or (at your option) any later version, with an additional permission to link with OpenSSL. It comes with no warranty. The source code is available from the project page.\n\nOpenSSL 1.1.1: OpenSSL and SSLeay licences.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause with patent grant, © Google Inc.\n\nlibvpx (VP8): BSD 3-clause with patent grant, © 2010 The WebM Project authors.\n\nFFmpeg 7.1.6 (libavcodec, libavutil; H.264 and HEVC decoders only): GNU LGPL 2.1+, © FFmpeg developers.\n\nEmoji graphics: Twemoji, CC-BY 4.0, © Twitter, Inc. and other contributors, © Jason Sofonia and Justine De Caires. Resized and repacked.\n\nEmoji data: © Unicode, Inc., Unicode License v3.\n\nCall key emoji list: from the Telegram clients (GPL).\n\nzlib: © Jean-loup Gailly and Mark Adler.";
+"licenses.body" = "Legacygram is free software: you can redistribute it and modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License or (at your option) any later version, with an additional permission to link with OpenSSL. It comes with no warranty. The source code is available from the project page.\n\nOpenSSL 3.5: Apache License 2.0, © The OpenSSL Project Authors.\n\nOpus: BSD 3-clause, © Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon.\n\nlibwebp: BSD 3-clause with patent grant, © Google Inc.\n\nlibvpx (VP8): BSD 3-clause with patent grant, © 2010 The WebM Project authors.\n\nFFmpeg 7.1.6 (libavcodec, libavutil; H.264 and HEVC decoders only): GNU LGPL 2.1+, © FFmpeg developers.\n\nEmoji graphics: Twemoji, CC-BY 4.0, © Twitter, Inc. and other contributors, © Jason Sofonia and Justine De Caires. Resized and repacked.\n\nEmoji data: © Unicode, Inc., Unicode License v3.\n\nCall key emoji list: from the Telegram clients (GPL).\n\nzlib: © Jean-loup Gailly and Mark Adler.";
 
 /* Calls */
 "a11y.chat.call" = "Voice call";
@@ -883,3 +883,83 @@
 "storage.unit.kb" = "KB";
 "storage.unit.mb" = "MB";
 "storage.unit.gb" = "GB";
+
+/* reactions to our messages: notifications */
+"notifications.reactions" = "Reactions";
+"reactn.someone" = "Someone";
+"reactn.generic" = "New reaction";
+"reactn.emoji.quoted" = "%@ reacted %@ to: “%@”";
+"reactn.emoji.plain" = "%@ reacted %@ to your message";
+"reactn.word.quoted" = "%@ reacted to: “%@”";
+"reactn.word.plain" = "%@ reacted to your message";
+"a11y.reactions" = "Unread reactions";
+"diag.ev.reaction" = "Received: reactions";
+"diag.ev.reaction.skip" = "Reactions not shown";
+
+"sched.title" = "Scheduled Messages";
+"sched.title.reminders" = "Reminders";
+"sched.reminder" = "Reminder";
+"sched.silent" = "Send without sound";
+"sched.schedule" = "Schedule Message";
+"sched.reminder.set" = "Set a Reminder";
+"sched.online" = "Send When Online";
+"sched.send.hint" = "Hold to schedule";
+"sched.send.today" = "Send today at %@";
+"sched.send.tomorrow" = "Send tomorrow at %@";
+"sched.send.on" = "Send on %1$@ at %2$@";
+"sched.remind.today" = "Remind me today at %@";
+"sched.remind.tomorrow" = "Remind me tomorrow at %@";
+"sched.remind.on" = "Remind me on %1$@ at %2$@";
+"sched.when.today" = "Today at %@";
+"sched.when.tomorrow" = "Tomorrow at %@";
+"sched.when.on" = "%1$@ at %2$@";
+"sched.when.online" = "When online";
+"sched.send_now" = "Send Now";
+"sched.reschedule" = "Reschedule";
+"sched.copy" = "Copy";
+"sched.empty" = "Nothing is scheduled.";
+"sched.loading" = "Loading…";
+"sched.offline" = "The list could not be loaded.";
+"sched.error.time" = "Choose a time in the future, at most one year ahead.";
+"sched.error.full" = "This chat already has 100 scheduled messages.";
+"sched.error.gone" = "This message is no longer scheduled.";
+"sched.error.online" = "Their status is not visible to you: choose a time instead.";
+
+"bot.unsupported" = "This button is not supported by this app.";
+"bot.url.title" = "Open this address?";
+"bot.url.refused" = "This address cannot be opened.";
+"bot.phone.title" = "Share your number";
+"bot.phone.ask" = "The bot will receive your phone number and name.";
+"bot.phone.share" = "Share";
+"bot.start" = "START";
+"bot.keyboard.a11y" = "Bot keyboard";
+
+/* Polls */
+"poll.type.anonymous" = "Anonymous Poll";
+"poll.type.public" = "Public Poll";
+"poll.type.quiz" = "Anonymous Quiz";
+"poll.type.quiz_public" = "Quiz";
+"poll.type.final" = "Final Results";
+"poll.votes.none" = "No votes yet";
+"poll.results.later" = "results when the poll closes";
+"poll.vote" = "Vote";
+"poll.view_results" = "View Results";
+"poll.more" = "Load more";
+"poll.menu.retract" = "Retract Vote";
+"poll.menu.stop" = "Stop Poll";
+"poll.stop.ask" = "Nobody will be able to vote any more. This cannot be undone.";
+"poll.attach" = "Poll";
+"poll.new.title" = "New Poll";
+"poll.new.question" = "Question";
+"poll.new.options" = "Answers";
+"poll.new.option" = "Option %ld";
+"poll.new.anonymous" = "Anonymous";
+"poll.new.multiple" = "Multiple answers";
+"poll.new.quiz" = "Quiz mode";
+"poll.new.solution" = "Explanation (optional)";
+"poll.new.send" = "Send";
+"poll.a11y.chosen" = "your vote";
+"poll.a11y.correct" = "correct answer";
+"poll.a11y.wrong" = "wrong answer";
+"poll.votes.count.one" = "%ld vote";
+"poll.votes.count.other" = "%ld votes";

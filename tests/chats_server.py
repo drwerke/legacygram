@@ -253,6 +253,16 @@ class ChatConn(ls.Conn):
         u = srv.folder_update(moved)
         return srv.wrap_updates([u], [k for k, _ in moved])
 
+    def m_account_getReactionsNotifySettings(self, q):
+        self.need_auth()
+        srv = self.srv
+        o = {'_': 'reactionsNotifySettings', 'sound': {'_': srv.__dict__.get('rx_sound', 'notificationSoundDefault')},
+             'show_previews': srv.__dict__.get('rx_previews', True)}
+        who = srv.__dict__.get('rx_from', 'All')
+        if who:
+            o['messages_notify_from'] = {'_': 'reactionNotificationsFrom' + who}
+        return o
+
     def m_messages_getPeerDialogs(self, q):
         self.need_auth()
         srv = self.srv
@@ -1811,6 +1821,7 @@ class ChatsServer(ls.LoginServer):
             o['deleted'] = True
         if u.get('bot'):
             o['bot'] = True
+            o['bot_info_version'] = 1                   # shares its flag with `bot`
         if u.get('verified'):
             o['verified'] = True
         if as_min or u.get('min'):

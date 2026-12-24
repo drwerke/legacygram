@@ -431,6 +431,32 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
     });
 }
 
++ (BOOL)keepsVideoOfSize:(unsigned long long)size { return size > 0 && size <= TGL_VIDEO_CACHE_MAX; }
+
+static NSString *file_key(NSString *prefix, NSInteger peerType, int64_t peerID, int32_t messageID)
+{
+    return [NSString stringWithFormat:@"%@|%ld|%lld|%d", prefix, (long)peerType, (long long)peerID, (int)messageID];
+}
+
+static NSString *file_context(NSString *key, BOOL test, int64_t uid)
+{
+    return [NSString stringWithFormat:@"legacygram.video.v1|%@|%lld|%@", test ? @"test" : @"prod", (long long)uid, key];
+}
+
+- (void)seedVideoPeerType:(NSInteger)peerType peerID:(int64_t)peerID messageID:(int32_t)messageID path:(NSString *)path
+{
+    int64_t uid = [[[TGLClient sharedClient] loginInfo] userID];
+    BOOL test = [[TGLClient sharedClient] testServer];
+    int epoch = [self currentEpoch];
+    NSString *ctx = file_context(file_key(@"VD", peerType, peerID, messageID), test, uid);
+    TGLCache *cache = uid > 0 && messageID > 0 ? [[TGLCache alloc] initWithStorage:[TGLKeychain storage] testEnvironment:test] : nil;
+    dispatch_async(_q, ^{ @autoreleasepool {
+        NSData *d = cache ? [NSData dataWithContentsOfFile:path] : nil;
+        if ([d length] && [d length] <= TGL_VIDEO_CACHE_MAX) [self diskWriteData:d context:ctx cache:cache epoch:epoch];
+        [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    } });
+}
+
 - (BOOL)isCoolingDownSpec:(TGLImageSpec *)spec
 {
     TGLFailure *f = [_failed objectForKey:[spec memoryKey]];
@@ -1162,7 +1188,7 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
                       messageID:(int32_t)messageID round:(BOOL)round progress:(void (^)(float))progress
                      completion:(void (^)(NSData *, TGLMediaStatus))completion
 {
-    NSString *key = [NSString stringWithFormat:@"%@|%ld|%lld|%d", prefix, (long)peerType, (long long)peerID, (int)messageID];
+    NSString *key = file_key(prefix, peerType, peerID, messageID);
     TGLVideoToken *t = [[TGLVideoToken alloc] init];
     NSMutableArray *list;
     int64_t uid;
@@ -1183,7 +1209,7 @@ static UIImage *TGLRender(NSData *jpeg, TGLImageSpec *spec, CGFloat scale)
     uid = [[[TGLClient sharedClient] loginInfo] userID];
     test = [[TGLClient sharedClient] testServer];
     epoch = [self currentEpoch];
-    ctx = uid > 0 ? [NSString stringWithFormat:@"legacygram.video.v1|%@|%lld|%@", test ? @"test" : @"prod", (long long)uid, key] : nil;
+    ctx = uid > 0 ? file_context(key, test, uid) : nil;
     cache = uid > 0 ? [[TGLCache alloc] initWithStorage:[TGLKeychain storage] testEnvironment:test] : nil;
     dispatch_async(_q, ^{
         NSData *d = nil;

@@ -1,4 +1,4 @@
-# Build of Legacygram for iOS 6 (armv7 + armv7s) from Linux: Theos toolchain, iPhoneOS 9.3 SDK, OpenSSL 1.1.1w.
+# Build of Legacygram for iOS 6 (armv7 + armv7s) from Linux: Theos toolchain, iPhoneOS 9.3 SDK, OpenSSL 3.5 LTS.
 # First time: tools/setup_toolchain.sh (then tools/build_opus.sh, build_webp.sh, build_vpx.sh, build_ffmpeg.sh)
 #
 #   make            -> build/Legacygram.app (fat armv7+armv7s binary, fake-signed with ldid)
@@ -17,15 +17,15 @@
 # Variables (from the command line or the environment):
 #   SDK                  path of the SDK (default: toolchain/iPhoneOS9.3.sdk)
 #   TOOLCHAIN_PREFIX     prefix of clang, ld, lipo, ldid
-#   OPENSSL_DIR          contains include/openssl/ and lib/libcrypto.a (OpenSSL 1.1.1 for iOS, fat armv7+armv7s;
+#   OPENSSL_DIR          contains include/openssl/ and lib/libcrypto.a (OpenSSL 3.5 for iOS, tools/build_openssl.sh; fat armv7+armv7s;
 #                        or OPENSSL_LIB_armv7 / OPENSSL_LIB_armv7s for two separate libraries)
 #   CLANG LIPO LDID PYTHON  tools
-# Do NOT define TGL_OPENSSL_MIN: the device build needs the real OpenSSL 1.1.1 headers.
+# Do NOT define TGL_OPENSSL_MIN: the device build needs the real OpenSSL headers.
 
 TC := $(abspath $(CURDIR)/../toolchain)
 SDK ?= $(TC)/iPhoneOS9.3.sdk
 TOOLCHAIN_PREFIX ?= $(TC)/linux/iphone/bin/
-OPENSSL_DIR ?= $(TC)/openssl
+OPENSSL_DIR ?= $(TC)/openssl35
 # Prefix of the per-arch static libopus (tools/build_opus.sh): $(OPUS_DIR)-armv7, $(OPUS_DIR)-armv7s.
 OPUS_DIR ?= $(TC)/opus
 # Same for the WebP decoder (tools/build_webp.sh): $(WEBP_DIR)-armv7, $(WEBP_DIR)-armv7s.
@@ -41,7 +41,7 @@ LDID ?= $(TOOLCHAIN_PREFIX)ldid
 PYTHON ?= python3
 ARCHS ?= armv7 armv7s
 MINVER := 6.0
-VERSION := 0.3.0
+VERSION := 0.4.0
 
 APP_NAME := Legacygram
 SRC_DIR := TGLApp
@@ -71,8 +71,11 @@ $(foreach a,$(ARCHS),$(eval OPENSSL_SSL_LIB_$(a) ?= $(dir $(OPENSSL_LIB_$(a)))li
 ARCH_FLAGS = -target $(1)-apple-ios$(MINVER) -arch $(1) -isysroot $(SDK) -miphoneos-version-min=$(MINVER)
 # The SDK is newer than the target: using an API later than iOS 6 must be an error.
 AVAIL := -Werror=unguarded-availability -Werror=implicit-function-declaration
-CFLAGS_C = $(AVAIL) -std=c99 -O2 -g -Wall -Wextra -Wno-unused-parameter -I$(CORE_DIR) -I$(OPENSSL_DIR)/include
-CFLAGS_M = $(EXTRA_DEFS) $(AVAIL) -x objective-c -std=gnu99 -O2 -g -Wall -Wextra -Wno-unused-parameter -fobjc-arc \
+# clang 11 can swap a store and a load of the same [base, index] address in its last scheduling pass for armv7 (seen in OpenSSL 3.5,
+# crash on a 3GS): that pass and the analysis behind it stay off.
+NOSWAP := -mllvm -enable-aa-sched-mi=false -mllvm -post-RA-scheduler=false
+CFLAGS_C = $(AVAIL) $(NOSWAP) -std=c99 -O2 -g -Wall -Wextra -Wno-unused-parameter -I$(CORE_DIR) -I$(OPENSSL_DIR)/include
+CFLAGS_M = $(EXTRA_DEFS) $(AVAIL) $(NOSWAP) -x objective-c -std=gnu99 -O2 -g -Wall -Wextra -Wno-unused-parameter -fobjc-arc \
            -I$(CORE_DIR) -I$(SRC_DIR) -I$(OPENSSL_DIR)/include
 
 # --- checks (skipped for clean/help/plists/lint and for `make -n`) ---------------------------------
@@ -97,14 +100,14 @@ ifeq ($(DRY),)
     $(error iPhoneOS SDK not found in '$(SDK)': run tools/setup_toolchain.sh or pass SDK=...)
   endif
   ifeq ($(wildcard $(OPENSSL_DIR)/include/openssl/evp.h),)
-    $(error OpenSSL headers not found in '$(OPENSSL_DIR)/include': build OpenSSL 1.1.1 for iOS and pass OPENSSL_DIR=...)
+    $(error OpenSSL headers not found in '$(OPENSSL_DIR)/include': run tools/build_openssl.sh or pass OPENSSL_DIR=...)
   endif
   $(foreach a,$(ARCHS),$(if $(wildcard $(OPUS_DIR)-$(a)/lib/libopus.a),,$(error libopus.a for $(a) not found: run tools/build_opus.sh)))
   $(foreach a,$(ARCHS),$(if $(wildcard $(VPX_DIR)-$(a)/lib/libvpx.a),,$(error libvpx.a for $(a) not found: run tools/build_vpx.sh)))
   $(foreach a,$(ARCHS),$(if $(wildcard $(FFMPEG_DIR)-$(a)/lib/libavcodec.a),,$(error libavcodec.a for $(a) not found: run tools/build_ffmpeg.sh)))
   $(foreach a,$(ARCHS),$(if $(wildcard $(WEBP_DIR)-$(a)/lib/libwebpdecoder.a),,$(error libwebpdecoder.a for $(a) not found: run tools/build_webp.sh)))
   $(foreach a,$(ARCHS),$(if $(wildcard $(OPENSSL_LIB_$(a))),,$(error libcrypto.a for $(a) not found: '$(OPENSSL_LIB_$(a))')))
-  $(foreach a,$(ARCHS),$(if $(wildcard $(OPENSSL_SSL_LIB_$(a))),,$(error libssl.a for $(a) not found: '$(OPENSSL_SSL_LIB_$(a))' (tools/setup_toolchain.sh builds it))))
+  $(foreach a,$(ARCHS),$(if $(wildcard $(OPENSSL_SSL_LIB_$(a))),,$(error libssl.a for $(a) not found: '$(OPENSSL_SSL_LIB_$(a))' (tools/build_openssl.sh builds it))))
 endif
 endif
 
@@ -131,10 +134,10 @@ plists: lint
 # --- per-architecture compilation -------------------------------------------------------------------------
 # No -fobjc-arc at link time: it would look for libarclite, which is only needed under iOS 6.
 define ARCH_template
-$(OUT)/$(1)/core/%.o: $(CORE_DIR)/%.c $(wildcard $(CORE_DIR)/*.h) $(wildcard $(CORE_DIR)/*.inc)
+$(OUT)/$(1)/core/%.o: $(CORE_DIR)/%.c $(wildcard $(CORE_DIR)/*.h) $(wildcard $(CORE_DIR)/*.inc) $(OPENSSL_DIR)/include/openssl/opensslv.h
 	@mkdir -p $$(@D)
 	$(CLANG) $(call ARCH_FLAGS,$(1)) $(CFLAGS_C) -I$(OPUS_DIR)-$(1)/include -I$(WEBP_DIR)-$(1)/include -I$(VPX_DIR)-$(1)/include -isystem $(FFMPEG_DIR)-$(1)/include -c $$< -o $$@
-$(OUT)/$(1)/app/%.o: $(SRC_DIR)/%.m $(wildcard $(SRC_DIR)/*.h) $(wildcard $(CORE_DIR)/*.h) $(wildcard $(CORE_DIR)/*.inc)
+$(OUT)/$(1)/app/%.o: $(SRC_DIR)/%.m $(wildcard $(SRC_DIR)/*.h) $(wildcard $(CORE_DIR)/*.h) $(wildcard $(CORE_DIR)/*.inc) $(OPENSSL_DIR)/include/openssl/opensslv.h
 	@mkdir -p $$(@D)
 	$(CLANG) $(call ARCH_FLAGS,$(1)) $(CFLAGS_M) -c $$< -o $$@
 $(OUT)/$(1)/$(APP_NAME): $(patsubst $(CORE_DIR)/%.c,$(OUT)/$(1)/core/%.o,$(CORE_SRC)) \

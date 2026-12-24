@@ -62,6 +62,10 @@ extern NSString *const TGLImagesRetryNotification;
  * it, for the bubble size and for the viewer, so neither downloads what we already have. Nothing is written in clear (same seal and
  * folder as downloaded pictures; wiped with them at logout, reset and server switch). Main thread; the work runs on the IO queue. */
 - (void)seedPhotoID:(int64_t)photoID jpeg:(NSData *)jpeg;
+/* The same for a video we sent (a round video message above all: its own sender would have to download it): `path` is a file of ours
+ * that is deleted afterwards. Main thread. */
+- (void)seedVideoPeerType:(NSInteger)peerType peerID:(int64_t)peerID messageID:(int32_t)messageID path:(NSString *)path;
++ (BOOL)keepsVideoOfSize:(unsigned long long)size;
 /* Puts an already decoded picture into the memory cache for `spec`, so that a view that shows it right after (the bubble of a photo that
  * was just delivered) finds it at once and does not flicker. */
 - (void)seedMemoryImage:(UIImage *)image forSpec:(TGLImageSpec *)spec;

@@ -34,17 +34,20 @@ logic passes `make test` against the local fake servers, but nobody has confirme
 | Photos: receive, viewer, send (EXIF/GPS stripped); albums of up to ten photos and videos | Receiving used on a device; albums: host tests |
 | Files: send, download, preview, open in other apps; HEIC, TIFF and BMP pictures | Host tests |
 | Voice messages: record, play, waveform (Opus in OGG) | Host tests |
-| Video, round video messages and GIFs: play, record, send | Host tests; playback depends on the device |
+| Video, round video messages and GIFs: play, record, send | Recording a round video message used on an iPhone 3GS; the rest: host tests; playback depends on the device |
 | Disappearing and view-once media: opened once, never saved | Host tests |
 | Stickers: static WebP, sticker picker; animated ones show a still image | Host tests |
 | Emoji that iOS 6 cannot draw (skin tones, ZWJ, new flags, Unicode 7+) | Used on a device |
 | Replies, edit, delete, forward, formatted text, reactions, typing indicators, drafts, pins, search, mentions | Host tests |
+| Bots: buttons, keyboards and commands (no web apps, games or payments) | Host tests |
+| Polls: vote, retract, see voters, create, stop | Host tests |
+| Scheduled messages and reminders (text only) | Host tests |
 | Groups and channels: create, manage members and admins, invite links | Host tests |
 | Shared media in profiles, "Seen by" / "Read at", chat backgrounds | Host tests |
-| Notifications and background connection (no push: VoIP socket mechanism, wake budget) | Partly confirmed on a device |
+| Notifications, also of reactions to your messages, and background connection (no push: VoIP socket mechanism, wake budget) | Partly confirmed on a device |
 | Calls, one to one (protocol version 7.0.0): voice and video, four security emoji, mute, speaker, background audio, Calls tab | **Experimental.** Used between an iPhone 3GS / iPad 4 and current official apps. Voice can take 2 to 4 seconds to start. Video both ways is at the limit of a 3GS ([docs/CALLS.md](docs/CALLS.md)) |
 | Languages | English, Italian, German, French and Spanish (de/fr/es machine-assisted, native review wanted); more can be added without a Mac ([docs/TRANSLATING.md](docs/TRANSLATING.md)) |
-| Not implemented | Secret chats, group calls, animated stickers, polls, bot buttons, GIF search, two-step verification settings |
+| Not implemented | Secret chats, group calls, animated stickers, GIF search, two-step verification settings |
 
 The detailed history is in [CHANGELOG.md](CHANGELOG.md).
 
@@ -71,7 +74,7 @@ Run the host tests with `make all test` ([docs/TESTING.md](docs/TESTING.md)).
 
 ## Security notice
 
-iOS 6 **no longer receives security updates** (since 2014) and the OpenSSL 1.1.1 series is end of life. Anyone with access to the
+iOS 6 **no longer receives security updates** (since 2014) so its own flaws stay open. Anyone with access to the
 device or malware on it can read your session. A jailbroken device is weaker still. Use a secondary account, keep the device off
 untrusted networks, do not expose SSH, and terminate the session from another device if you lose the phone. This project has had no
 external security review. Details: [docs/SECURITY.md](docs/SECURITY.md).
@@ -103,5 +106,5 @@ external security review. Details: [docs/SECURITY.md](docs/SECURITY.md).
 
 Legacygram is free software under the **GNU General Public License, version 3 or (at your option) any later version**
 (SPDX: `GPL-3.0-or-later`); see [LICENSE](LICENSE). As an additional permission under GPLv3 section 7 you may link it with
-OpenSSL 1.1.1; see [LICENSE-EXCEPTION](LICENSE-EXCEPTION). Contributions come under the same licence.
+OpenSSL 1.1.1 (up to 0.3.0; later versions use OpenSSL 3.5, Apache-2.0, which needs no permission); see [LICENSE-EXCEPTION](LICENSE-EXCEPTION). Contributions come under the same licence.
 Third-party components keep their own licences ([THIRD_PARTY.md](THIRD_PARTY.md)); the app lists them in Settings > About > Licences.

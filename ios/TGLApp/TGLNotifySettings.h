@@ -7,7 +7,7 @@
 extern NSString *const TGLNotifySettingsDidChangeNotification;      /* main thread, after any setter */
 
 @interface TGLNotifySettings : NSObject
-+ (void)registerDefaults;                                           /* all four default to YES; call once at launch */
++ (void)registerDefaults;                                           /* all default to YES; call once at launch */
 + (BOOL)enabled;                                                    /* banners, notifications, icon badge */
 + (void)setEnabled:(BOOL)on;
 + (BOOL)stayConnected;                                              /* keep the connection while in background (more battery) */
@@ -16,4 +16,6 @@ extern NSString *const TGLNotifySettingsDidChangeNotification;      /* main thre
 + (void)setPreview:(BOOL)on;
 + (BOOL)sound;
 + (void)setSound:(BOOL)on;
++ (BOOL)reactions;                                                  /* notify reactions to our messages */
++ (void)setReactions:(BOOL)on;
 @end

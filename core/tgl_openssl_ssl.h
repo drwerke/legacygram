@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Legacygram contributors */
 /* The libssl / certificate part of the OpenSSL surface, used ONLY by tgl_dtls.c (DTLS 1.2 + use_srtp, memory BIOs). Same rule as
- * tgl_openssl.h: only calls present in OpenSSL 1.1.1 (the device) and in 3.x (the host libssl.so.3), same ABI, none removed in 3.x.
+ * tgl_openssl.h: only calls present in OpenSSL 1.1.1 and in 3.x (3.5 on the device, the host libssl.so.3), same ABI, none removed in 3.x.
  * Without TGL_OPENSSL_MIN the real headers are used. */
 #ifndef TGL_OPENSSL_SSL_H
 #define TGL_OPENSSL_SSL_H
