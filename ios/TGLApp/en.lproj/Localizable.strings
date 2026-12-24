@@ -895,6 +895,18 @@
 "a11y.reactions" = "Unread reactions";
 "diag.ev.reaction" = "Received: reactions";
 "diag.ev.reaction.skip" = "Reactions not shown";
+"notifications.reactions.from" = "From";
+"notifications.reactions.everybody" = "Everybody";
+"notifications.reactions.contacts" = "My contacts";
+"notifications.reactions.nobody" = "Nobody";
+"notifications.footer.reactions" = "“From” belongs to your Telegram account and applies to all your devices. With “Nobody”, Telegram does not send reactions at all.";
+"diag.ev.reaction.muted" = "Reactions in muted chats";
+"diag.ev.reaction.update" = "Reaction updates received";
+"diag.ev.reaction.nolist" = "Reactions without a name";
+"diag.ev.reaction.mine" = "Own reactions";
+"diag.ev.reaction.seen" = "Reactions already read";
+"diag.ev.reaction.old" = "Reactions too old";
+"diag.ev.reaction.edit" = "Reactions received as edits";
 
 "sched.title" = "Scheduled Messages";
 "sched.title.reminders" = "Reminders";

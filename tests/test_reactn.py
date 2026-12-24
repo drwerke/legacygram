@@ -70,6 +70,18 @@ def react(srv, key, mid, who, push=True):
                                             'reactions': m['reactions']}], [key]))
 
 
+def react_as_edit(srv, key, mid, who):
+    """The same news as an edited message (edit_hide), and no updateMessageReactions."""
+    react(srv, key, mid, who, push=False)
+    m = next(x for x in srv.msgs[key] if x['id'] == mid)
+    m['edit_hide'], m['edit_date'] = True, int(time.time())
+    if key[0] == 'channel':
+        srv.chpts[key[1]] += 1
+    else:
+        srv.pts += 1
+    srv.push_updates(srv.wrap_updates([srv.update_for_message(key, m, edit=True)], [key]))
+
+
 def setup(t, contact=True, **srvkw):
     srv = t.server(**srvkw)
     keys = tc.fill_users(srv, 4)
@@ -185,6 +197,48 @@ def sc_settings(t):
     react(srv, a, mine[a], [(keys[2][1], HEART, True), (keys[1][1], HEART, True)])
     ev = take(c)
     t.eq([(e['nopv'], e['silent']) for e in ev], [(1, 1), (1, 1)], 'previews and sound')
+
+
+@scenario('told_as_an_edited_message')
+def sc_edit(t):
+    srv, keys, mine, c = setup(t)
+    events_of(c)
+    a, b = keys[0], keys[1]
+    react_as_edit(srv, a, mine[a], [(a[1], HEART, True)])
+    ev = take(c)
+    t.eq([(e['rx'], e['emoji'], e['known']) for e in ev], [(1, HEART, 1)], 'announced, with our text')
+    react_as_edit(srv, a, mine[a], [(a[1], HEART, True)])
+    react(srv, a, mine[a], [(a[1], HEART, True)])
+    t.eq(len(take(c)), 0, 'once, whichever way it is told')
+    react_as_edit(srv, b, mine[b], [(b[1], HEART, False)])
+    react_as_edit(srv, b, srv.msgs[b][0]['id'], [(b[1], HEART, True)])
+    t.eq(len(take(c)), 0, 'read, or not our message')
+    srv.edit_message(b, mine[b], 'other words')
+    t.eq(len(take(c)), 0, 'a plain edit is no news')
+    react_as_edit(srv, b, mine[b], [(b[1], THUMB, True)])
+    react_as_edit(srv, b, mine[b], [])
+    t.eq(len(take(c)), 0, 'withdrawn before it was shown')
+
+
+@scenario('change_the_account_setting')
+def sc_change(t):
+    srv, keys, mine, c = setup(t, contact=False, rx_from=None)
+    srv.rx_sound, srv.rx_previews = 'notificationSoundNone', False
+    srv.rx_other = {'stories_notify_from': {'_': 'reactionNotificationsFromContacts'}}
+    a = keys[0]
+    say = lambda cmd: next(x for x in c.cmd(cmd).lines if x.startswith('RXFROM'))
+    t.eq(say('rxfrom'), 'RXFROM rc=0 from=0', 'off in the account')
+    for n, name in ((2, 'All'), (1, 'Contacts'), (0, None), (2, 'All')):
+        t.eq(say('rxfrom %d' % n), 'RXFROM rc=0 from=%d' % n, 'changed to %s' % name)
+        t.eq(srv.rx_from, name, 'on the server')
+        st = srv.rx_sent
+        t.eq((st.get('messages_notify_from') or {}).get('_'), 'reactionNotificationsFrom' + name if name else None, 'sent')
+        t.eq((st['stories_notify_from']['_'], st.get('poll_votes_notify_from'), st['sound']['_'], bool(st['show_previews'])),
+             ('reactionNotificationsFromContacts', None, 'notificationSoundNone', False), 'the rest is untouched')
+    t.eq(say('rxfrom 3').split()[1] == 'rc=0', False, 'nonsense is refused')
+    events_of(c)
+    react(srv, a, mine[a], [(a[1], HEART, True)])
+    t.eq(len(take(c)), 1, 'heard at once, without a restart')
 
 
 @scenario('catch_up')

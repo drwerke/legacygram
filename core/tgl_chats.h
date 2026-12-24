@@ -273,7 +273,7 @@ int tgl_chats_mark_read(tgl_chats *s);
  *   - more than TGL_NOTIFY_SUMMARY_AFTER events taken at once collapse into one summary; the queue holds TGL_NOTIFY_QUEUE
  *     events and an overflow drops the OLDEST (they still count in a summary).
  *
- * Reactions (events with `reaction` set): somebody reacted to one of OUR messages. From updateMessageReactions, or after a
+ * Reactions (events with `reaction` set): somebody reacted to one of OUR messages. From updateMessageReactions, an edited message, or after a
  * reload whose unread_reactions_count grew (messages.getUnreadReactions, at most two chats). Only unread ones of others, newer
  * than the first load, never twice for the same message + person + reaction; a muted chat stays silent; the account's
  * reaction settings are obeyed (nobody / contacts / everybody, previews, sound). A changed reaction replaces the waiting
@@ -302,6 +302,11 @@ typedef struct {
 enum { TGL_NOTIFY_RX_EMOJI = 1, TGL_NOTIFY_RX_CUSTOM = 2 };
 /* The app's own "Reactions" switch: off queues nothing and asks the server for nothing. On by default. */
 void tgl_chats_reactn_enable(tgl_chats *s, int on);
+/* Whose reactions the ACCOUNT wants to hear of, on all its devices: 0 nobody, 1 contacts, 2 everybody, -1 not read yet. With 0 the
+ * server does not even send the updates, whatever the app's own switch says. */
+int tgl_chats_reactn_from(const tgl_chats *s);
+int tgl_chats_reactn_load(tgl_chats *s);                 /* [net] reads it again */
+int tgl_chats_reactn_set_from(tgl_chats *s, int from);   /* [net] changes only this; stories, poll votes, sound and preview stay */
 
 /* Moves the queued events to out (room for at least TGL_NOTIFY_SUMMARY_AFTER) and wipes them here. Returns how many (0..max).
  * More than TGL_NOTIFY_SUMMARY_AFTER queued, or any overflow: ONE summary event. max too small: 0, nothing consumed. */
@@ -312,7 +317,10 @@ void tgl_chats_notify_discard(tgl_chats *s);
 /* Diagnostics: how many messages each rule above decided since the last call (the counters are reset by it). Numbers only. */
 enum { TGL_NSTAT_QUEUED = 0, TGL_NSTAT_QUEUED_SILENT, TGL_NSTAT_EARLY, TGL_NSTAT_OWN, TGL_NSTAT_SERVICE, TGL_NSTAT_HIDDEN,
        TGL_NSTAT_READ, TGL_NSTAT_MUTED, TGL_NSTAT_DUPLICATE, TGL_NSTAT_RX_QUEUED,
-       TGL_NSTAT_RX_SKIPPED, TGL_NSTAT_COUNT };
+       TGL_NSTAT_RX_SKIPPED, TGL_NSTAT_RX_UPDATES /* reaction updates received */, TGL_NSTAT_RX_MUTED,
+       /* why an update announced nothing: it named no reactor; only ourselves; somebody, but marked as read; older than the start */
+       TGL_NSTAT_RX_NOLIST, TGL_NSTAT_RX_MINE, TGL_NSTAT_RX_SEEN, TGL_NSTAT_RX_OLD,
+       TGL_NSTAT_RX_EDITS /* our messages that came as edited, with reactions */, TGL_NSTAT_COUNT };
 void tgl_chats_notify_stats_take(tgl_chats *s, unsigned out[TGL_NSTAT_COUNT]);
 /* Unread messages of every chat that is not muted (Saved Messages excluded; a chat marked unread counts 1), for the icon badge. */
 int tgl_chats_unread_total(const tgl_chats *s);

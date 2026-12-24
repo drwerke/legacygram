@@ -332,6 +332,7 @@ static void thr_error(tgl_chats *s, int rc);
 static int rpc_is(const tgl_chats *s, const char *what);
 static void rn_clear(tgl_chats *s);
 static void rn_live(tgl_chats *s, tgl_peer key, int msg_id, const tgl_value *mr);
+static void rn_edited(tgl_chats *s, tgl_peer key, const msg_t *m, const tgl_value *mr);
 static void rn_contents(tgl_chats *s, int64_t chan, const tgl_value *ids);
 static void rn_dialog(tgl_chats *s, int di, int count, int armed, int wm);
 static void rn_floor(tgl_chats *s);
@@ -3141,8 +3142,10 @@ static void apply_update(tgl_chats *s, const tgl_value *u, int64_t ctx_local)
         deliver_new(s, key, &m, tracked);
     } else if (strcmp(n, "updateEditMessage") == 0 || strcmp(n, "updateEditChannelMessage") == 0) {
         sh_live(s, vget(u, "message"), 0);
-        if (msg_parse(s, vget(u, "message"), &m, &key))
+        if (msg_parse(s, vget(u, "message"), &m, &key)) {
+            rn_edited(s, key, &m, vget(u, "message.reactions"));      /* before: apply_edit consumes m */
             apply_edit(s, key, &m);
+        }
     } else if (strcmp(n, "updateDeleteMessages") == 0) {
         tgl_peer b; b.type = TGL_PEER_USER; b.id = 0;
         apply_delete(s, b, vget(u, "messages"));

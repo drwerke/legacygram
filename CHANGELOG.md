@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1 (2026-12-24)
+
+- Notifications of reactions: the account's own choice (everybody, contacts, nobody) can be seen and changed in the settings. When it is
+  "nobody" Telegram sends no reactions, and the app's switch alone looked broken. More counters in
+  the diagnostics.
+- Reactions that Telegram tells of by sending the message as edited are announced too.
+
 ## 0.5.0 (2026-12-24)
 
 - Send GIFs from a tab of the sticker panel: your saved GIFs and a search through Telegram's @gif bot. Save or remove a GIF with a long

@@ -1689,6 +1689,12 @@ static int repl_cmd(tgl_client *c, char *line)
         say("DONE");
         return 0;
     }
+    if (!strncmp(p, "rxfrom", 6)) {                    /* rxfrom [0|1|2] */
+        int rc = p[6] ? tgl_chats_reactn_set_from(g_chats, atoi(p + 6)) : tgl_chats_reactn_load(g_chats);
+        say("RXFROM rc=%d from=%d", rc, tgl_chats_reactn_from(g_chats));
+        say("DONE");
+        return 0;
+    }
     if (!strncmp(p, "gf ", 3)) {
         gif_cmd(c, p + 3);
         say("DONE");

@@ -2059,6 +2059,13 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         [dg count:@"ev.dup" by:(NSInteger)st[TGL_NSTAT_DUPLICATE]];
         [dg count:@"ev.reaction" by:(NSInteger)st[TGL_NSTAT_RX_QUEUED]];
         [dg count:@"ev.reaction.skip" by:(NSInteger)st[TGL_NSTAT_RX_SKIPPED]];
+        [dg count:@"ev.reaction.update" by:(NSInteger)st[TGL_NSTAT_RX_UPDATES]];
+        [dg count:@"ev.reaction.muted" by:(NSInteger)st[TGL_NSTAT_RX_MUTED]];
+        [dg count:@"ev.reaction.nolist" by:(NSInteger)st[TGL_NSTAT_RX_NOLIST]];
+        [dg count:@"ev.reaction.mine" by:(NSInteger)st[TGL_NSTAT_RX_MINE]];
+        [dg count:@"ev.reaction.seen" by:(NSInteger)st[TGL_NSTAT_RX_SEEN]];
+        [dg count:@"ev.reaction.old" by:(NSInteger)st[TGL_NSTAT_RX_OLD]];
+        [dg count:@"ev.reaction.edit" by:(NSInteger)st[TGL_NSTAT_RX_EDITS]];
     }
     if (tgl_chats_notify_pending(_chats) == 0) return;
     if (![TGLNotifySettings enabled]) {

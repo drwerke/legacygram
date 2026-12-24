@@ -261,7 +261,16 @@ class ChatConn(ls.Conn):
         who = srv.__dict__.get('rx_from', 'All')
         if who:
             o['messages_notify_from'] = {'_': 'reactionNotificationsFrom' + who}
+        o.update(srv.__dict__.get('rx_other', {}))
         return o
+
+    def m_account_setReactionsNotifySettings(self, q):
+        self.need_auth()
+        srv, st = self.srv, q['settings']
+        who = st.get('messages_notify_from')
+        srv.rx_from = who['_'].replace('reactionNotificationsFrom', '') if who else None
+        srv.rx_sent = st
+        return self.m_account_getReactionsNotifySettings(q)
 
     def m_messages_getPeerDialogs(self, q):
         self.need_auth()

@@ -285,6 +285,13 @@ static NSString *TGLEndText(NSInteger c)
     [r appendString:[self line:NSLocalizedString(@"diag.ev.dup", nil) count:@"ev.dup"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction", nil) count:@"ev.reaction"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction.skip", nil) count:@"ev.reaction.skip"]];
+    [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction.muted", nil) count:@"ev.reaction.muted"]];
+    [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction.update", nil) count:@"ev.reaction.update"]];
+    [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction.nolist", nil) count:@"ev.reaction.nolist"]];
+    [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction.mine", nil) count:@"ev.reaction.mine"]];
+    [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction.seen", nil) count:@"ev.reaction.seen"]];
+    [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction.old", nil) count:@"ev.reaction.old"]];
+    [r appendString:[self line:NSLocalizedString(@"diag.ev.reaction.edit", nil) count:@"ev.reaction.edit"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.disabled", nil) count:@"ev.disabled"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.chatopen", nil) count:@"ev.chatopen"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.login", nil) count:@"ev.login"]];

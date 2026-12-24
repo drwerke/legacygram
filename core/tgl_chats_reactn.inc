@@ -37,6 +37,50 @@ static int rn_fetch_settings(tgl_chats *s)
     return TGL_OK;
 }
 
+int tgl_chats_reactn_from(const tgl_chats *s) { return s && s->rn.set.known ? s->rn.set.from : -1; }
+
+int tgl_chats_reactn_load(tgl_chats *s)
+{
+    int rc;
+    if (!s)
+        return TGL_ERR_ARG;
+    rc = rn_fetch_settings(s);
+    return rc != TGL_OK || s->rn.set.known ? rc : TGL_ERR_RPC;
+}
+
+/* The server replaces the whole object: what it holds now is read first and sent back with one field changed. */
+int tgl_chats_reactn_set_from(tgl_chats *s, int from)
+{
+    tgl_value *cur = NULL, *who = NULL, *q, *res = NULL;
+    int rc;
+    if (!s || from < TGL_RN_NOBODY || from > TGL_RN_ALL)
+        return TGL_ERR_ARG;
+    rc = call(s, vobj(s, "account.getReactionsNotifySettings", END), &cur);
+    if (rc != TGL_OK)
+        return rc;
+    if (!is(cur, "reactionsNotifySettings")) {
+        tgl_value_free(cur);
+        return TGL_ERR_PROTO;
+    }
+    if (from != TGL_RN_NOBODY &&
+        !(who = vobj(s, from == TGL_RN_ALL ? "reactionNotificationsFromAll" : "reactionNotificationsFromContacts", END))) {
+        tgl_value_free(cur);
+        return TGL_ERR_MEM;
+    }
+    if (tgl_v_set(cur, "messages_notify_from", who) != TGL_OK) {        /* NULL: the field is left out, "disabled" */
+        tgl_value_free(cur);
+        return TGL_ERR_PROTO;
+    }
+    q = vobj(s, "account.setReactionsNotifySettings", "settings", cur, END);
+    rc = call(s, q, &res);
+    if (rc != TGL_OK)
+        return rc;
+    if (!tgl_reactn_settings_parse(res, &s->rn.set))
+        rc = TGL_ERR_PROTO;
+    tgl_value_free(res);
+    return rc;
+}
+
 static void rn_drop_at(tgl_chats *s, size_t i)
 {
     tgl_wipe(&s->nq[i], sizeof s->nq[0]);
@@ -160,7 +204,7 @@ static void rn_apply(tgl_chats *s, tgl_peer key, int msg_id, const tgl_value *mr
             bump_d(s);
         }
         if (peer_muted(s, p)) {
-            s->nstat[TGL_NSTAT_MUTED]++;
+            s->nstat[TGL_NSTAT_RX_MUTED]++;
             continue;
         }
         if (s->rn.off || p->hidden || p->deleted || s->rn.set.from == TGL_RN_NOBODY ||
@@ -184,9 +228,42 @@ static void rn_apply(tgl_chats *s, tgl_peer key, int msg_id, const tgl_value *mr
     }
 }
 
+/* The diagnostics: what one update said. */
+static void rn_count(tgl_chats *s, const tgl_value *mr)
+{
+    tgl_rn_item it[TGL_RN_ITEMS];
+    size_t i, n = tgl_reactn_recent(mr, it, TGL_RN_ITEMS, NULL);
+    int others = 0, unread = 0, fresh = 0;
+    for (i = 0; i < n; i++) {
+        if (it[i].my || (it[i].who_type == TGL_PEER_USER && it[i].who_id == self_id(s)))
+            continue;
+        others = 1;
+        if (it[i].unread) {
+            unread = 1;
+            if (it[i].date >= s->rn.floor)
+                fresh = 1;
+        }
+    }
+    if (!fresh)
+        s->nstat[!n ? TGL_NSTAT_RX_NOLIST : !others ? TGL_NSTAT_RX_MINE : !unread ? TGL_NSTAT_RX_SEEN : TGL_NSTAT_RX_OLD]++;
+}
+
 static void rn_live(tgl_chats *s, tgl_peer key, int msg_id, const tgl_value *mr)
 {
+    s->nstat[TGL_NSTAT_RX_UPDATES]++;
+    rn_count(s, mr);
     rn_apply(s, key, msg_id, mr, NULL, 0);
+}
+
+/* The server also tells of a reaction by sending the whole message as edited (with edit_hide). A real edit comes here too: the
+ * reactions it carries were announced already, or are read, or are older than the start. */
+static void rn_edited(tgl_chats *s, tgl_peer key, const msg_t *m, const tgl_value *mr)
+{
+    if (mr && m->out) {
+        s->nstat[TGL_NSTAT_RX_EDITS]++;
+        rn_count(s, mr);
+    }
+    rn_apply(s, key, m->id, mr, m, 0);
 }
 
 /* Read receipts of message contents (another device): their waiting events go. */

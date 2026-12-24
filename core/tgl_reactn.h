@@ -20,7 +20,7 @@ typedef struct {
     char emoji[TGL_REACT_EMOJI];
 } tgl_rn_item;
 
-typedef struct { int from, previews, silent; } tgl_rn_settings;
+typedef struct { int from, previews, silent, known /* read from the server */; } tgl_rn_settings;
 
 typedef struct { int ctype, atype, msg; int64_t chat, actor; uint64_t rx; } tgl_rn_key;
 typedef struct { tgl_rn_key e[TGL_RN_RING]; size_t n, head; } tgl_rn_ring;

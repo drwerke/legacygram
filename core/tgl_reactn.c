@@ -11,6 +11,7 @@ void tgl_reactn_settings_default(tgl_rn_settings *st)
     st->from = TGL_RN_CONTACTS;
     st->previews = 1;
     st->silent = 0;
+    st->known = 0;
 }
 
 static int named(const tgl_value *v, const char *name)
@@ -29,6 +30,7 @@ int tgl_reactn_settings_parse(const tgl_value *v, tgl_rn_settings *st)
     pv = tgl_get(v, "show_previews");
     st->previews = !(pv && (named(pv, "boolFalse") || (pv->kind == TGL_V_BOOL && !pv->i)));
     st->silent = named(tgl_get(v, "sound"), "notificationSoundNone");
+    st->known = 1;
     return 1;
 }
 

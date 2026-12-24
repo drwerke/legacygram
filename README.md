@@ -40,13 +40,13 @@ logic passes `make test` against the local fake servers, but nobody has confirme
 | Stickers: static WebP, sticker picker; animated ones show a still image | Host tests |
 | Emoji that iOS 6 cannot draw (skin tones, ZWJ, new flags, Unicode 7+) | Used on a device |
 | Replies, edit, delete, forward, formatted text, reactions, typing indicators, drafts, pins, search, mentions | Host tests |
-| Bots: buttons, keyboards and commands (no web apps, games or payments) | Host tests |
-| Polls: vote, retract, see voters, create, stop | Host tests |
+| Bots: buttons, keyboards and commands (no web apps, games or payments) | Used on a device |
+| Polls: vote, retract, see voters, create, stop | Used on a device |
 | Comments under channel posts, reply threads in groups | Used on a device |
-| Scheduled messages and reminders (text only) | Host tests |
+| Scheduled messages and reminders (text only) | Used on a device |
 | Groups and channels: create, manage members and admins, invite links | Host tests |
 | Shared media in profiles, "Seen by" / "Read at", chat backgrounds | Host tests |
-| Notifications, also of reactions to your messages, and background connection (no push: VoIP socket mechanism, wake budget) | Partly confirmed on a device |
+| Notifications, also of reactions to your messages, and background connection (no push: VoIP socket mechanism, wake budget) | Partly confirmed on a device; reactions used on a device |
 | Calls, one to one (protocol version 7.0.0): voice and video, four security emoji, mute, speaker, background audio, Calls tab | **Experimental.** Used between an iPhone 3GS / iPad 4 and current official apps. Voice can take 2 to 4 seconds to start. Video both ways is at the limit of a 3GS ([docs/CALLS.md](docs/CALLS.md)) |
 | Languages | English, Italian, German, French and Spanish (de/fr/es machine-assisted, native review wanted); more can be added without a Mac ([docs/TRANSLATING.md](docs/TRANSLATING.md)) |
 | Not implemented | Secret chats, group calls, animated stickers, two-step verification settings |
