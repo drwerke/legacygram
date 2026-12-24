@@ -83,6 +83,7 @@ extern NSString *const TGLImagesRetryNotification;
 @interface TGLAvatarSource : NSObject
 @property (nonatomic, copy) void (^changed)(void);
 @property (nonatomic, readonly, strong) UIImage *image;
+@property (nonatomic) BOOL round;                                  /* a circle, set before the first request */
 - (void)setPeerType:(TGLPeerType)type peerID:(int64_t)peerID photoID:(int64_t)photoID points:(CGFloat)points;
 - (void)reset;
 @end

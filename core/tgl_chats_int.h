@@ -72,4 +72,7 @@ void tgl_chats_x_touch_open(tgl_chats *s, tgl_peer p);                  /* if p 
 int tgl_chats_x_compose(const char *utf8, size_t max_units, int may_be_empty, char **text, tgl_fmt **fmt);
 tgl_value *tgl_chats_x_add_entities(tgl_chats *s, tgl_value *q, const tgl_fmt *f);     /* takes q; NULL on failure */
 void tgl_chats_x_draft_sent(tgl_chats *s, tgl_peer p);
+/* For tgl_chats_thread.inc: is a thread of p open; reply_to (and the thread) of a send that keeps no pending message. */
+int tgl_chats_x_in_thread(const tgl_chats *s, tgl_peer p);
+tgl_value *tgl_chats_x_reply(tgl_chats *s, tgl_value *q, tgl_peer p, int reply_to, int64_t random_id);   /* takes q */
 #endif

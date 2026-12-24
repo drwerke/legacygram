@@ -376,7 +376,6 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
 
 - (void)openChat:(TGLPeer *)peer
 {
-    TGLChats *chats = [TGLChats sharedChats];
     if (![self isMainScreenShown]) return;
     if (self.presentedViewController) [self dismissViewControllerAnimated:NO completion:nil];
     _tabs.selectedViewController = _chatsNav;
@@ -385,7 +384,8 @@ enum { kAlertKeyRejected = 1, kAlertLoggedOut = 2, kSheetDeleteSession = 3 };
         return;
     }
     if (_split) { [_split showPeer:peer]; return; }
-    if ([peer isEqual:[chats openPeer]] && [_chatsNav.topViewController isKindOfClass:[TGLConversationViewController class]]) return;
+    if ([_chatsNav.topViewController isKindOfClass:[TGLConversationViewController class]] &&
+        [(TGLConversationViewController *)_chatsNav.topViewController showsChatOfPeer:peer]) return;
     [_chatsNav popToRootViewControllerAnimated:NO];
     [_chatsNav pushViewController:[[TGLConversationViewController alloc] initWithPeer:peer] animated:NO];
 }

@@ -215,6 +215,8 @@ int tgl_chats_jump(tgl_chats *s, int msg_id)
     h_pos(s, msg_id, &found);
     if (found)
         return TGL_OK;
+    if (s->thr.on)
+        return TGL_CHATS_ERR_NOT_FOUND;              /* a window of the group's history is not the thread */
     rc = window_request(s, msg_id + 1, PAGE / 2, &pg, &n, &whole);
     if (rc != TGL_OK)
         return rc;

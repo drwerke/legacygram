@@ -308,5 +308,7 @@ typedef NS_ENUM(NSInteger, TGLWakeReason) { TGLWakeData = 1, TGLWakeTimer = 2, T
 
 /* Runs `work` on the client thread against the chat store (for TGLMore). local: needs no network, also runs offline and in the
  * background; else the rules of the other network commands. The result of `work` is a TGL_ERR_* code. completion may be nil. */
+/* TGLChats: opens the chat of generation `generation` with `work` (a thread) instead of tgl_chats_open. */
+- (void)openThreadWork:(int (^)(struct tgl_chats *chats))work generation:(NSUInteger)generation completion:(TGLChatOpCompletion)completion;
 - (void)storeLocal:(BOOL)local work:(int (^)(struct tgl_chats *chats))work completion:(TGLChatOpCompletion)completion;
 @end

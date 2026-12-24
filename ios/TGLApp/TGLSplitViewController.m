@@ -159,7 +159,7 @@ static __weak TGLSplitViewController *sCurrent;
         if (_detail.topViewController != _chat) [_detail popToViewController:_chat animated:NO];
         return;
     }
-    [_chat closeChat];                                          /* before the new one opens its chat */
+    [self closeScreens];                                        /* before the new one opens its chat */
     [self dismissSheet];
     _shownPeer = peer;
     _hadRow = [[TGLChats sharedChats] dialogForPeer:peer] != nil;
@@ -168,10 +168,17 @@ static __weak TGLSplitViewController *sCurrent;
     [[NSNotificationCenter defaultCenter] postNotificationName:TGLSplitSelectionDidChangeNotification object:self];
 }
 
+/* The chat and any discussion pushed over it. */
+- (void)closeScreens
+{
+    for (UIViewController *vc in [_detail.viewControllers reverseObjectEnumerator])
+        if ([vc isKindOfClass:[TGLConversationViewController class]]) [(TGLConversationViewController *)vc closeChat];
+}
+
 - (void)closeChat
 {
     if (!_chat) return;
-    [_chat closeChat];
+    [self closeScreens];
     [self dismissSheet];
     _chat = nil;
     _shownPeer = nil;

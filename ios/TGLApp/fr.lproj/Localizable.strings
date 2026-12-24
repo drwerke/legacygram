@@ -1466,3 +1466,29 @@
 "poll.a11y.wrong" = "mauvaise réponse";
 "poll.votes.count.one" = "%ld vote";
 "poll.votes.count.other" = "%ld votes";
+
+/* comments under channel posts and reply threads */
+"thread.leave" = "Laisser un commentaire";
+"thread.comments.count.one" = "%ld commentaire";
+"thread.comments.count.other" = "%ld commentaires";
+"thread.replies.count.one" = "%ld réponse";
+"thread.replies.count.other" = "%ld réponses";
+"thread.title.comments" = "Commentaires";
+"thread.title.replies" = "Réponses";
+"thread.started" = "Début de la discussion";
+"thread.join" = "Rejoindre le groupe";
+"thread.readonly" = "Vous ne pouvez pas écrire ici";
+"thread.error" = "Impossible d’ouvrir la discussion.";
+"a11y.thread.open" = "Ouvre la discussion";
+"a11y.thread.unread" = "non lus";
+"a11y.thread.join" = "Rejoint le groupe de discussion pour pouvoir écrire";
+"thread.join.request" = "Votre demande d’adhésion a été envoyée aux administrateurs du groupe.";
+"gif.tab" = "GIF";
+"gif.search" = "Rechercher des GIF";
+"gif.save" = "Enregistrer le GIF";
+"gif.remove" = "Retirer le GIF";
+"gif.empty_saved" = "Aucun GIF enregistré.\nMaintenez un GIF dans une discussion pour l’enregistrer.";
+"gif.no_results" = "Aucun GIF trouvé.";
+"gif.error" = "Impossible de charger les GIF.";
+"gif.forbidden" = "Impossible d’envoyer des GIF dans cette discussion.";
+"gif.notice" = "Les recherches sont envoyées au bot @%@.";

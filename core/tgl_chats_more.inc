@@ -71,6 +71,8 @@ static void typing_update(tgl_chats *s, const tgl_value *u, const char *n)
     }
     if (action < 0 || chat.id <= 0 || from.id <= 0 || (from.type == TGL_PEER_USER && from.id == self_id(s)))
         return;
+    if (thr_is(s, chat) && vi(u, "top_msg_id", 0) != s->thr.t.root)
+        return;                                   /* typing elsewhere in the group */
     tgl_typing_set(&s->more.typing, chat.type, chat.id, from.id, action, tgl_client_now_ms());
 }
 
@@ -168,6 +170,8 @@ int tgl_chats_set_draft(tgl_chats *s, tgl_peer p, const char *utf8, int reply_id
     size_t n = utf8 ? strlen(utf8) : 0, units, k;
     if (!s || ht_find(s, p.type, p.id) < 0 || reply_id < 0 || (n && utf8_units(utf8, n, &units) != 0))
         return TGL_ERR_ARG;
+    if (thr_is(s, p))
+        return TGL_OK;                            /* a comment being typed is not the group's draft */
     for (k = 0; k < n && (utf8[k] == ' ' || utf8[k] == '\n' || utf8[k] == '\r' || utf8[k] == '\t'); k++)
         ;
     n = k == n ? 0 : draft_cut(utf8, n);
@@ -217,7 +221,7 @@ static void draft_view(const tgl_chat_extra *x, tgl_draft_view *o)
 int tgl_chats_draft(const tgl_chats *s, tgl_peer p, tgl_draft_view *out)
 {
     int i = s && out ? extra_find(s, p) : -1;
-    if (i < 0 || (!s->more.x[i].text && !s->more.x[i].reply_id))
+    if (i < 0 || (!s->more.x[i].text && !s->more.x[i].reply_id) || thr_is(s, p))
         return 0;
     draft_view(&s->more.x[i], out);
     return 1;
@@ -288,7 +292,7 @@ static int draft_flush(tgl_chats *s)
         }
         q = vobj(s, "messages.saveDraft", "peer", ip, "message", tgl_v_str(text), END);
         if (q && reply)
-            q = add_reply(s, q, reply);
+            q = add_reply(s, q, reply, 0);
         rc = tgl_chats_x_call(s, q, &res);
         tgl_value_free(res);
         i = extra_find(s, p);                     /* the call may have delivered updates, or cleared the store */
@@ -830,7 +834,14 @@ int tgl_chats_send_typing(tgl_chats *s, tgl_peer p, int action)
     if (!ip)
         return TGL_ERR_ARG;
     /* not through call(): a refused or flooded "typing" must not hold back the chat sync */
-    rc = tgl_chats_x_call(s, vobj(s, "messages.setTyping", "peer", ip, "action", typing_value(s, action), END), &res);
+    {
+        tgl_value *q = vobj(s, "messages.setTyping", "peer", ip, "action", typing_value(s, action), END);
+        if (q && thr_is(s, p) && tgl_v_set(q, "top_msg_id", tgl_v_int(s->thr.t.root)) != TGL_OK) {
+            tgl_value_free(q);
+            q = NULL;
+        }
+        rc = tgl_chats_x_call(s, q, &res);
+    }
     tgl_value_free(res);
     return rc;
 }

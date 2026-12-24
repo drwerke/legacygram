@@ -34,20 +34,22 @@ logic passes `make test` against the local fake servers, but nobody has confirme
 | Photos: receive, viewer, send (EXIF/GPS stripped); albums of up to ten photos and videos | Receiving used on a device; albums: host tests |
 | Files: send, download, preview, open in other apps; HEIC, TIFF and BMP pictures | Host tests |
 | Voice messages: record, play, waveform (Opus in OGG) | Host tests |
-| Video, round video messages and GIFs: play, record, send | Recording a round video message used on an iPhone 3GS; the rest: host tests; playback depends on the device |
+| Sending GIFs: saved ones and search (through the @gif bot) | Used on a device |
+| Video and round video messages: play, record, send; GIFs: play | Recording a round video message used on an iPhone 3GS; the rest: host tests; playback depends on the device |
 | Disappearing and view-once media: opened once, never saved | Host tests |
 | Stickers: static WebP, sticker picker; animated ones show a still image | Host tests |
 | Emoji that iOS 6 cannot draw (skin tones, ZWJ, new flags, Unicode 7+) | Used on a device |
 | Replies, edit, delete, forward, formatted text, reactions, typing indicators, drafts, pins, search, mentions | Host tests |
 | Bots: buttons, keyboards and commands (no web apps, games or payments) | Host tests |
 | Polls: vote, retract, see voters, create, stop | Host tests |
+| Comments under channel posts, reply threads in groups | Used on a device |
 | Scheduled messages and reminders (text only) | Host tests |
 | Groups and channels: create, manage members and admins, invite links | Host tests |
 | Shared media in profiles, "Seen by" / "Read at", chat backgrounds | Host tests |
 | Notifications, also of reactions to your messages, and background connection (no push: VoIP socket mechanism, wake budget) | Partly confirmed on a device |
 | Calls, one to one (protocol version 7.0.0): voice and video, four security emoji, mute, speaker, background audio, Calls tab | **Experimental.** Used between an iPhone 3GS / iPad 4 and current official apps. Voice can take 2 to 4 seconds to start. Video both ways is at the limit of a 3GS ([docs/CALLS.md](docs/CALLS.md)) |
 | Languages | English, Italian, German, French and Spanish (de/fr/es machine-assisted, native review wanted); more can be added without a Mac ([docs/TRANSLATING.md](docs/TRANSLATING.md)) |
-| Not implemented | Secret chats, group calls, animated stickers, GIF search, two-step verification settings |
+| Not implemented | Secret chats, group calls, animated stickers, two-step verification settings |
 
 The detailed history is in [CHANGELOG.md](CHANGELOG.md).
 

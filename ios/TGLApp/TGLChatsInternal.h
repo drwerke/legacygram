@@ -24,6 +24,7 @@
 @property (nonatomic, readonly) NSUInteger generation;
 @property (nonatomic, readonly, copy) NSArray *messages;
 @property (nonatomic, readonly) BOOL loaded, complete;
+@property (nonatomic, readonly, strong) TGLThreadState *thread;   /* nil: the open chat is not a discussion */
 @end
 
 @interface TGLContactsSnapshot : NSObject

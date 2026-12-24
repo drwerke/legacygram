@@ -366,6 +366,8 @@ int tgl_sched_send(tgl_chats *s, tgl_peer p, const char *utf8, int date, int rep
     int rc;
     if (!s || !utf8 || !may_post(s, p))
         return TGL_ERR_ARG;
+    if (tgl_chats_x_in_thread(s, p))
+        return TGL_CHATS_ERR_RIGHTS;                   /* scheduled messages are sent to the chat, not into the thread */
     if ((rc = tgl_sched_check_date(s, date)) != 0)
         return rc;
     if (date == TGL_SCHED_ONLINE && !tgl_sched_can_when_online(s, p))

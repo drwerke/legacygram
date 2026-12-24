@@ -44,7 +44,9 @@ void TGLLinksShowPeer(TGLPeer *peer, UIViewController *from)
 {
     UINavigationController *nav = from.navigationController;
     NSMutableArray *stack;
-    if ([peer isEqual:[TGLChats sharedChats].openPeer]) return;
+    /* in a discussion the open peer is its group: a link to the group itself must still lead there */
+    if (!([from isKindOfClass:[TGLConversationViewController class]] && ((TGLConversationViewController *)from).threadMode) &&
+        [peer isEqual:[TGLChats sharedChats].openPeer]) return;
     if ([TGLSplitViewController showPeer:peer]) return;
     if (nav.topViewController != from) return;                          /* the user went elsewhere meanwhile */
     stack = [NSMutableArray arrayWithArray:nav.viewControllers];

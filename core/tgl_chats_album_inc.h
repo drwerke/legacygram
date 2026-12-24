@@ -84,7 +84,7 @@ static int album_fail_all(tgl_chats *s, const int64_t *ids, int n, int rc)
 static int album_send(tgl_chats *s, int64_t local_id)
 {
     int64_t ids[TGL_ALBUM_MAX], album;
-    int pi = pend_find(s, local_id), n = 0, i, rc, reply = 0;
+    int pi = pend_find(s, local_id), n = 0, i, rc, reply = 0, top = 0;
     size_t k;
     tgl_peer key;
     tgl_value *ip, *vec, *q, *res = NULL;
@@ -97,7 +97,7 @@ static int album_send(tgl_chats *s, int64_t local_id)
             if (!s->pd[k].vu->ready || n >= TGL_ALBUM_MAX)
                 return TGL_CHATS_ALBUM_WAIT;
             if (n == 0)
-                reply = s->pd[k].reply_id;
+                reply = s->pd[k].reply_id, top = s->pd[k].thread;
             ids[n++] = s->pd[k].local_id;
         }
     ip = input_peer(s, key);
@@ -123,7 +123,7 @@ static int album_send(tgl_chats *s, int64_t local_id)
         s->pd[pend_find(s, ids[i])].state = TGL_SEND_PENDING;
     bump_m(s);
     q = vobj(s, "messages.sendMultiMedia", "peer", ip, "multi_media", vec, END);
-    q = add_reply(s, q, reply);
+    q = add_reply(s, q, reply, top);
     rc = call(s, q, &res);
     if (rc == TGL_ERR_LOGGED_OUT)
         return rc;

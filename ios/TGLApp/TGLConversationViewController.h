@@ -9,6 +9,11 @@
                                                              UIActionSheetDelegate, UISearchBarDelegate>
 /* Opens the chat in TGLChats at once (history loads while the screen slides in) and closes it when popped. */
 - (id)initWithPeer:(TGLPeer *)peer;
+/* Thread mode: the comments of channel post `messageID` of `peer` (or the replies of a supergroup message). Finds them while the
+ * screen slides in; the screen under it gets its chat back when it shows again. */
+- (id)initWithThreadOfPeer:(TGLPeer *)peer messageID:(int32_t)messageID;
+@property (nonatomic, readonly) BOOL threadMode;
+- (BOOL)showsChatOfPeer:(TGLPeer *)peer;                         /* the chat itself, not a discussion in it */
 /* Closes the chat now (iPad: the screen is replaced, not popped). The screen is of no use afterwards. */
 - (void)closeChat;
 @end

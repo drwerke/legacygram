@@ -56,6 +56,7 @@
 #import "TGLReactionBar.h"
 #import "TGLRich.h"
 #import "TGLBots.h"
+#import "TGLThreadFlow.h"
 
 /* Message actions: the menu on a long press (Copy, Forward, Edit, Delete, More...), editing in the composer, delete and forward,
  * and the selection mode. Every action names its messages by server id and chat, never by row, and checks them again against the
@@ -152,15 +153,33 @@ static NSString *const kChatCell = @"chat";
     CGRect _sheetAnchor;
     NSString *_rotKey;
     CGFloat _rotY;
+    TGLThreadFlow *_thread;                 /* not nil: this screen shows a discussion (TGLThreadFlow.h) */
+    /* the chat was closed in the store by a screen above: it is being opened again under the rows already shown */
+    BOOL _resuming, _resumeJumped;
+    int32_t _resumeAnchor;                  /* a message that was on screen; 0: the newest were */
+    int _resumeTries, _threadJumps;
 }
 
 - (id)initWithPeer:(TGLPeer *)peer
+{
+    return [self initWithPeer:peer thread:nil];
+}
+
+- (id)initWithThreadOfPeer:(TGLPeer *)peer messageID:(int32_t)messageID
+{
+    /* the group is not known yet: a peer of its own, equal to nothing that is open */
+    return [self initWithPeer:[TGLPeer peerWithType:TGLPeerTypeNone peerID:0]
+                       thread:[[TGLThreadFlow alloc] initWithPeer:peer messageID:messageID]];
+}
+
+- (id)initWithPeer:(TGLPeer *)peer thread:(TGLThreadFlow *)thread
 {
     self = [super initWithNibName:nil bundle:nil];
     if (self) {
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         __weak TGLConversationViewController *weakSelf = self;
         _peer = peer;
+        _thread = thread;
         _avatarSource = [[TGLAvatarSource alloc] init];
         _avatarSource.changed = ^{
             TGLConversationViewController *s = weakSelf;
@@ -189,16 +208,151 @@ static NSString *const kChatCell = @"chat";
         [nc addObserver:self selector:@selector(voiceFailed:) name:TGLImageFileFailedNotification object:nil];
         [nc addObserver:self selector:@selector(voiceFailed:) name:TGLFileOpenerFailedNotification object:nil];
         [nc addObserver:self selector:@selector(voiceFailed:) name:TGLGifFailedNotification object:nil];
-        [[TGLChats sharedChats] openPeer:peer completion:^(NSError *error) {
-            TGLConversationViewController *s = weakSelf;
-            if (!s) return;
-            s->_loadingOlder = NO;
-            s->_loadFailed = (error != nil && [error code] != TGLClientErrorInterrupted);
-            [s updateSpinners];
-        }];
-        [[TGLMore shared] loadPins];
+        if (_thread) {
+            _spinnerArmed = YES;                                /* the tap must be felt at once */
+            TGLThreadFind(_thread.postPeer, _thread.postID, ^(TGLThreadState *state, NSError *error) {
+                [weakSelf threadFound:state error:error];
+            });
+        } else {
+            [[TGLChats sharedChats] openPeer:peer completion:^(NSError *error) { [weakSelf firstPageDone:error]; }];
+            [[TGLMore shared] loadPins];
+        }
     }
     return self;
+}
+
+- (void)firstPageDone:(NSError *)error
+{
+    _loadingOlder = NO;
+    _loadFailed = (error != nil && [error code] != TGLClientErrorInterrupted);
+    [self updateSpinners];
+}
+
+/* ---- thread mode ---- */
+
+- (BOOL)threadMode { return _thread != nil; }
+
+- (BOOL)showsChatOfPeer:(TGLPeer *)peer { return !_thread && [_peer isEqual:peer]; }
+
+- (void)threadFound:(TGLThreadState *)state error:(NSError *)error
+{
+    __weak TGLConversationViewController *weakSelf = self;
+    if (_closed) return;
+    if (!state) {
+        if (error && [error code] != TGLClientErrorInterrupted && ![TGLErrorText isHandledGlobally:error])
+            [self alertText:[error code] == TGL_ERR_ARG ? NSLocalizedString(@"thread.error", nil) : [TGLErrorText messageForError:error]];
+        [self performSelector:@selector(leaveFailedThread) withObject:nil afterDelay:0.45];   /* never pop during the push */
+        return;
+    }
+    _thread.state = state;
+    _peer = [state newGroupPeer];
+    if ([self isViewLoaded]) {
+        [self attachBots];
+        [self restoreThreadDraft];
+        if (!self.view.window) return;          /* another tab is in front, with its own chat: opened when this one shows */
+    }
+    [[TGLChats sharedChats] openThread:state peer:_peer completion:^(NSError *e) {
+        [weakSelf firstPageDone:e];
+        [weakSelf loadOlderIfNeeded];
+    }];
+    [self updateHeader];
+}
+
+- (void)leaveFailedThread
+{
+    if (self.navigationController.topViewController == self) [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (void)attachBots
+{
+    if (_bots) return;
+    _bots = [[TGLBotsController alloc] initWithOwner:self peer:_peer];
+    [_bots attachToView:self.view bar:_bar];
+}
+
+- (void)restoreThreadDraft
+{
+    if ([_bar.textView.text length] || ![[_thread draft] length]) return;
+    _bar.textView.text = [_thread draft];
+    [_bar textChanged];
+    [self relayoutBarAnimated];
+}
+
+- (void)threadTappedInMessage:(TGLMessage *)m
+{
+    if (_selecting) { [self toggleSelection:m.messageID]; return; }
+    if (_thread || m.messageID <= 0 || self.navigationController.topViewController != self) return;   /* no second push */
+    [_bar.textView resignFirstResponder];
+    [self.navigationController pushViewController:[[TGLConversationViewController alloc] initWithThreadOfPeer:_peer messageID:m.messageID]
+                                         animated:YES];
+}
+
+/* ---- the chat again after a screen above used the store ---- */
+
+/* The store has one open chat. The rows stay as they are until the store has what they were showing, so there is no empty flash
+ * and the scroll position holds (applyMessages anchors on the first visible row). */
+- (void)resumeIfDisplaced
+{
+    TGLChats *c = [TGLChats sharedChats];
+    __weak TGLConversationViewController *weakSelf = self;
+    void (^done)(NSError *);
+    if (_closed || c.openPeer == _peer || (_thread && !_thread.state)) return;
+    _resuming = [_rows count] > 0;
+    _resumeJumped = NO;
+    _resumeTries = 0;
+    _resumeAnchor = 0;
+    if (_resuming && ![self nearBottom])
+        for (NSIndexPath *ip in [_table indexPathsForVisibleRows]) {
+            TGLChatRow *r = (NSUInteger)ip.row < [_rows count] ? [_rows objectAtIndex:ip.row] : nil;
+            if (r.kind == TGLRowMessage && r.message.messageID > 0) { _resumeAnchor = r.message.messageID; break; }
+        }
+    [self endSearch];
+    _loadingOlder = YES;
+    _loadingNewer = NO;
+    _loadFailed = NO;
+    _readMark = 0;
+    done = ^(NSError *error) { [weakSelf resumeStep:error]; };
+    [c closePeer];                                             /* also leaves a discussion in the same group */
+    if (_thread) {
+        [c openThread:_thread.state peer:_peer completion:done];
+    } else {
+        [c openPeer:_peer completion:done];
+        [[TGLMore shared] loadPins];
+    }
+}
+
+- (BOOL)resumeReady
+{
+    TGLChats *c = [TGLChats sharedChats];
+    return c.historyLoaded && (!_resumeAnchor || [c messageWithID:_resumeAnchor]);
+}
+
+/* The newest messages the store remembers may not reach back to what was on screen: a page or two more, else the window around it. */
+- (void)resumeStep:(NSError *)error
+{
+    TGLChats *c = [TGLChats sharedChats];
+    __weak TGLConversationViewController *weakSelf = self;
+    if (c.openPeer != _peer) return;
+    if (_resuming && !error && c.historyLoaded && ![self resumeReady]) {
+        if (!c.historyComplete && _resumeTries < 2) {
+            _resumeTries++;
+            [c loadOlderWithCompletion:^(NSError *e) { [weakSelf resumeStep:e]; }];
+            return;
+        }
+        if (!_thread && !_resumeJumped) {
+            _resumeJumped = YES;
+            [[TGLMore shared] jumpToMessage:_resumeAnchor completion:^(NSError *e) { [weakSelf resumeStep:e]; }];
+            return;
+        }
+    }
+    _loadingOlder = NO;
+    _loadFailed = (error != nil && [error code] != TGLClientErrorInterrupted);
+    _resumeAnchor = 0;                                         /* whatever arrives now is shown */
+    if (_resuming && c.historyLoaded) {
+        _resuming = NO;
+        [self messagesChanged];
+    }
+    [self updateSpinners];
 }
 
 - (void)dealloc
@@ -288,9 +442,9 @@ static NSString *const kChatCell = @"chat";
     _bar.micRecordsVideo = [self videoMode];
     [_bar.attachButton addTarget:self action:@selector(attachTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:_bar];
-    _sched = [[TGLSchedFlow alloc] initWithController:self peer:_peer bar:_bar];
-    if (!_bots) _bots = [[TGLBotsController alloc] initWithOwner:self peer:_peer];
-    [_bots attachToView:self.view bar:_bar];
+    if (!_thread) _sched = [[TGLSchedFlow alloc] initWithController:self peer:_peer bar:_bar];     /* no scheduling in a discussion */
+    if (_bots) [_bots attachToView:self.view bar:_bar];
+    else if (!_thread || _thread.state) [self attachBots];
     [_bar.stickerButton addTarget:self action:@selector(stickerTapped) forControlEvents:UIControlEventTouchUpInside];
     [self updateAttach];
     [_bar.cancelEditButton addTarget:self action:@selector(cancelEditTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -314,6 +468,8 @@ static NSString *const kChatCell = @"chat";
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"poll.menu.stop", nil) action:@selector(tglStopPoll:)],
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.reply", nil) action:@selector(tglReply:)],
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.open", nil) action:@selector(tglOpen:)],
+        [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"gif.save", nil) action:@selector(tglSaveGif:)],
+        [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"gif.remove", nil) action:@selector(tglRemoveGif:)],
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.pin", nil) action:@selector(tglPin:)],
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.unpin", nil) action:@selector(tglUnpin:)],
         [[UIMenuItem alloc] initWithTitle:NSLocalizedString(@"chat.menu.forward", nil) action:@selector(tglForward:)],
@@ -339,6 +495,7 @@ static NSString *const kChatCell = @"chat";
     _hadTitle = NO;
     _draftShown = @""; _draftReplyShown = 0;
     [self applyDraft];
+    if (_thread) [self restoreThreadDraft];
     [self updateHeader];
     [self updateSpinners];
     [self tintSpinners];
@@ -378,6 +535,7 @@ static NSString *const kChatCell = @"chat";
     _laidOut = NO;
     _needsApply = YES;
     _hadTitle = NO;
+    _resuming = NO;
     _rows = [NSArray array];
     [super viewDidUnload];
 }
@@ -401,6 +559,7 @@ static NSString *const kChatCell = @"chat";
     [nc addObserver:self selector:@selector(keyboardChanged:) name:UIKeyboardWillShowNotification object:nil];
     [nc addObserver:self selector:@selector(keyboardChanged:) name:UIKeyboardWillHideNotification object:nil];
     [nc addObserver:self selector:@selector(keyboardChanged:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [self resumeIfDisplaced];
     [self updateHeader];
 }
 
@@ -409,6 +568,7 @@ static NSString *const kChatCell = @"chat";
     [super viewDidAppear:animated];
     [_sched refresh];
     _visible = YES;
+    if (_thread) TGLThreadSetVisible(YES);
     [self maybeMarkRead];
     [self gifSettle];
     /* "last seen 5 minutes ago" ages: refresh the subtitle once a minute while the chat is on screen. */
@@ -424,6 +584,7 @@ static NSString *const kChatCell = @"chat";
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [super viewWillDisappear:animated];
     _visible = NO;
+    if (_thread) TGLThreadSetVisible(NO);
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(gifPick) object:nil];
     [[TGLGifPlayer sharedPlayer] stopForPeer:_peer];
     [self abandonRecording];                                  /* never record while another screen is in front */
@@ -459,6 +620,7 @@ static NSString *const kChatCell = @"chat";
     TGLChats *c = [TGLChats sharedChats];
     if (_closed) return;
     [_sched close];
+    if (_thread) TGLThreadSetVisible(NO);
     [self endSearch];
     [self saveDraft];
     [self abandonRecording];
@@ -502,7 +664,10 @@ static NSString *const kChatCell = @"chat";
     CGFloat barH = _selecting ? 44 : [_bar heightForWidth:b.size.width];
     CGFloat panelH = _stickers ? [self stickerPanelHeight] : [_bots panelHeight];
     CGFloat bottom = MAX(b.size.height - MAX(_kbOverlap, panelH), barH);
-    _stickers.frame = CGRectMake(0, b.size.height - panelH, b.size.width, panelH);
+    /* GIF search: the panel takes all there is above the keyboard (the field and at least a row, also in landscape). */
+    _stickers.frame = _stickers.searching ? CGRectMake(0, 0, b.size.width, b.size.height - _kbOverlap)
+                                          : CGRectMake(0, b.size.height - panelH, b.size.width, panelH);
+    if (_stickers.searching) [self performSelector:@selector(raiseSearchingPanel) withObject:nil afterDelay:0];
     CGRect barFrame = CGRectMake(0, bottom - barH, b.size.width, barH);
     CGFloat top = _chatSearch ? TGL_CHAT_SEARCH_HEIGHT : _pinBar && !_pinBar.hidden ? TGL_PIN_BAR_HEIGHT : 0;
     _latestButton.frame = CGRectMake(b.size.width - 52, bottom - barH - 52, 44, 44);
@@ -510,8 +675,10 @@ static NSString *const kChatCell = @"chat";
     [_bots layoutWithBarFrame:barFrame];
     CGRect tableFrame = CGRectMake(0, top, b.size.width, bottom - barH - top);
     CGFloat oldH = _table.frame.size.height;
+    [_thread layoutInView:self.view overBar:_selecting ? nil : _bar];
     if (CGRectEqualToRect(barFrame, _bar.frame) && CGRectEqualToRect(tableFrame, _table.frame)) return;
     _bar.frame = barFrame;
+    [_thread layoutInView:self.view overBar:_selecting ? nil : _bar];
     [_groupExtras layoutOverBar:_bar];
     _selToolbar.frame = barFrame;
     _table.frame = tableFrame;
@@ -522,6 +689,12 @@ static NSString *const kChatCell = @"chat";
         o.y = MIN(MAX(o.y, 0), maxY);
         _table.contentOffset = o;
     }
+}
+
+/* After whatever else the layout brought to the front. */
+- (void)raiseSearchingPanel
+{
+    if (_stickers.searching) [self.view bringSubviewToFront:_stickers];
 }
 
 - (void)willRotateToInterfaceOrientation:(UIInterfaceOrientation)o duration:(NSTimeInterval)d
@@ -600,8 +773,8 @@ static NSString *const kChatCell = @"chat";
         [_bar.textView becomeFirstResponder];
         return;
     }
-    d = [TGLChats sharedChats].openInfo;
-    if (d && !d.canStickers) {
+    d = [self limits];
+    if (d && !d.canStickers && !d.canGifs) {
         [self alertText:NSLocalizedString(@"error.stickers_forbidden", nil)];
         return;
     }
@@ -610,6 +783,7 @@ static NSString *const kChatCell = @"chat";
     _stickers = [[TGLStickerPanel alloc] initWithFrame:CGRectMake(0, self.view.bounds.size.height, self.view.bounds.size.width,
                                                                   [self stickerPanelHeight])];
     _stickers.delegate = self;
+    [_stickers setStickersAllowed:!d || d.canStickers gifsAllowed:!d || d.canGifs peerType:_peer.type peerID:_peer.peerID];
     [self.view addSubview:_stickers];
     _bar.stickerPanelOpen = YES;
     [_bar.textView resignFirstResponder];
@@ -639,6 +813,25 @@ static NSString *const kChatCell = @"chat";
         if (error) [weakSelf alertText:[TGLErrorText messageForError:error]];
     }];
     [self endReply];
+}
+
+- (void)stickerPanel:(TGLStickerPanel *)panel didPickGif:(TGLGif *)gif fromResults:(BOOL)results
+{
+    __weak TGLConversationViewController *weakSelf = self;
+    if ([TGLChats sharedChats].openPeer != _peer || _editMessageID || _selecting) return;
+    _forceBottom = YES;
+    [TGLGifs send:gif.docID fromResults:results replyTo:_replyToID peerType:_peer.type peerID:_peer.peerID
+       completion:^(TGLGifLibrary *lib, NSError *error) {
+        if (error) [weakSelf alertText:error.code == TGL_CHATS_ERR_RIGHTS ? NSLocalizedString(@"gif.forbidden", nil)
+                                                                          : [TGLErrorText messageForError:error]];
+    }];
+    [self endReply];
+}
+
+- (void)stickerPanelSearchingChanged:(TGLStickerPanel *)panel
+{
+    if (!panel.searching) [self.view insertSubview:panel aboveSubview:_bar];
+    [self relayoutBarAnimated];
 }
 
 /* A tap on a received sticker: the name of its set, and a way to add the set when it is not installed. */
@@ -721,7 +914,7 @@ static NSString *const kChatCell = @"chat";
 
 - (void)textViewDidChange:(UITextView *)tv
 {
-    if (!_editMessageID)
+    if (!_editMessageID && !_thread)            /* it would show in the whole group */
         [[TGLMore shared] setTypingAction:[[tv.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length]
                                               ? TGL_TYPING_TEXT : TGL_TYPING_NONE forPeer:_peer];
     [_bar textChanged];
@@ -857,7 +1050,7 @@ static NSString *const kChatCell = @"chat";
 /* The press has lasted: it is a recording, not a tap. */
 - (void)beginHeldRecording
 {
-    TGLDialog *d = [self dialog];
+    TGLDialog *d = [self limits];
     if (!_micPending) return;
     _micPending = NO;
     if (!_visible || [TGLChats sharedChats].openPeer != _peer) return;
@@ -901,7 +1094,7 @@ static NSString *const kChatCell = @"chat";
     _roundOverlay = nil;
     [_recTimer invalidate];
     _recTimer = nil;
-    if (_recStarted) [[TGLMore shared] setTypingAction:TGL_TYPING_NONE forPeer:_peer];
+    if (_recStarted && !_thread) [[TGLMore shared] setTypingAction:TGL_TYPING_NONE forPeer:_peer];
     _recStarted = NO;
     [_bar setRecording:NO];
 }
@@ -971,7 +1164,7 @@ static NSString *const kChatCell = @"chat";
     TGLVoiceRecorder *r = [TGLVoiceRecorder sharedRecorder];
     TGLRoundRecorder *v = [TGLRoundRecorder sharedRecorder];
     if (!_recStarted) return;
-    [[TGLMore shared] setTypingAction:_roundRec ? TGL_TYPING_REC_VIDEO : TGL_TYPING_REC_VOICE forPeer:_peer];   /* at most every 5 s */
+    if (!_thread) [[TGLMore shared] setTypingAction:_roundRec ? TGL_TYPING_REC_VIDEO : TGL_TYPING_REC_VOICE forPeer:_peer];   /* at most every 5 s */
     if (_roundRec) {
         if (v.delegate != self) return;
         [_bar setRecordingElapsedMs:v.elapsedMs];
@@ -1098,6 +1291,13 @@ static NSString *const kChatCell = @"chat";
     return info ? info : [c dialogForPeer:_peer];
 }
 
+/* The rights that decide what can be sent. A group that may be commented without joining says nothing usable about them. */
+- (TGLDialog *)limits
+{
+    TGLDialog *d = [self dialog];
+    return _thread && d && !d.canWrite ? nil : d;
+}
+
 - (NSString *)subtitleForDialog:(TGLDialog *)d
 {
     switch ([[TGLClient sharedClient] connectionState]) {
@@ -1105,6 +1305,7 @@ static NSString *const kChatCell = @"chat";
     case TGLConnectionStateWaiting:    return NSLocalizedString(@"settings.conn.waiting", nil);
     default: break;
     }
+    if (_thread) return [_thread subtitle];
     NSString *busy = [[TGLMore shared] typingTextForPeer:_peer];
     if (busy) return busy;
     if (!d || d.isSelf) return nil;
@@ -1127,6 +1328,7 @@ static NSString *const kChatCell = @"chat";
     NSString *title = d ? d.title : (me ? NSLocalizedString(@"chat.saved", nil) : @""), *sub = [self subtitleForDialog:d];
     NSString *blocked = nil;
     if (!_table || _selecting) return;                         /* the selection mode owns the navigation bar */
+    if (_thread) { [self updateThreadHeader]; return; }
     if (!_hadTitle || ![title isEqualToString:_lastTitle] || (sub != _lastSubtitle && ![sub isEqualToString:_lastSubtitle])) {
         UIImageView *av = nil;
         BOOL newAvatar = !_hadTitle || !_avatarItem || ![title isEqualToString:_lastTitle];   /* "typing..." comes and goes */
@@ -1154,7 +1356,8 @@ static NSString *const kChatCell = @"chat";
     }
     if (d && !d.canWrite)
         blocked = d.broadcast ? NSLocalizedString(@"chat.readonly.channel", nil) : NSLocalizedString(@"chat.readonly", nil);
-    if (_stickers && (blocked || (d && !d.canStickers))) [self closeStickers];
+    if (_stickers && (blocked || (d && !d.canStickers && !d.canGifs))) [self closeStickers];
+    else if (d) [_stickers setStickersAllowed:d.canStickers gifsAllowed:d.canGifs peerType:_peer.type peerID:_peer.peerID];
     if (blocked != _bar.blockedText && ![blocked isEqualToString:_bar.blockedText]) {
         _bar.blockedText = blocked;
         [self layoutBarAndTable];
@@ -1167,6 +1370,33 @@ static NSString *const kChatCell = @"chat";
     }
     [_groupExtras updateWithDialog:d];
     [_groupExtras layoutOverBar:_bar];
+}
+
+/* A title and the count; no picture, calls or group extras. Tapping the title opens the group. */
+- (void)updateThreadHeader
+{
+    NSString *title, *sub, *blocked;
+    TGLDialog *d = [self limits];
+    if ([TGLChats sharedChats].openPeer == _peer && [TGLChats sharedChats].openThread) _thread.state = [TGLChats sharedChats].openThread;
+    title = [_thread title];
+    sub = [self subtitleForDialog:nil];
+    if (!_hadTitle || ![title isEqualToString:_lastTitle] || (sub != _lastSubtitle && ![sub isEqualToString:_lastSubtitle])) {
+        _hadTitle = YES;
+        _lastTitle = [title copy];
+        _lastSubtitle = [sub copy];
+        self.title = title;
+        self.navigationItem.titleView = [TGLTheme titleViewWithTitle:title subtitle:sub];
+        if (_thread.state) [self makeTappable:self.navigationItem.titleView];
+    }
+    blocked = [_thread blockedText];
+    if (_stickers && (blocked || (d && !d.canStickers && !d.canGifs))) [self closeStickers];
+    else if (d) [_stickers setStickersAllowed:d.canStickers gifsAllowed:d.canGifs peerType:_peer.type peerID:_peer.peerID];
+    if (blocked != _bar.blockedText && ![blocked isEqualToString:_bar.blockedText]) {
+        _bar.blockedText = blocked;
+        [self layoutBarAndTable];
+    }
+    [_thread layoutInView:self.view overBar:_bar];
+    [self updateAttach];
 }
 
 /* The call button: a private chat with a person who can be called. Next to the picture; rebuilt only when it appears or goes. */
@@ -1203,7 +1433,7 @@ static NSString *const kChatCell = @"chat";
 - (void)updateSpinners
 {
     TGLChats *c = [TGLChats sharedChats];
-    BOOL loaded = c.openPeer == _peer && c.historyLoaded;
+    BOOL loaded = _resuming || (c.openPeer == _peer && c.historyLoaded);
     /* Nothing to show yet: a spinner while it can still arrive, an explanation when it cannot (offline, or the request failed). */
     BOOL offline = !loaded && (![[TGLClient sharedClient] networkPossible] || _loadFailed);
     if (![self isViewLoaded]) return;
@@ -1231,7 +1461,7 @@ static NSString *const kChatCell = @"chat";
 
 - (void)updateDetached
 {
-    BOOL detached = [[TGLMore shared] historyDetached] && [TGLChats sharedChats].openPeer == _peer;
+    BOOL detached = !_thread && [[TGLMore shared] historyDetached] && [TGLChats sharedChats].openPeer == _peer;
     _latestButton.hidden = !detached || _selecting;
 }
 
@@ -1258,7 +1488,7 @@ static NSString *const kChatCell = @"chat";
 
 - (void)searchNotification:(NSNotification *)n
 {
-    if (_closed || ![_peer isEqual:[[n userInfo] objectForKey:@"peer"]]) return;
+    if (_closed || _thread || ![_peer isEqual:[[n userInfo] objectForKey:@"peer"]]) return;
     if (self.presentedViewController) [self dismissViewControllerAnimated:YES completion:nil];
     if (self.navigationController.topViewController != self) [self.navigationController popToViewController:self animated:YES];
     [self beginSearch];
@@ -1390,7 +1620,7 @@ static NSString *const kChatCell = @"chat";
     TGLPin *pin;
     BOOL show = [pins count] && !_selecting && ![[TGLMore shared] pinsHiddenForPeer:_peer] && [TGLChats sharedChats].openPeer == _peer;
     if (!_pinBar) return;
-    if (_chatSearch) show = NO;
+    if (_chatSearch || _thread) show = NO;
     if (show) {
         pin = [pins objectAtIndex:0];
         if (pin.messageID != _pinNewest || _pinIndex >= [pins count]) _pinIndex = 0;    /* something new was pinned: show it */
@@ -1462,7 +1692,7 @@ static NSString *const kChatCell = @"chat";
 {
     TGLDraft *d = [[TGLMore shared] draftForPeer:_peer];
     NSString *text = d ? d.text : @"";
-    if (!_bar || _editMessageID || _closed || ![_bar.textView.text isEqualToString:_draftShown] || _replyToID != _draftReplyShown) return;
+    if (_thread || !_bar || _editMessageID || _closed || ![_bar.textView.text isEqualToString:_draftShown] || _replyToID != _draftReplyShown) return;
     if ([text isEqualToString:_draftShown] && d.replyID == _draftReplyShown && !_draftReply) return;
     if (_replyToID && d.replyID != _replyToID) [self endReply];
     _draftShown = [text copy];
@@ -1495,6 +1725,7 @@ static NSString *const kChatCell = @"chat";
     if (!_bar || _closed) return;
     text = _editMessageID ? _savedDraft : _bar.textView.text;       /* while editing the field holds the old message */
     if (!text) text = @"";
+    if (_thread) { [_thread saveDraft:text]; return; }              /* never the group's draft */
     if ([text isEqualToString:_draftShown] && reply == (_draftReplyShown ? _draftReplyShown : _draftReply)) return;   /* untouched */
     _draftShown = [text copy];
     _draftReply = 0;
@@ -1542,6 +1773,9 @@ static NSString *const kChatCell = @"chat";
 - (void)messagesChanged
 {
     if ([TGLChats sharedChats].openPeer != _peer || ![self isViewLoaded]) return;
+    if (_resuming && ![self resumeReady]) return;          /* the old rows stay until the new ones hold what they showed */
+    _resuming = NO;
+    if (_thread) [self updateHeader];                      /* count and rights come with the messages */
     [self gifSettle];                                      /* new rows may move or bring a GIF */
     [[UIMenuController sharedMenuController] setMenuVisible:NO animated:NO];    /* its message may be a different one now */
     [self revalidateActions];
@@ -1626,6 +1860,11 @@ static NSString *const kChatCell = @"chat";
             lastDay = r.day;
         }
         [rows addObject:r];
+        if (_thread.state.root > 0 && [r containsMessageID:_thread.state.root]) {
+            TGLChatRow *sr = [old objectForKey:@"T"];
+            if (!sr) sr = [TGLChatRow pillRowWithText:NSLocalizedString(@"thread.started", nil) key:@"T" message:nil day:r.day];
+            [rows addObject:sr];
+        }
     }
     return rows;
 }
@@ -1722,10 +1961,13 @@ static NSString *const kChatCell = @"chat";
         if (r.message && !r.message.outgoing && [r newestMessageID] > 0) { newest = [r newestMessageID]; break; }
     }
     d = [self dialog];
-    unread = (d && (d.unread > 0 || d.unreadMark || d.reactions > 0)) || newest > _readMark;
+    unread = (!_thread && d && (d.unread > 0 || d.unreadMark || d.reactions > 0)) || newest > _readMark;
     if (!unread) return;
     if (newest > _readMark) _readMark = newest;
-    [c markRead];
+    if (_thread)                                           /* the group's own unread count is not touched from here */
+        [[TGLClient sharedClient] storeLocal:NO work:^int(struct tgl_chats *s) { return tgl_chats_thread_read(s); } completion:nil];
+    else
+        [c markRead];
 }
 
 /* ---- table ---- */
@@ -1809,6 +2051,7 @@ static NSString *const kChatCell = @"chat";
         TGLMessage *m = row.message;
         for (NSValue *v in row.buttonRects)
             if (CGRectContainsPoint([v CGRectValue], p)) return;          /* a bot button: it has its own action */
+        if (CGRectContainsPoint(row.threadRect, p)) return;               /* the comment bar too */
         {
             TGLReaction *rx = [row reactionAtPoint:p];
             if (rx) {
@@ -2006,7 +2249,8 @@ static NSString *const kChatCell = @"chat";
         }
     }
     if (m.hasGif && m.messageID > 0) mask |= TGLMenuOpen;              /* full screen, also where a tap plays in the bubble */
-    if (m.messageID > 0 && m.sendState == TGLSendStateNone && !m.service && [[TGLMore shared] canPinInPeer:_peer])
+    if (m.gifSavable && !m.secret) mask |= [TGLGifs isSaved:m.gifID] ? TGLMenuRemoveGif : TGLMenuSaveGif;
+    if (m.messageID > 0 && m.sendState == TGLSendStateNone && !m.service && !_thread && [[TGLMore shared] canPinInPeer:_peer])
         mask |= [self messagePinned:m.messageID] ? TGLMenuUnpin : TGLMenuPin;
     if (mask == 0) return;
     cell.chatView.menuText = (mask & TGLMenuCopy) ? text : nil;
@@ -2025,6 +2269,14 @@ static NSString *const kChatCell = @"chat";
 
 /* ---- actions: menu ---- */
 
+- (void)saveGif:(int32_t)messageID remove:(BOOL)remove
+{
+    __weak TGLConversationViewController *weakSelf = self;
+    [TGLGifs saveMessage:messageID peerType:_peer.type peerID:_peer.peerID unsave:remove completion:^(TGLGifLibrary *lib, NSError *error) {
+        if (error) [weakSelf alertText:[TGLErrorText messageForError:error]];
+    }];
+}
+
 - (void)chatCellView:(TGLChatCellView *)view menuAction:(TGLChatMenuAction)action messageID:(int32_t)messageID
 {
     TGLMessage *m = [[TGLChats sharedChats] messageWithID:messageID];       /* by id: what the row shows now does not matter */
@@ -2032,6 +2284,8 @@ static NSString *const kChatCell = @"chat";
     if (!m || [TGLChats sharedChats].openPeer != _peer) return;
     switch (action) {
     case TGLChatMenuOpen:    [[TGLGifPlayer sharedPlayer] openMessage:m peer:_peer presenter:self]; break;
+    case TGLChatMenuSaveGif:
+    case TGLChatMenuRemoveGif: [self saveGif:messageID remove:action == TGLChatMenuRemoveGif]; break;
     case TGLChatMenuReply:   [self beginReply:m]; break;
     case TGLChatMenuForward: [self beginForward:ids]; break;
     case TGLChatMenuEdit:    [self beginEdit:m]; break;
@@ -2162,6 +2416,7 @@ static NSString *const kChatCell = @"chat";
     [_bar.textView resignFirstResponder];
     _jumpID = mid;
     _jumpAsked = NO;
+    _threadJumps = 0;
     [self continueJump];
 }
 
@@ -2186,6 +2441,7 @@ static NSString *const kChatCell = @"chat";
     }
     if (_jumpAsked) return;                                         /* the history around it is on its way */
     _jumpAsked = YES;
+    if (_thread) { [self loadOlderForJump]; return; }               /* a window into the group would leave the discussion */
     [[TGLMore shared] jumpToMessage:_jumpID completion:^(NSError *error) {
         TGLConversationViewController *s = weakSelf;
         if (!s || !s->_jumpID) return;
@@ -2198,11 +2454,31 @@ static NSString *const kChatCell = @"chat";
     }];
 }
 
+/* In a discussion the original of a quote is looked for page by page, a few at most. */
+- (void)loadOlderForJump
+{
+    TGLChats *c = [TGLChats sharedChats];
+    __weak TGLConversationViewController *weakSelf = self;
+    if (c.historyComplete || _threadJumps >= 5) {
+        _jumpID = 0;
+        [self showHint:NSLocalizedString(@"chat.reply.far", nil)];
+        return;
+    }
+    _threadJumps++;
+    [c loadOlderWithCompletion:^(NSError *error) {
+        TGLConversationViewController *s = weakSelf;
+        if (!s || !s->_jumpID) return;
+        if (error) { s->_jumpID = 0; return; }
+        s->_jumpAsked = NO;
+        [s performSelector:@selector(continueJump) withObject:nil afterDelay:0.3];
+    }];
+}
+
 /* "Show in Chat" from the profile's lists (only offered for a loaded message): back to this screen, then scroll to it. */
 - (void)showMessageNotification:(NSNotification *)n
 {
     NSNumber *mid = [[n userInfo] objectForKey:@"message"];
-    if (_closed || [TGLChats sharedChats].openPeer != _peer || ![_peer isEqual:[[n userInfo] objectForKey:@"peer"]]) return;
+    if (_closed || _thread || [TGLChats sharedChats].openPeer != _peer || ![_peer isEqual:[[n userInfo] objectForKey:@"peer"]]) return;
     if (self.presentedViewController) [self dismissViewControllerAnimated:YES completion:nil];       /* iPad: the profile sheet */
     if (self.navigationController.topViewController != self) [self.navigationController popToViewController:self animated:YES];
     [self performSelector:@selector(jumpToShown:) withObject:mid afterDelay:0.5];
@@ -2662,12 +2938,12 @@ static NSString *const kChatCell = @"chat";
         [choices addObject:[NSNumber numberWithInteger:UIImagePickerControllerSourceTypePhotoLibrary]];
         [s addButtonWithTitle:NSLocalizedString(@"chat.attach.album", nil)];
         [choices addObject:[NSNumber numberWithInteger:kAttachAlbum]];
-        if (![self dialog] || [self dialog].canFiles) {
+        if (![self limits] || [self limits].canFiles) {
             [s addButtonWithTitle:NSLocalizedString(@"chat.attach.file", nil)];
             [choices addObject:[NSNumber numberWithInteger:kAttachFile]];
         }
     }
-    if ([self dialog].canPolls) {
+    if ([self limits].canPolls) {
         [s addButtonWithTitle:NSLocalizedString(@"poll.attach", nil)];
         [choices addObject:[NSNumber numberWithInteger:kAttachPoll]];
     }
@@ -2719,7 +2995,7 @@ static NSString *const kChatCell = @"chat";
     p.sourceType = src;
     /* What is taken here is NOT saved to the camera roll. Videos only where they may be sent. */
     if ([[UIImagePickerController availableMediaTypesForSourceType:src] containsObject:@"public.movie"] &&
-        (_pickAsFile || !([self dialog] && ![self dialog].canVideo))) {
+        (_pickAsFile || !([self limits] && ![self limits].canVideo))) {
         p.mediaTypes = [NSArray arrayWithObjects:@"public.image", @"public.movie", nil];
         p.videoQuality = UIImagePickerControllerQualityTypeHigh;              /* the original: it is compressed when sent */
         p.videoMaximumDuration = 600;
@@ -2749,7 +3025,7 @@ static NSString *const kChatCell = @"chat";
     if (!ok) return;
     if (![TGLPhotoPrep libraryAllowed]) { [self alertText:NSLocalizedString(@"chat.photo.denied.library", nil)]; return; }
     [[TGLVoicePlayer sharedPlayer] stop];
-    pick = [[TGLAlbumPickerViewController alloc] initWithVideos:![self dialog] || [self dialog].canVideo];
+    pick = [[TGLAlbumPickerViewController alloc] initWithVideos:![self limits] || [self limits].canVideo];
     pick.onDone = ^(NSArray *items, NSString *caption) { [weak sendAlbum:items caption:caption]; };
     nav = [[UINavigationController alloc] initWithRootViewController:pick];
     if (TGLIsPad()) nav.modalPresentationStyle = UIModalPresentationFormSheet;
@@ -2760,7 +3036,7 @@ static NSString *const kChatCell = @"chat";
 - (void)sendAlbum:(NSArray *)items caption:(NSString *)caption
 {
     TGLChats *c = [TGLChats sharedChats];
-    TGLDialog *d = [self dialog];
+    TGLDialog *d = [self limits];
     __weak TGLConversationViewController *weak = self;
     [self dismissViewControllerAnimated:YES completion:nil];
     if (![items count]) return;
@@ -2908,7 +3184,7 @@ static NSString *const kChatCell = @"chat";
 - (void)videoPreview:(TGLVideoPreviewViewController *)preview didPrepare:(TGLOutVideo *)video caption:(NSString *)caption
 {
     TGLChats *c = [TGLChats sharedChats];
-    TGLDialog *d = [self dialog];
+    TGLDialog *d = [self limits];
     BOOL ok = c.openPeer == _peer && !_closed && !(d && !d.canVideo);
     [self endPhotoPreviewAnimated:YES];
     if (ok) {
@@ -2941,7 +3217,7 @@ static NSString *const kChatCell = @"chat";
 - (void)photoPreview:(TGLPhotoPreviewViewController *)preview didConfirmJPEG:(NSMutableData *)jpeg caption:(NSString *)caption
 {
     TGLChats *c = [TGLChats sharedChats];
-    TGLDialog *d = [self dialog];
+    TGLDialog *d = [self limits];
     BOOL ok = c.openPeer == _peer && !_closed && !(d && !d.canWrite);
     [self endPhotoPreviewAnimated:YES];
     if (ok) {

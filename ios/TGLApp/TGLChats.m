@@ -11,6 +11,7 @@
 #import "TGLRich.h"
 #include "tgl_chats_bots.h"
 #import "TGLPolls.h"
+#import "TGLThreads.h"
 #import "TGLFormat.h"
 #import "TGLImages.h"
 #include "tgl_gif.h"
@@ -98,6 +99,7 @@ static NSString *TGLStrN(const char *s)
 @property (nonatomic, readwrite, strong) NSData *markup;
 @property (nonatomic, readwrite, copy) NSString *botName;
 @property (nonatomic, readwrite, strong) TGLPoll *poll;
+@property (nonatomic, readwrite, strong) TGLThreadInfo *threadInfo;
 @property (nonatomic, readwrite) BOOL secret, secretExpired;
 @property (nonatomic, readwrite) NSInteger secretKind, secretTTL;
 @property (nonatomic, readwrite) BOOL hasPhoto;
@@ -109,7 +111,8 @@ static NSString *TGLStrN(const char *s)
 @property (nonatomic, readwrite) NSInteger voiceDuration, voiceSize;
 @property (nonatomic, readwrite, copy) NSData *voiceWave;
 @property (nonatomic, readwrite) BOOL hasVideo, videoRound, videoThumbDownload;
-@property (nonatomic, readwrite) BOOL hasGif, gifImage, gifDownload, gifThumbDownload;
+@property (nonatomic, readwrite) BOOL hasGif, gifImage, gifDownload, gifThumbDownload, gifSavable;
+@property (nonatomic, readwrite) int64_t gifID;
 @property (nonatomic, readwrite) NSInteger gifWidth, gifHeight, gifSize;
 @property (nonatomic, readwrite, copy) NSData *gifThumb;
 @property (nonatomic, readwrite) NSInteger videoDuration, videoSize, videoWidth, videoHeight, videoMime;
@@ -139,11 +142,11 @@ static NSString *TGLStrN(const char *s)
     photoID, photoWidth, photoHeight, photoThumb;
 @synthesize secret, secretExpired, secretKind, secretTTL;
 @synthesize hasVoice, voiceUnread, voiceDuration, voiceSize, voiceWave, photoPending, photoLocalData;
-@synthesize hasGif, gifImage, gifDownload, gifThumbDownload, gifWidth, gifHeight, gifSize, gifThumb;
+@synthesize gifSavable, gifID, hasGif, gifImage, gifDownload, gifThumbDownload, gifWidth, gifHeight, gifSize, gifThumb;
 @synthesize hasVideo, videoRound, videoThumbDownload, videoDuration, videoSize, videoWidth, videoHeight, videoMime, videoThumb;
 @synthesize hasImage, imageDownload, imageUnreadable, imageThumbDownload, imageWidth, imageHeight, imageSize, imageThumb, fileName, hasFile, fileSize, fileMime;
 @synthesize hasSticker, stickerDownload, stickerThumbDownload, stickerKind, stickerWidth, stickerHeight, stickerID, stickerAlt, stickerSet;
-@synthesize displayEntities, entities, maskedText, reactions, canListReactions, markup, botName, poll;
+@synthesize displayEntities, entities, maskedText, reactions, canListReactions, markup, botName, poll, threadInfo;
 @synthesize forwarded, hasEntities, canCopy, canEdit, canDeleteForMe, canDeleteForAll, canForward, deleteForAllOnly, forwardName;
 @synthesize groupedID, canReply, replyToID, replyState, replyName, replyText;
 
@@ -161,7 +164,7 @@ static NSString *TGLStrN(const char *s)
 }
 @property (nonatomic, readwrite, strong) TGLPeer *peer;
 @property (nonatomic, readwrite, copy) NSString *title, *initials;
-@property (nonatomic, readwrite) BOOL isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived, canStickers, canVideo, canRound, canFiles, canPolls;
+@property (nonatomic, readwrite) BOOL isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived, canStickers, canGifs, canVideo, canRound, canFiles, canPolls;
 @property (nonatomic, readwrite) NSInteger members, unread;
 @property (nonatomic, readwrite) NSInteger mentions, reactions;
 @property (nonatomic, readwrite) int64_t photoID;
@@ -240,8 +243,9 @@ static NSString *TGLStrN(const char *s)
     NSUInteger _generation;
     NSArray *_messages;
     BOOL _loaded, _complete;
+    TGLThreadState *_thread;
 }
-@synthesize peer = _peer, generation = _generation, messages = _messages, loaded = _loaded, complete = _complete;
+@synthesize peer = _peer, generation = _generation, messages = _messages, loaded = _loaded, complete = _complete, thread = _thread;
 @end
 
 /* ---- text for messages (client thread; NSLocalizedString is thread safe) ---------------------------------- */
@@ -411,6 +415,7 @@ static uint64_t TGLHashMessage(uint64_t h, const tgl_message_view *v)
         h = TGLHashInt(h, ((int64_t)v->video_w << 20) ^ v->video_h);
         h = TGLHashInt(h, (int64_t)v->video_thumb_len);
     }
+    h = TGLHashInt(h, (int64_t)v->gif_savable ^ v->gif_id);
     if (v->has_gif) {
         h = TGLHashInt(h, (int64_t)1 | ((int64_t)v->video_thumb_dl << 1));
         h = TGLHashInt(h, ((int64_t)v->video_w << 20) ^ v->video_h ^ ((int64_t)v->video_size << 32));
@@ -438,7 +443,7 @@ static uint64_t TGLHashDialog(const tgl_dialog_view *v)
     h = TGLHashInt(h, (int64_t)v->is_self | ((int64_t)v->is_deleted << 1) | ((int64_t)v->is_bot << 2) |
                       ((int64_t)v->is_broadcast << 3) | ((int64_t)v->verified << 4) | ((int64_t)v->can_write << 5) |
                       ((int64_t)v->pinned << 6) | ((int64_t)v->muted << 7) | ((int64_t)v->unread_mark << 8) |
-                      ((int64_t)v->has_last << 9) | ((int64_t)v->archived << 10) | ((int64_t)v->can_stickers << 11) | ((int64_t)v->can_video << 12) | ((int64_t)v->can_round << 13) | ((int64_t)v->can_files << 14));
+                      ((int64_t)v->has_last << 9) | ((int64_t)v->archived << 10) | ((int64_t)v->can_stickers << 11) | ((int64_t)v->can_video << 12) | ((int64_t)v->can_round << 13) | ((int64_t)v->can_files << 14) | ((int64_t)v->can_gifs << 15));
     h = TGLHashInt(h, v->members);
     h = TGLHashInt(h, v->unread);
     h = TGLHashInt(h, v->mentions);
@@ -675,6 +680,9 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     /* the bot's name is only known with the store: a row built without it must be built again */
     NSString *botName = v->markup ? TGLStrN(tgl_chats_bot_username(store, tgl_markup_bot(v->markup))) : nil;
     sig = TGLHashBytes(sig, [botName UTF8String] ? [botName UTF8String] : "", strlen([botName UTF8String] ? [botName UTF8String] : ""));
+    /* a new counter rebuilds the row */
+    TGLThreadInfo *thread = store && v->id > 0 ? TGLThreadInfoFrom(store, tgl_chats_opened(store), v->id) : nil;
+    if (thread) sig = TGLHashInt(sig, (int64_t)thread.signature);
     m = [_messageCache objectForKey:key];
     if (!m || m->_sig != sig) {
         m = [[TGLMessage alloc] init];
@@ -704,6 +712,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
             m.botName = botName;
         }
         m.poll = TGLPollFrom(v->poll);
+        m.threadInfo = thread;
         m.maskedText = m.displayText;
         if (v->fmt) {
             char *hidden = tgl_fmt_mask(v->text, v->fmt);
@@ -784,7 +793,9 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
             m.fileName = TGLStrN(v->media_name);
             m.caption = TGLStrN(v->text);
         }
-        if (v->has_gif && v->id > 0) {
+        if (v->has_gif && (v->id > 0 || v->local_id != 0)) {          /* also one of ours that is still being sent */
+            m.gifSavable = v->gif_savable != 0;
+            m.gifID = v->gif_id;
             uint8_t *jpeg = NULL;
             size_t jn = 0;
             BOOL image = v->has_image != 0;
@@ -794,7 +805,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
             m.gifWidth = image ? v->image_w : v->video_w;
             m.gifHeight = image ? v->image_h : v->video_h;
             m.gifDownload = image ? v->image_download != 0 && v->image_size <= TGL_GIF_MAX_BYTES : v->video_size <= TGL_MEDIA_MAX_VIDEO;
-            m.gifThumbDownload = (image ? v->image_thumb_dl : v->video_thumb_dl) != 0;
+            m.gifThumbDownload = v->id > 0 && (image ? v->image_thumb_dl : v->video_thumb_dl) != 0;
             m.caption = TGLStrN(v->text);
             if ((image ? v->image_thumb != NULL : v->video_thumb != NULL) &&
                 (image ? tgl_image_thumb_jpeg(v, &jpeg, &jn) : tgl_video_thumb_jpeg(v, &jpeg, &jn)) == TGL_OK && jpeg)
@@ -860,6 +871,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     d.verified = v.verified != 0;
     d.canWrite = v.can_write != 0;
     d.canStickers = v.can_stickers != 0;
+    d.canGifs = v.can_gifs != 0;
     d.canVideo = v.can_video != 0;
     d.canFiles = v.can_files != 0;
     d.canPolls = v.can_polls != 0;
@@ -943,8 +955,10 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
         return snap;
     }
     n = tgl_chats_message_count(s);
+    snap->_thread = TGLThreadStateFrom(s);
     for (i = 0; i < n; i++) {
         if (!tgl_chats_message_at(s, i, &v)) break;
+        if (snap->_thread && v.reply_to_id == snap->_thread.root) v.reply_to_id = 0;      /* every comment would quote the post */
         [list addObject:[self messageFromView:&v cache:fresh store:s]];
     }
     _messageCache = fresh;
@@ -1057,6 +1071,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     BOOL _historyLoaded, _historyComplete;
     NSUInteger _generation;
     BOOL _markReadInFlight;
+    TGLThreadState *_openThread;
     /* mailbox: any thread, guarded by _lock */
     NSLock *_lock;
     TGLDialogsSnapshot *_boxDialogs;
@@ -1078,7 +1093,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     totalUnread = _totalUnread, archiveDialogs = _archiveDialogs, archiveLoaded = _archiveLoaded, archiveComplete = _archiveComplete,
     archivePresent = _archivePresent, archiveUnread = _archiveUnread, openPeer = _openPeer, messages = _messages, historyLoaded = _historyLoaded,
     historyComplete = _historyComplete, contacts = _contacts, contactsLoaded = _contactsLoaded, openInfo = _openInfo,
-    selfPhotoID = _selfPhotoID;
+    selfPhotoID = _selfPhotoID, openThread = _openThread;
 
 + (TGLChats *)sharedChats
 {
@@ -1208,6 +1223,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     _archiveLoaded = _archiveComplete = _archivePresent = NO;
     _archiveUnread = 0;
     _openPeer = nil;
+    _openThread = nil;
     _generation++;
     _messages = [NSArray array];
     _historyLoaded = NO;
@@ -1264,6 +1280,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     [self adoptSentPhotosIn:_messages];                  /* a photo delivered just now: its picture goes into the sealed cache */
     _historyLoaded = s.loaded;
     _historyComplete = s.complete;
+    _openThread = s.thread;
     [[NSNotificationCenter defaultCenter] postNotificationName:TGLChatsMessagesDidChangeNotification object:self];
 }
 
@@ -1337,6 +1354,7 @@ static TGLPeer *TGLPeerFromResult(NSInteger type, int64_t peerID)
     }
     _generation++;
     _openPeer = peer;
+    _openThread = nil;
     _openInfo = nil;
     _messages = [NSArray array];
     _historyLoaded = NO;
@@ -1348,11 +1366,32 @@ static TGLPeer *TGLPeerFromResult(NSInteger type, int64_t peerID)
     [client chatOp:TGLChatOpLoadOlder peerType:peer.type peerID:peer.peerID generation:_generation text:nil localID:0 completion:completion];
 }
 
+- (void)openThread:(TGLThreadState *)thread peer:(TGLPeer *)peer completion:(TGLChatsCompletion)completion
+{
+    TGLClient *client = [TGLClient sharedClient];
+    tgl_thread t = thread.thread;
+    __block NSError *failed = nil;
+    _generation++;
+    _openPeer = peer;
+    _openThread = thread;
+    _openInfo = nil;
+    _messages = [NSArray array];
+    _historyLoaded = NO;
+    _historyComplete = NO;
+    _markReadInFlight = NO;
+    [[NSNotificationCenter defaultCenter] postNotificationName:TGLChatsMessagesDidChangeNotification object:self];
+    [client openThreadWork:^int(struct tgl_chats *s) { return tgl_chats_thread_open(s, &t); } generation:_generation
+                completion:^(NSError *error) { failed = error; }];
+    [client chatOp:TGLChatOpLoadOlder peerType:peer.type peerID:peer.peerID generation:_generation text:nil localID:0
+        completion:^(NSError *error) { if (completion) completion(failed ? failed : error); }];
+}
+
 - (void)closePeer
 {
     BOOL had = _openPeer != nil;
     _generation++;
     _openPeer = nil;
+    _openThread = nil;
     _openInfo = nil;
     _messages = [NSArray array];
     _historyLoaded = NO;

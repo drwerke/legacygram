@@ -870,6 +870,7 @@ static void print_dialogs(tgl_chats *s)
 #include "rich_cmds.h"
 #include "bot_cmds.h"
 #include "poll_cmds.h"
+#include "thread_cmds.h"
 
 static void print_messages(tgl_chats *s)
 {
@@ -1446,6 +1447,8 @@ static void stk_cmd(tgl_client *c, const char *sub, const char *args)
         report(c, rc);
 }
 
+#include "gif_cmds.h"
+
 /* Chat list extras (core/tgl_chats_more.h). 1: the command was one of them. */
 static int more_cmd(tgl_client *c, char **tok, int nt, const char *rest, int *rc)
 {
@@ -1678,6 +1681,16 @@ static int repl_cmd(tgl_client *c, char *line)
     }
     if (!strncmp(p, "b ", 2)) {
         bot_cmd(g_chats, p + 2);
+        say("DONE");
+        return 0;
+    }
+    if (!strncmp(p, "t ", 2)) {
+        thread_cmd(g_chats, p + 2);
+        say("DONE");
+        return 0;
+    }
+    if (!strncmp(p, "gf ", 3)) {
+        gif_cmd(c, p + 3);
         say("DONE");
         return 0;
     }

@@ -576,7 +576,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     UINavigationController *nav = self.navigationController;
     UIViewController *vc;
     for (vc in nav.viewControllers) {                      /* came from this very chat: go back to it */
-        if ([vc isKindOfClass:[TGLConversationViewController class]] && [[TGLChats sharedChats].openPeer isEqual:_peer]) {
+        if ([vc isKindOfClass:[TGLConversationViewController class]] && [(TGLConversationViewController *)vc showsChatOfPeer:_peer]) {
             [nav popToViewController:vc animated:YES];
             return;
         }

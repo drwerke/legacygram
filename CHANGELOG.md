@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 (2026-12-24)
+
+- Send GIFs from a tab of the sticker panel: your saved GIFs and a search through Telegram's @gif bot. Save or remove a GIF with a long
+  press. The grid shows still pictures only, to stay light on old devices.
+- Comments under channel posts, and reply threads in groups: a bar with the count and the latest faces, a screen to read and write them
+  (text and media), unread marks, and a button to join the discussion group where that is needed.
+- Fixed: once the cache was loaded, stickers no longer refreshed an expired reference, joined the recent ones or were cleared on logout.
+
 ## 0.4.0 (2026-12-24)
 
 - Bots: buttons under messages, bot keyboards, the START button and the command list.

@@ -945,7 +945,7 @@ static NSString *file_context(NSString *key, BOOL test, int64_t uid)
     TGLImageSpec *_spec;
     void (^_changed)(void);
 }
-@synthesize image = _image, changed = _changed;
+@synthesize image = _image, changed = _changed, round = _round;
 
 - (id)init
 {
@@ -1003,7 +1003,7 @@ static NSString *file_context(NSString *key, BOOL test, int64_t uid)
     spec.peerID = peerID;
     spec.photoID = photoID;
     spec.pixels = CGSizeMake(px, px);
-    spec.corner = px * 0.14;
+    spec.corner = _round ? px / 2 : px * 0.14;
     if (_spec && [[_spec memoryKey] isEqualToString:[spec memoryKey]] && _spec.peerID == peerID) {
         if (!_image && !_token) [self start:NO];             /* same picture, still missing: ask again (cool-down applies) */
         return;

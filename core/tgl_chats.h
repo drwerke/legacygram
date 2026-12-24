@@ -121,6 +121,8 @@ typedef struct {
     /* GIFs (kind GIF): has_gif with has_image = 1 is a real image/gif (the image_* fields, tgl_chats_message_image); with
      * has_image = 0 it is an animated MP4 without sound: the video_* fields below and tgl_chats_message_video. has_video stays 0. */
     int has_gif;
+    int gif_savable;               /* a GIF of this message may be saved (tgl_gifs.h): not protected, not view-once */
+    int64_t gif_id;                /* its document id (also of a pending GIF), 0 otherwise */
     int has_video;
     int video_duration;            /* seconds as announced (0 = unknown) */
     int video_size;                /* bytes as announced (0 = unknown) */
@@ -172,6 +174,7 @@ typedef struct {
     int is_deleted, is_bot, is_broadcast /* channel, not supergroup */, verified;
     int members;                   /* groups/channels, 0 = unknown */
     int can_stickers;              /* stickers may be sent here (can_write and no sticker or media ban) */
+    int can_gifs;                  /* the same for GIFs */
     int can_video, can_round;      /* the same for videos and round video messages */
     int can_files;                 /* the same for documents */
     int can_polls;                 /* a poll may be created here (tgl_chats_poll.h) */

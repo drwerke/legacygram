@@ -69,6 +69,8 @@
 #include "tgl_chats.h"
 #import "TGLMore.h"
 #import "TGLStickers.h"
+#import "TGLClientGifs.h"
+#import "TGLThreads.h"
 #include "tgl_media.h"
 #import "TGLFileOpener.h"
 #include "tgl_voice.h"
@@ -309,6 +311,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     NSError *_initError;
     tgl_chats *_chats;
     tgl_stickers *_stickers;                 /* sticker library over _chats; same lifetime */
+    tgl_gifs *_gifs;                         /* saved GIFs and search, likewise (TGLGifs) */
     BOOL _stickersLoaded;                    /* the sealed file was read (or there is none): only then may it be rewritten */
     unsigned _stickersSavedRev;
     int64_t _callDiagAt;
@@ -669,6 +672,8 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     for (NSString *path in [_sentVideos allValues]) [TGLSendFiles remove:path];
     [_sentVideos removeAllObjects];
 }
+
+- (tgl_gifs *)gifStore { return _gifs; }
 
 /* Videos are uploaded for minutes: everything else goes in front of them. */
 - (void)queueUnsent:(int64_t)lid
@@ -1102,6 +1107,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     _chats = tgl_chats_new(c);                 /* NULL: chat commands fail with an internal error */
     tgl_chats_set_video_device(_chats, TGLVideoDevice());   /* which version of a video is downloaded */
     _stickers = tgl_stickers_new(_chats);      /* NULL: sticker commands fail */
+    _gifs = tgl_gifs_new(_chats);              /* NULL: GIF commands fail */
     _media = tgl_media_new(c, _chats);         /* NULL: pictures fail, nothing else is affected */
     _callmgr = tgl_callmgr_new(tgl_client_schema(c), TGLCallRpc, (__bridge void *)self);   /* NULL: calls are refused, nothing else is affected */
     if (_callmgr) {
@@ -1314,6 +1320,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     _pubDC = 0;
     _initError = nil;
     _stickers = NULL; _stickersLoaded = NO;
+    _gifs = NULL;
     _chats = NULL; _book = NULL; _media = NULL; _cache = nil; _callmgr = NULL; _callaudio = NULL; _callAudioOn = NO;
     _bookRestored = _bookActive = _bookRunIsDelete = NO;
     _bookSavedRev = 0;
@@ -1380,6 +1387,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     if (_media) tgl_media_free(_media);
     if (_book) tgl_book_free(_book);
     if (_stickers) tgl_stickers_free(_stickers);
+    if (_gifs) tgl_gifs_free(_gifs);
     if (_chats) tgl_chats_free(_chats);
     [_cond lock];
     dead = _c;
@@ -2433,6 +2441,7 @@ static TGLMediaStatus TGLMediaStatusForCode(int rc)
         }
         return TGL_ERR_ARG;
     }
+    if (job.stickerThumb && job.messageID == 0 && _gifs && tgl_gifs_thumb_ref(_gifs, job.photoID, ref) == TGL_OK) return TGL_OK;
     if (job.setThumb || ((job.sticker || job.stickerThumb) && job.messageID == 0)) {
         /* Stickers of the library (the picker, a pending sticker), not of a message. */
         if (!_stickers) return TGL_ERR_ARG;
@@ -3420,7 +3429,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         snap = [_builder dialogsFromStore:_chats];
         if (snap) [TGLChats submitDialogs:snap environment:_threadEnv];          /* nil: only presence changed, the list is the same objects */
     }
-    if (_forceMessages || mr != _pubMessagesRev || mf != _pubMessagesFlags) {
+    if (TGLThreadStateChanged(_chats) || _forceMessages || mr != _pubMessagesRev || mf != _pubMessagesFlags) {
         _forceMessages = NO;
         _pubMessagesRev = mr;
         _pubMessagesFlags = mf;
@@ -3575,7 +3584,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             }
         } else if (now >= _syncRetryAt && !tgl_chats_needs_sync(_chats) && tgl_chats_history_loaded(_chats) &&
                    (tgl_chats_reply_fetch(_chats) > 0 || tgl_chats_react_poll(_chats) > 0 ||
-                    tgl_chats_poll_refresh(_chats) > 0)) {
+                    tgl_chats_poll_refresh(_chats) > 0 || TGLThreadPoll(_chats))) {
             busy = YES;                                      /* quoted originals that no cache held: one batched, rate limited request */
         } else if (now >= _syncRetryAt && tgl_chats_needs_sync(_chats)) {
             int rc = tgl_chats_sync(_chats);
@@ -3678,6 +3687,16 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     return rc;
 }
 
+- (void)openThreadWork:(int (^)(struct tgl_chats *chats))work generation:(NSUInteger)generation completion:(TGLChatOpCompletion)completion
+{
+    TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
+    cmd.kind = TGLCmdChatOpen;
+    cmd.generation = generation;
+    cmd.work = work;
+    cmd.chatCompletion = completion;
+    [self push:cmd];
+}
+
 - (void)storeLocal:(BOOL)local work:(int (^)(struct tgl_chats *chats))work completion:(TGLChatOpCompletion)completion
 {
     TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
@@ -3710,7 +3729,8 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         _threadGen = cmd.generation;
         _forceMessages = YES;
         _forceInfo = YES;
-        rc = tgl_chats_open(_chats, peer);
+        rc = cmd.work ? cmd.work(_chats) : tgl_chats_open(_chats, peer);      /* work: a thread */
+        cmd.work = nil;
         if (rc != TGL_OK) {
             (void)tgl_chats_open(_chats, none);
             err = [self simpleError:rc];

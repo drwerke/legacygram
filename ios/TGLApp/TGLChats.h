@@ -27,6 +27,7 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @end
 
 @class TGLPoll;
+@class TGLThreadInfo, TGLThreadState;
 
 @interface TGLMessage : NSObject
 @property (nonatomic, readonly) int32_t messageID;                /* 0 while not confirmed */
@@ -87,6 +88,8 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 /* GIFs: hasGif = shown animated (TGLGifPlayer). gifImage: a real image/gif file, else a silent MP4. Such a message has neither
  * hasImage nor hasVideo. gifDownload: within the size and pixel limits. gifThumb / gifThumbDownload: as for videos. The caption is
  * in `caption`. */
+@property (nonatomic, readonly) BOOL gifSavable;                  /* "Save GIF" may be offered */
+@property (nonatomic, readonly) int64_t gifID;
 @property (nonatomic, readonly) BOOL hasGif, gifImage, gifDownload, gifThumbDownload;
 @property (nonatomic, readonly) NSInteger gifWidth, gifHeight, gifSize;
 @property (nonatomic, readonly, copy) NSData *gifThumb;
@@ -115,6 +118,7 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @property (nonatomic, readonly, strong) NSData *markup;           /* a tgl_markup block: bot buttons or keyboard; nil = none */
 @property (nonatomic, readonly, copy) NSString *botName;          /* public name of the bot behind the markup */
 @property (nonatomic, readonly, strong) TGLPoll *poll;           /* TGLPolls.h; nil: not a poll (or one the store could not read) */
+@property (nonatomic, readonly, strong) TGLThreadInfo *threadInfo; /* TGLThreads.h; comments or replies, nil = none */
 /* What the user may do with this message, computed by the core (limits from the server's config, rights in the chat, protected
  * content). Server refusals are still possible and are reported. */
 @property (nonatomic, readonly) BOOL canCopy, canEdit, canDeleteForMe, canDeleteForAll, canForward;
@@ -136,6 +140,7 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @property (nonatomic, readonly, copy) NSString *title;            /* localized for Saved Messages and deleted accounts */
 @property (nonatomic, readonly, copy) NSString *initials;
 @property (nonatomic, readonly) BOOL isSelf, bot, broadcast, verified, canWrite, pinned, muted, unreadMark, archived;
+@property (nonatomic, readonly) BOOL canGifs;                     /* the same for GIFs */
 @property (nonatomic, readonly) BOOL canStickers;                 /* writing is allowed and stickers are not banned */
 @property (nonatomic, readonly) BOOL canVideo, canRound;          /* the same for videos and round video messages */
 @property (nonatomic, readonly) BOOL canFiles;                    /* and for documents */
@@ -219,6 +224,10 @@ typedef void (^TGLChatsCompletion)(NSError *error);               /* main thread
 /* Clears messages at once on the main thread, then loads the newest page. */
 - (void)openPeer:(TGLPeer *)peer completion:(TGLChatsCompletion)completion;
 - (void)closePeer;
+/* Like openPeer for a discussion (TGLThreads.h): `peer` is the thread's group. openThread follows the thread's counters and rights
+ * (nil until it is open). */
+- (void)openThread:(TGLThreadState *)thread peer:(TGLPeer *)peer completion:(TGLChatsCompletion)completion;
+@property (nonatomic, readonly, strong) TGLThreadState *openThread;
 - (void)loadOlderWithCompletion:(TGLChatsCompletion)completion;
 - (void)markRead;
 

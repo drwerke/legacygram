@@ -652,6 +652,7 @@ static void limits_default(tgl_client_limits *l)
 {
     l->edit_time = 172800; l->revoke_time = INT_MAX; l->revoke_pm_time = INT_MAX; l->revoke_pm_inbox = 1;
     l->forwarded_max = 100; l->from_server = 0;
+    memset(l->gif_bot, 0, sizeof l->gif_bot);
 }
 
 static int limit_val(const tgl_value *cfg, const char *name, int *out, int lo)
@@ -668,6 +669,11 @@ static void learn_limits(tgl_client *c, const tgl_value *cfg)
     tgl_client_limits l;
     const tgl_value *inbox = tgl_get(cfg, "revoke_pm_inbox");
     limits_default(&l);
+    {
+        const tgl_value *bot = tgl_get(cfg, "gif_search_username");       /* a public name: checked again before use */
+        if (bot && bot->kind == TGL_V_BYTES && bot->nbytes < sizeof l.gif_bot)
+            memcpy(l.gif_bot, bot->bytes, bot->nbytes);
+    }
     limit_val(cfg, "edit_time_limit", &l.edit_time, 0);
     limit_val(cfg, "revoke_time_limit", &l.revoke_time, 0);
     limit_val(cfg, "revoke_pm_time_limit", &l.revoke_pm_time, 0);

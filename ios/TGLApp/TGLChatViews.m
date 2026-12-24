@@ -20,6 +20,7 @@
 #import "TGLImageFile.h"
 #import "TGLFileOpener.h"
 #import <QuartzCore/QuartzCore.h>
+#import "TGLThreads.h"
 #include "tgl_voice.h"
 
 static const CGFloat kSide = 4, kTail = 7, kPadX = 10, kPadTop = 8, kPadBottom = 8, kNameH = 17, kTimeH = 13, kMinBubbleH = 35,
@@ -50,7 +51,7 @@ static UIImage *TGLBubbleImage(BOOL outgoing)
     NSInteger _day;
     TGLTextLayout *_layout;
     CGFloat _layoutWidth, _height;
-    CGRect _bubbleRect, _pillRect, _nameRect, _failedRect, _fwdRect, _quoteRect;
+    CGRect _bubbleRect, _pillRect, _nameRect, _failedRect, _fwdRect, _quoteRect, _threadRect;
     CGPoint _textOrigin, _timeOrigin, _statusOrigin;
     UIImage *_statusImage;
     BOOL _hasPhoto, _timeOnPhoto, _hasVoice, _hasVideo, _bubbleless, _hasSticker, _hasImageFile, _hasGif, _hasSecret;
@@ -63,7 +64,7 @@ static UIImage *TGLBubbleImage(BOOL outgoing)
 @synthesize reactionRects = _reactionRects, spoilersRevealed = _spoilersRevealed, buttonRects = _buttonRects, pollBubble = _pollBubble;
 @synthesize hasImageFile = _hasImageFile, hasGif = _hasGif, hasSecret = _hasSecret;
 @synthesize hasVideo = _hasVideo, bubbleless = _bubbleless, hasSticker = _hasSticker;
-@synthesize quoteRect = _quoteRect;
+@synthesize quoteRect = _quoteRect, threadRect = _threadRect;
 @synthesize fwdRect = _fwdRect, hasVoice = _hasVoice, voiceRect = _voiceRect, voiceBars = _voiceBars;
 @synthesize hasPhoto = _hasPhoto, timeOnPhoto = _timeOnPhoto, photoRect = _photoRect, timePillRect = _timePillRect;
 @synthesize kind = _kind, message = _message, key = _key, text = _text, timeString = _timeString, showSender = _showSender,
@@ -239,7 +240,7 @@ static UIFont *TGLQuoteTextFont(void) { return [UIFont systemFontOfSize:13]; }
         CGFloat w = 8 + ceil([TGLEmojiText widthOfText:r.emoji font:TGLReactionFont()]) + 4 + ceil([count sizeWithFont:TGLPillFont()].width) + 8;
         [widths addObject:[NSNumber numberWithFloat:MAX(w, 36)]];
     }
-    y = CGRectGetMaxY(_buttonRects ? [[_buttonRects lastObject] CGRectValue] : _bubbleRect) + 2;
+    y = CGRectGetMaxY(_buttonRects ? [[_buttonRects lastObject] CGRectValue] : [self rectAboveButtons]) + 2;
     left = CGRectGetMinX(_bubbleRect) + (_bubbleless || out ? 0 : kTail);
     right = CGRectGetMaxX(_bubbleRect) - (_bubbleless || !out ? 0 : kTail);
     for (i = 0; i <= n; i++) {
@@ -708,6 +709,65 @@ static const CGFloat kVoiceBtn = 38, kVoiceGap = 8, kBarW = 2, kBarGap = 1;
     }
 }
 
+- (TGLMessage *)threadMessage
+{
+    if (_kind != TGLRowMessage) return nil;
+    if (!_album) return _message.threadInfo ? _message : nil;
+    for (TGLMessage *m in _album)
+        if (m.threadInfo) return m;
+    return nil;
+}
+
+/* The bubble and, where there is no bubble, the comment bar hanging under it. */
+- (CGRect)rectAboveButtons
+{
+    CGRect r = _bubbleRect;
+    if (!CGRectIsEmpty(_threadRect)) r.size.height = MAX(CGRectGetMaxY(r), CGRectGetMaxY(_threadRect)) - r.origin.y;
+    return r;
+}
+
+/* The comment bar takes the foot of the bubble. A short text makes a bubble too narrow for it: the bubble grows towards the free
+ * side, taking the content with it on our own messages and the time with it on the others. */
+- (void)layoutThreadForWidth:(CGFloat)W
+{
+    TGLThreadInfo *info = [self threadMessage].threadInfo;
+    BOOL out = _message.outgoing;
+    CGFloat maxW = MIN(floor(W * 0.82), 460), need, w, d;
+    _threadRect = CGRectZero;
+    if (!info) return;
+    need = [TGLThreadBarView widthForInfo:info];
+    if (_bubbleless) {
+        w = MIN(MAX(_bubbleRect.size.width, need), maxW);
+        _threadRect = CGRectMake(out ? CGRectGetMaxX(_bubbleRect) - w : CGRectGetMinX(_bubbleRect), CGRectGetMaxY(_bubbleRect) + 2,
+                                 w, TGL_THREAD_BAR_HEIGHT);
+        _height += TGL_THREAD_BAR_HEIGHT + 2;
+        return;
+    }
+    d = ceil(MIN(need + kTail, maxW) - _bubbleRect.size.width);
+    if (d > 0) {
+        _bubbleRect.size.width += d;
+        if (!out) {
+            _timeOrigin.x += d;
+            _statusOrigin.x += d;
+        } else {
+            _bubbleRect.origin.x -= d;
+            _textOrigin.x -= d;
+            _nameRect.origin.x -= d;
+            if (!CGRectIsEmpty(_fwdRect)) _fwdRect.origin.x -= d;
+            if (!CGRectIsEmpty(_quoteRect)) _quoteRect.origin.x -= d;
+            if (!CGRectIsEmpty(_photoRect)) _photoRect.origin.x -= d;
+            if (!CGRectIsEmpty(_timePillRect)) _timePillRect.origin.x -= d;
+            if (!CGRectIsEmpty(_voiceRect)) _voiceRect.origin.x -= d;
+            if (!CGRectIsEmpty(_failedRect)) _failedRect.origin.x -= d;
+            for (TGLChatRow *t in _tiles) t->_photoRect.origin.x -= d;
+        }
+    }
+    _bubbleRect.size.height += TGL_THREAD_BAR_HEIGHT;
+    _threadRect = CGRectMake(CGRectGetMinX(_bubbleRect) + (out ? 0 : kTail), CGRectGetMaxY(_bubbleRect) - TGL_THREAD_BAR_HEIGHT,
+                             _bubbleRect.size.width - kTail, TGL_THREAD_BAR_HEIGHT);
+    _height += TGL_THREAD_BAR_HEIGHT;
+}
+
 - (void)layoutForWidth:(CGFloat)W
 {
     if (W == _layoutWidth && _height > 0) return;
@@ -716,7 +776,8 @@ static const CGFloat kVoiceBtn = 38, kVoiceGap = 8, kBarW = 2, kBarGap = 1;
         [self layoutPillForWidth:W];
     } else {
         [self layoutMessageForWidth:W];
-        _buttonRects = TGLBotButtonRects(_message.markup, _bubbleRect, _message.outgoing, _bubbleless, W);
+        [self layoutThreadForWidth:W];
+        _buttonRects = TGLBotButtonRects(_message.markup, [self rectAboveButtons], _message.outgoing, _bubbleless, W);
         if (_buttonRects) _height = MAX(_height, CGRectGetMaxY([[_buttonRects lastObject] CGRectValue]) + kGap);
         [self layoutReactionsForWidth:W];
     }
@@ -1855,6 +1916,8 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     TGLGifView *_gifView;
     NSMutableArray *_albumViews;
     TGLBotButtonsView *_botView;
+    TGLThreadBarView *_threadView;
+    UIView *_threadBubbleElement;            /* VoiceOver: the message itself, next to the comment bar */
     BOOL _flash;
 }
 @synthesize row = _row, menuText = _menuText, menuMask, menuMessageID, menuTarget;
@@ -2043,6 +2106,8 @@ static NSString *TGLVideoClock(NSTimeInterval t)
 {
     if (action == @selector(copy:)) return (menuMask & TGLMenuCopy) && [_menuText length] > 0;
     if (action == @selector(tglOpen:)) return (menuMask & TGLMenuOpen) != 0;
+    if (action == @selector(tglSaveGif:)) return (menuMask & TGLMenuSaveGif) != 0;
+    if (action == @selector(tglRemoveGif:)) return (menuMask & TGLMenuRemoveGif) != 0;
     if (action == @selector(tglPin:)) return (menuMask & TGLMenuPin) != 0;
     if (action == @selector(tglUnpin:)) return (menuMask & TGLMenuUnpin) != 0;
     if (action == @selector(tglReply:)) return (menuMask & TGLMenuReply) != 0;
@@ -2065,6 +2130,8 @@ static NSString *TGLVideoClock(NSTimeInterval t)
 - (void)tglReactions:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuReactions messageID:menuMessageID]; }
 - (void)tglRetract:(id)sender  { [menuTarget chatCellView:self menuAction:TGLChatMenuRetract messageID:menuMessageID]; }
 - (void)tglStopPoll:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuStopPoll messageID:menuMessageID]; }
+- (void)tglSaveGif:(id)sender   { [menuTarget chatCellView:self menuAction:TGLChatMenuSaveGif messageID:menuMessageID]; }
+- (void)tglRemoveGif:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuRemoveGif messageID:menuMessageID]; }
 - (void)tglOpen:(id)sender    { [menuTarget chatCellView:self menuAction:TGLChatMenuOpen messageID:menuMessageID]; }
 - (void)tglReply:(id)sender   { [menuTarget chatCellView:self menuAction:TGLChatMenuReply messageID:menuMessageID]; }
 - (void)tglForward:(id)sender { [menuTarget chatCellView:self menuAction:TGLChatMenuForward messageID:menuMessageID]; }
@@ -2187,6 +2254,38 @@ static NSString *TGLVideoClock(NSTimeInterval t)
     [_botView configureForRow:_row target:menuTarget];
 }
 
+- (void)showThreadBarIfNeeded
+{
+    TGLMessage *m = [_row threadMessage];
+    BOOL element = m && !_row.buttonRects;       /* the bot buttons' view already stands for the message */
+    _threadBubbleElement.hidden = !element;
+    if (!m) {
+        _threadView.hidden = YES;
+        return;
+    }
+    if (!_threadView) {
+        _threadView = [[TGLThreadBarView alloc] initWithFrame:_row.threadRect];
+        [_threadView addTarget:self action:@selector(threadTapped) forControlEvents:UIControlEventTouchUpInside];
+        _threadBubbleElement = [[UIView alloc] initWithFrame:CGRectZero];
+        _threadBubbleElement.userInteractionEnabled = NO;
+        _threadBubbleElement.isAccessibilityElement = YES;
+        [self addSubview:_threadBubbleElement];
+        _threadBubbleElement.hidden = !element;
+    }
+    _threadBubbleElement.frame = _row.bubbleRect;
+    _threadBubbleElement.accessibilityLabel = _row.accessibilityText;
+    _threadView.frame = _row.threadRect;
+    [self addSubview:_threadView];               /* above the pictures */
+    _threadView.hidden = NO;
+    [_threadView configureWithInfo:m.threadInfo boxed:_row.bubbleless];
+}
+
+- (void)threadTapped
+{
+    TGLMessage *m = [_row threadMessage];
+    if (m) [menuTarget threadTappedInMessage:m];
+}
+
 - (BOOL)isAccessibilityElement { return NO; }
 @end
 
@@ -2282,9 +2381,10 @@ static UIImage *TGLSelectionImage(BOOL checked)
     [_chatView showImageFileIfNeeded];
     [_chatView showStickerIfNeeded];
     [_chatView showGifIfNeeded];
+    [_chatView showThreadBarIfNeeded];
     [_chatView showButtonsIfNeeded];
     self.accessibilityLabel = row.accessibilityText;
-    self.isAccessibilityElement = row.buttonRects == nil;        /* else the bubble and each button are their own */
+    self.isAccessibilityElement = row.buttonRects == nil && ![row threadMessage];   /* else the bubble and each button are their own */
 }
 
 /* A voice bubble says what a tap does now (asked when VoiceOver reads it, so it is always current). */

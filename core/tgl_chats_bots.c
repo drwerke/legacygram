@@ -126,8 +126,7 @@ int tgl_chats_bot_share_phone(tgl_chats *s, tgl_peer p, int reply_id)
     media = with(with(media, "last_name", tgl_v_str(last)), "vcard", tgl_v_str(""));
     q = with(with(obj(s, "messages.sendMedia"), "peer", ip), "media", media);
     q = with(with(q, "message", tgl_v_str("")), "random_id", tgl_v_int(rid));
-    if (reply_id > 0)
-        q = with(q, "reply_to", with(obj(s, "inputReplyToMessage"), "reply_to_msg_id", tgl_v_int(reply_id)));
+    q = tgl_chats_x_reply(s, q, p, reply_id, rid);
     rc = tgl_chats_x_call(s, q, &res);
     tgl_wipe(phone, sizeof phone);
     if (rc == TGL_OK && res) {

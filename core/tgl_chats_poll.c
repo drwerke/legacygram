@@ -360,8 +360,7 @@ int tgl_chats_poll_create(tgl_chats *s, tgl_peer p, const tgl_poll_new *x, int r
         return TGL_ERR_ARG;
     }
     q = with(obj(s, "messages.sendMedia"), "peer", ip);
-    if (reply_to)
-        q = with(q, "reply_to", with(obj(s, "inputReplyToMessage"), "reply_to_msg_id", tgl_v_int(reply_to)));
+    q = tgl_chats_x_reply(s, q, p, reply_to, *random_id);
     q = with(with(with(q, "media", media), "message", tgl_v_str("")), "random_id", tgl_v_int(*random_id));
     rc = tgl_chats_x_call(s, q, &res);
     if (rpc_was(s, rc, "RANDOM_ID_DUPLICATE")) {   /* an earlier attempt did arrive */

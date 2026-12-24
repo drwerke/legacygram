@@ -13,7 +13,9 @@
 #include "tgl_reactn.h"
 #include "tgl_chats_bots.h"
 #include "tgl_chats_poll.h"
+#include "tgl_chats_thread_int.h"
 #include "tgl_media.h"
+#include "tgl_gifs.h"
 #include "tgl_crypto.h"
 #include "tgl_voice.h"
 #include "tgl_jpeg.h"
@@ -101,10 +103,12 @@ typedef struct {
              admin_del:1,     /* groups and channels: we may delete other people's messages (creator or delete_messages right) */
              has_full:1, blocked:1,
              ban_stk:1, def_ban_stk:1,      /* stickers (or all media) banned; not in the snapshot: relearned at the first sync */
+             ban_gif:1, def_ban_gif:1,      /* the same for GIFs */
              ban_vid:1, def_ban_vid:1, ban_round:1, def_ban_round:1,   /* the same for sending videos and round videos */
              ban_doc:1, def_ban_doc:1,       /* sending documents; like stickers, not in the snapshot */
              mega:1, def_no_info:1, def_no_invite:1,   /* for tgl_groups.c; memory only */
-             ban_poll:1, def_ban_poll:1;     /* sending polls; not in the snapshot */
+             ban_poll:1, def_ban_poll:1,     /* sending polls; not in the snapshot */
+             join_to_send:1;                 /* a group only members write in; not in the snapshot */
     uint32_t adm;                     /* TGL_ADM_*: our administrator rights (memory only, relearned with the chat) */
     int64_t migrated;                 /* basic group: the supergroup it became, 0 = none (memory only) */
     uint8_t pin_right, pin_all;       /* pinned messages: by admin right / allowed to every member; not in the snapshot */
@@ -132,6 +136,8 @@ typedef struct {
     tgl_react *rx;                   /* reactions, NULL = none */
     tgl_markup *mk;                  /* bot buttons or keyboard, NULL = none */
     tgl_poll *pl;                    /* TGL_MSG_POLL, NULL when the server sent no usable one */
+    int top;                         /* the thread its reply header puts it in (tgl_thread_top), 0 = none; memory only */
+    tgl_replies *th;                 /* comments / replies counter, NULL = none */
 } msg_t;
 
 typedef struct {
@@ -175,6 +181,8 @@ typedef struct {                          /* an unsent voice message or photo: t
     int64_t stamp;                        /* tgl_client_now_ms() when the upload started */
 } vup_t;
 
+typedef struct { tgl_gif_doc d; int64_t query_id; char result_id[65]; } gifp_t;   /* a pending GIF */
+
 typedef struct {
     int64_t local_id, random_id;
     tgl_peer key;
@@ -184,9 +192,11 @@ typedef struct {
     int64_t album;                        /* items of one album share it (0 = not in an album); not in the snapshot */
     uint8_t silent;                       /* send without sound; not in the snapshot */
     int reply_id;                         /* message of the same chat this one answers (0 = none): kept in the snapshot, sent with every retry */
+    int thread;                           /* root of the thread it was written in (0 = none): kept like reply_id */
     vup_t *vu;                            /* voice message (text is empty) or photo (text is the caption) */
     tgl_sticker_doc *stk;                 /* sticker (text is empty, vu is NULL); memory only */
     voice_t *stkv;                        /* the same document as a message holds it, for the pending bubble */
+    gifp_t *gif;                          /* a GIF of the saved list or the search (tgl_chats_gifs.inc); memory only */
 } pend_t;
 
 typedef struct { int type; int64_t cid; int id; unsigned seq; } tomb_t;
@@ -222,6 +232,7 @@ struct tgl_chats {
     tgl_more more;                           /* tgl_chats_more.h */
     tgl_hit_t hit[TGL_CHATS_MAX_HITS];       /* search results */
     tgl_sticker_hooks stk;                   /* the sticker library, when there is one */
+    tgl_gif_hooks gifs;                      /* saved GIFs and search, likewise */
     tgl_react_state react;                   /* tgl_chats_react.c */
     struct { tgl_rn_settings set; tgl_rn_ring ring; int floor, pending, off; } rn;   /* tgl_chats_reactn.inc */
     tgl_sched_state sched;                   /* tgl_sched.c */
@@ -251,6 +262,14 @@ struct tgl_chats {
     int64_t flood_until;
 
     tgl_peer open;
+    /* comments and reply threads (tgl_chats_thread.inc): thr the open one; thf the last found root; thmap which post a found
+     * thread belongs to; thrid the thread of requests that may be retried */
+    struct { uint8_t on, gone; tgl_thread t; int read_out, read_tried; msg_t root; int64_t next_poll_ms; } thr;
+    struct { tgl_peer group; int read_out; msg_t m; } thf;
+#define THR_MAP 16
+    struct { tgl_peer group, post_peer; int root, post_id; } thmap[THR_MAP]; unsigned thmap_at;
+#define THR_RID 8
+    struct { int64_t rid; int top; } thrid[THR_RID]; unsigned thrid_at;
     msg_t *h; size_t hn, caph;
     int hist_loaded, hist_complete, hist_stale, hist_fetch;     /* hist_fetch: the first page is on its way */
 
@@ -292,6 +311,25 @@ static void bump_presence(tgl_chats *s) { s->drev++; s->ctrev++; }      /* prese
 static const char *cs(const char *p) { return p ? p : ""; }
 
 static void sh_reset(tgl_chats *s);
+static int thr_is(const tgl_chats *s, tgl_peer p);
+static int pend_shown(const tgl_chats *s, const pend_t *p);
+static int gif_savable(const msg_t *m, const peer_t *chat);
+static void gif_pend_view(const pend_t *p, tgl_message_view *o);
+static voice_t *vc_from_gif(const tgl_gif_doc *d);
+static void thr_reset(tgl_chats *s);
+static void thr_clear_all(tgl_chats *s);
+static void thr_count(tgl_chats *s, tgl_peer key, const msg_t *m);
+static void thr_deliver(tgl_chats *s, tgl_peer key, msg_t *m, int tracked);
+static void thr_deleted(tgl_chats *s, int64_t chan, int id);
+static void thr_read_update(tgl_chats *s, const tgl_value *u, int inbox);
+static int thr_open_to_all(const tgl_chats *s, const peer_t *p);
+static int thr_request(tgl_chats *s, int offset_id, tgl_value **res);
+static size_t thr_filter(const tgl_chats *s, msg_t *pg, size_t n);
+static void thr_take_root(tgl_chats *s);
+static void thr_put_root(tgl_chats *s);
+static void thr_newest(tgl_chats *s, const tgl_value *res, size_t raw);
+static void thr_error(tgl_chats *s, int rc);
+static int rpc_is(const tgl_chats *s, const char *what);
 static void rn_clear(tgl_chats *s);
 static void rn_live(tgl_chats *s, tgl_peer key, int msg_id, const tgl_value *mr);
 static void rn_contents(tgl_chats *s, int64_t chan, const tgl_value *ids);
@@ -360,6 +398,7 @@ static void msg_free(msg_t *m)
     free(m->rx);
     free(m->mk);
     free(m->pl);
+    free(m->th);
     memset(m, 0, sizeof *m);
 }
 
@@ -369,6 +408,7 @@ static void msg_copy(msg_t *d, const msg_t *s)
     d->text = xdup(s->text); d->media = xdup(s->media); d->sarg = xdup(s->sarg); d->fwd_name = xdup(s->fwd_name);
     d->ph = NULL; d->vc = NULL;
     d->fmt = tgl_fmt_dup(s->fmt); d->rx = tgl_react_dup(s->rx); d->mk = tgl_markup_dup(s->mk); d->pl = tgl_poll_dup(s->pl);
+    d->th = tgl_replies_dup(s->th);
     if (s->ph && (d->ph = (photo_t *)malloc(sizeof *d->ph)) != NULL)
         *d->ph = *s->ph;
     if (s->vc && (d->vc = (voice_t *)malloc(sizeof *d->vc)) != NULL)
@@ -723,6 +763,11 @@ static int rights_ban_stk(const tgl_value *r)
     return r && (vflag(r, "send_stickers") || vflag(r, "send_media"));
 }
 
+static int rights_ban_gif(const tgl_value *r)
+{
+    return r && (vflag(r, "send_gifs") || vflag(r, "send_media"));
+}
+
 /* Our own administrator rights and the default restrictions that matter for managing a group. */
 static void reg_rights(peer_t *p, const tgl_value *c)
 {
@@ -777,6 +822,7 @@ static void reg_chat(tgl_chats *s, const tgl_value *c)
         p->noforwards = vflag(c, "noforwards") ? 1 : 0;
         p->def_ban = rights_ban(vget(c, "default_banned_rights")) ? 1 : 0;
         p->def_ban_stk = rights_ban_stk(vget(c, "default_banned_rights")) ? 1 : 0;
+        p->def_ban_gif = rights_ban_gif(vget(c, "default_banned_rights")) ? 1 : 0;
         p->def_ban_vid = rights_ban_vid(vget(c, "default_banned_rights")) ? 1 : 0;
         p->def_ban_doc = rights_ban_doc(vget(c, "default_banned_rights")) ? 1 : 0;
         p->def_ban_round = rights_ban_round(vget(c, "default_banned_rights")) ? 1 : 0;
@@ -818,6 +864,7 @@ static void reg_chat(tgl_chats *s, const tgl_value *c)
             p->admin_post = vflag(c, "admin_rights.post_messages") ? 1 : 0;
             p->admin_del = vflag(c, "admin_rights.delete_messages") ? 1 : 0;
             p->noforwards = vflag(c, "noforwards") ? 1 : 0;
+            p->join_to_send = vflag(c, "join_to_send") ? 1 : 0;
             p->ban_send = rights_ban(br) ? 1 : 0;
             p->ban_until = ival(vi(br, "until_date", 0));
             p->view_banned = vflag(br, "view_messages") ? 1 : 0;
@@ -828,11 +875,13 @@ static void reg_chat(tgl_chats *s, const tgl_value *c)
             p->def_ban_round = rights_ban_round(vget(c, "default_banned_rights")) ? 1 : 0;
             p->ban_stk = rights_ban_stk(br) ? 1 : 0;
             p->def_ban_stk = rights_ban_stk(vget(c, "default_banned_rights")) ? 1 : 0;
+            p->ban_gif = rights_ban_gif(br) ? 1 : 0;
+            p->def_ban_gif = rights_ban_gif(vget(c, "default_banned_rights")) ? 1 : 0;
             p->ban_doc = rights_ban_doc(br) ? 1 : 0;
             p->def_ban_doc = rights_ban_doc(vget(c, "default_banned_rights")) ? 1 : 0;
             p->ban_poll = rights_ban_poll(br) ? 1 : 0;
             p->def_ban_poll = rights_ban_poll(vget(c, "default_banned_rights")) ? 1 : 0;
-            if (p->ban_stk || p->ban_doc || p->ban_poll)
+            if (p->ban_stk || p->ban_gif || p->ban_doc || p->ban_poll)
                 p->ban_until = ival(vi(br, "until_date", 0));
             more_chat_rights(p, c);
         }
@@ -869,7 +918,9 @@ static int can_write(const tgl_chats *s, const peer_t *p)
     case TGL_PEER_GROUP:
         return !p->left && !p->hidden && (p->creator || p->admin || !p->def_ban);
     case TGL_PEER_CHANNEL:
-        if (p->left || p->view_banned || !p->has_hash)
+        if (s->thr.gone && s->open.type == p->type && s->open.id == p->id)
+            return 0;
+        if ((p->left && !thr_open_to_all(s, p)) || p->view_banned || !p->has_hash)
             return 0;
         if (p->creator)
             return 1;
@@ -894,6 +945,17 @@ static int can_stickers(const tgl_chats *s, const peer_t *p)
     if (p->ban_stk && (p->ban_until == 0 || p->ban_until > (int64_t)time(NULL)))
         return 0;
     return !p->def_ban_stk;
+}
+
+static int can_gifs(const tgl_chats *s, const peer_t *p)
+{
+    if (!can_write(s, p))
+        return 0;
+    if (p->type == TGL_PEER_USER || p->creator || p->admin)
+        return 1;
+    if (p->ban_gif && (p->ban_until == 0 || p->ban_until > (int64_t)time(NULL)))
+        return 0;
+    return !p->def_ban_gif;
 }
 
 /* Polls live in groups, channels we post to, chats with bots and Saved Messages. */
@@ -1588,6 +1650,7 @@ static int msg_parse(tgl_chats *s, const tgl_value *v, msg_t *m, tgl_peer *key)
     m->noforwards = vflag(v, "noforwards") ? 1 : 0;
     m->group = vi(v, "grouped_id", 0);
     parse_reply(vget(v, "reply_to"), *key, m);
+    m->top = tgl_thread_top(vget(v, "reply_to"), *key);
     if (svc) {
         m->kind = TGL_MSG_SERVICE;
         parse_action(s, vget(v, "action"), m->from_id, m);
@@ -1612,6 +1675,7 @@ static int msg_parse(tgl_chats *s, const tgl_value *v, msg_t *m, tgl_peer *key)
             m->mk = tgl_markup_parse(vget(v, "reply_markup"), vget(v, "via_bot_id") ? vi(v, "via_bot_id", 0) : m->from_id,
                                      vflag(v, "mentioned"));
         parse_fwd(vget(v, "fwd_from"), m);
+        m->th = tgl_replies_parse(vget(v, "replies"));
     }
     return 1;
 }
@@ -1692,6 +1756,7 @@ static void h_clear(tgl_chats *s)
     s->hn = 0;
     s->hist_loaded = s->hist_complete = s->hist_stale = 0;
     s->more.detached = 0;
+    thr_reset(s);
 }
 
 static void rc_free(rchat_t *r)
@@ -1733,6 +1798,7 @@ static void pend_free(pend_t *p)
     vup_free(p->vu);
     free(p->stk);
     free(p->stkv);
+    free(p->gif);
     memset(p, 0, sizeof *p);
 }
 
@@ -1767,7 +1833,10 @@ void tgl_chats_clear(tgl_chats *s)
         return;
     if (s->stk.clear)
         s->stk.clear(s->stk.ctx);
+    if (s->gifs.clear)
+        s->gifs.clear(s->gifs.ctx);
     h_clear(s);
+    thr_clear_all(s);
     tgl_react_state_clear(&s->react);
     rn_clear(s);
     tgl_sched_state_clear(&s->sched);
@@ -2005,6 +2074,7 @@ static void h_put(tgl_chats *s, msg_t *m)
         if (!m->local_id)
             m->local_id = s->h[i].local_id;
         m->pl = tgl_poll_keep_mine(m->pl, s->h[i].pl);
+        tgl_replies_keep(m->th, s->h[i].th);
         msg_free(&s->h[i]);
         s->h[i] = *m;
     } else {
@@ -2053,7 +2123,7 @@ static void rc_remember(tgl_chats *s)
     size_t k, i, oldest = 0;
     rchat_t *r;
     int ri;
-    if (s->open.type == TGL_PEER_NONE || !s->hist_loaded || s->hn == 0 || s->more.detached)
+    if (s->open.type == TGL_PEER_NONE || !s->hist_loaded || s->hn == 0 || s->more.detached || s->thr.on)
         return;
     ri = rc_find(s, s->open);
     if (ri >= 0)
@@ -2110,6 +2180,7 @@ static void rc_put(tgl_chats *s, size_t ri, msg_t *m)            /* inserts or r
     if (lo < r->n && r->m[lo].id == m->id) {
         if (!m->local_id)
             m->local_id = r->m[lo].local_id;
+        tgl_replies_keep(m->th, r->m[lo].th);
         msg_free(&r->m[lo]);
         r->m[lo] = *m;
     } else {
@@ -2410,6 +2481,8 @@ static void notify_live(tgl_chats *s, tgl_peer key, const msg_t *m)
             return;
         }
     }
+    if (s->peers[pi].type == TGL_PEER_CHANNEL && s->peers[pi].left && dl_find(s, pi) < 0)
+        return;
     if (!notify_eligible(s, &s->peers[pi], m))
         return;
     nq_push(s, &s->peers[pi], m, 1);
@@ -2540,6 +2613,8 @@ static void note_new(tgl_chats *s, tgl_peer key, const msg_t *m)
         return;
     di = dl_find(s, pi);
     if (di < 0) {
+        if (s->peers[pi].type == TGL_PEER_CHANNEL && s->peers[pi].left)
+            return;                               /* comments in a group we are not in: no chat of ours */
         di = dl_add(s, pi);
         if (di < 0)
             return;
@@ -2579,9 +2654,12 @@ static void deliver_new(tgl_chats *s, tgl_peer key, msg_t *m, int tracked)
             }
     }
     more_message(s, key, m);
+    thr_count(s, key, m);
     note_new(s, key, m);
     notify_live(s, key, m);
-    if (peq(s->open, key) && s->more.detached) {
+    if (thr_is(s, key)) {
+        thr_deliver(s, key, m, tracked);
+    } else if (peq(s->open, key) && s->more.detached) {
         bump_m(s);                               /* a window into the past: nothing is appended to it */
     } else if (peq(s->open, key) && (s->hist_loaded || s->hist_fetch) && (tracked || !s->hist_stale)) {
         h_put(s, m);
@@ -2610,6 +2688,7 @@ static void apply_edit(tgl_chats *s, tgl_peer key, msg_t *m)
     if (old) {
         tgl_react_keep_mine(m->rx, old->rx);
         m->pl = tgl_poll_keep_mine(m->pl, old->pl);
+        tgl_replies_keep(m->th, old->th);
     }
     m->touch = s->seq;
     if (pi >= 0 && (di = dl_find(s, pi)) >= 0 && s->dl[di].has_last && s->dl[di].last.id == m->id) {
@@ -2620,6 +2699,13 @@ static void apply_edit(tgl_chats *s, tgl_peer key, msg_t *m)
         s->dl[di].last.touch = s->seq;
         s->dl[di].touch = s->seq;
         bump_d(s);
+    }
+    if (thr_is(s, key)) {                       /* the chat's own remembered history follows too */
+        rc_edit(s, key, m);
+        if (m->id == s->thr.t.root && s->thr.root.id == m->id) {
+            msg_free(&s->thr.root);
+            msg_copy(&s->thr.root, m);
+        }
     }
     if (peq(s->open, key) && (s->hist_loaded || s->hist_fetch)) {
         h_pos(s, m->id, &found);
@@ -2672,6 +2758,8 @@ static void apply_delete(tgl_chats *s, tgl_peer box, const tgl_value *ids)
         tomb_add(s, box.type == TGL_PEER_CHANNEL ? TGL_PEER_CHANNEL : 0, box.type == TGL_PEER_CHANNEL ? box.id : 0, (int)id);
         dq_add(s, box, (int)id);
         sh_deleted(s, box, (int)id);
+        if (box.type == TGL_PEER_CHANNEL)
+            thr_deleted(s, box.id, (int)id);
         if (box.type == TGL_PEER_CHANNEL) {
             nq_purge(s, TGL_PEER_CHANNEL, box.id, (int)id, 1);
         } else {                                  /* ids of users and basic groups share one box: any such chat */
@@ -2693,7 +2781,7 @@ static void apply_delete(tgl_chats *s, tgl_peer box, const tgl_value *ids)
                 tgl_peer k2;
                 d->touch = s->seq;
                 k2.type = (tgl_peer_type)p->type; k2.id = p->id;
-                if (peq(k2, s->open) && s->hist_loaded && s->hn > 1) {
+                if (peq(k2, s->open) && !s->thr.on && s->hist_loaded && s->hn > 1) {
                     /* the open history knows the new last message */
                     int f2;
                     size_t at = h_pos(s, (int)id, &f2);
@@ -2716,13 +2804,14 @@ static void apply_delete(tgl_chats *s, tgl_peer box, const tgl_value *ids)
             size_t at = h_pos(s, (int)id, &found);
             if (found && (s->hist_loaded || s->hist_fetch)) {
                 int pi = ht_find(s, s->open.type, s->open.id);
-                if (pi >= 0 && !s->h[at].out && s->h[at].id > s->peers[pi].read_in) {
+                if (pi >= 0 && !s->thr.on && !s->h[at].out && s->h[at].id > s->peers[pi].read_in) {
                     int di = dl_find(s, pi);
                     if (di >= 0 && s->dl[di].unread > 0) { s->dl[di].unread--; s->dl[di].touch = s->seq; bump_d(s); }
                 }
                 h_remove(s, at);
                 bump_m(s);
-                handled = handled ? handled : 3;
+                if (!s->thr.on)                   /* a thread's history says nothing about the chat's row */
+                    handled = handled ? handled : 3;
             }
         }
         if (!handled)
@@ -2919,6 +3008,11 @@ static void apply_update(tgl_chats *s, const tgl_value *u, int64_t ctx_local)
     int is_chan_msg;
 
     s->seq++;
+    if (strcmp(n, "updateSavedGifs") == 0) {
+        if (s->gifs.changed)
+            s->gifs.changed(s->gifs.ctx);
+        return;
+    }
     if (tgl_sched_update(s, u) || more_update(s, u, n))
         return;
     if (strcmp(n, "updateMessageID") == 0) {
@@ -2936,6 +3030,10 @@ static void apply_update(tgl_chats *s, const tgl_value *u, int64_t ctx_local)
         key.type = TGL_PEER_CHANNEL; key.id = vi(u, "channel_id", 0);
         if (key.id > 0)
             apply_read(s, key, ival(vi(u, "max_id", 0)), strstr(n, "Inbox") != NULL ? ival(vi(u, "still_unread_count", -1)) : -1, strstr(n, "Inbox") != NULL);
+        return;
+    }
+    if (strcmp(n, "updateReadChannelDiscussionInbox") == 0 || strcmp(n, "updateReadChannelDiscussionOutbox") == 0) {
+        thr_read_update(s, u, strstr(n, "Inbox") != NULL);
         return;
     }
     if (strcmp(n, "updateChannelReadMessagesContents") == 0) {
@@ -3132,9 +3230,13 @@ static void apply_updates(tgl_chats *s, const tgl_value *v, int64_t ctx_local)
                 m.from_id = self_id(s); m.kind = TGL_MSG_TEXT;
                 m.text = xdup(cs(p->text));
                 m.fmt = vget(v, "entities") ? tgl_fmt_parse(vget(v, "entities"), m.text) : tgl_fmt_dup(p->fmt);
-                m.reply_id = p->reply_id;
+                m.reply_id = p->reply_id ? p->reply_id : p->thread;
+                m.top = p->thread ? p->thread : p->reply_id;
                 if (p->stk) {
                     m.kind = TGL_MSG_STICKER; m.media = xdup(p->stk->alt); m.vc = vc_from_doc(p->stk);
+                }
+                if (p->gif) {
+                    m.kind = TGL_MSG_GIF; m.vc = vc_from_gif(&p->gif->d);
                 }
                 p->hint = (int)id;
                 p->done = 1;
@@ -3646,12 +3748,12 @@ static void hist_merge_newest(tgl_chats *s, msg_t *pg, size_t n, unsigned S, int
     for (j = 0; j < s->npd; j++) {
         pend_t *p = &s->pd[j];
         size_t q;
-        if (!p->dup || p->done || !peq(p->key, s->open))
+        if (!p->dup || p->done || !pend_shown(s, p))
             continue;
         for (q = n; q > 0; q--) {
             msg_t *m = &pg[q - 1];
             if (m->out && !m->local_id && m->date >= p->date - 120 &&
-                (p->vu ? (p->vu->kind == UP_FILE ? m->kind != TGL_MSG_TEXT : m->kind == (p->vu->kind == UP_PHOTO ? TGL_MSG_PHOTO : TGL_MSG_VOICE)) : (p->stk ? m->kind == TGL_MSG_STICKER && m->vc && m->vc->id == p->stk->id :
+                (p->vu ? (p->vu->kind == UP_FILE ? m->kind != TGL_MSG_TEXT : m->kind == (p->vu->kind == UP_PHOTO ? TGL_MSG_PHOTO : TGL_MSG_VOICE)) : (p->gif ? m->kind == TGL_MSG_GIF && m->vc && m->vc->id == p->gif->d.doc.id : p->stk ? m->kind == TGL_MSG_STICKER && m->vc && m->vc->id == p->stk->id :
                         m->kind == TGL_MSG_TEXT && strcmp(cs(m->text), cs(p->text)) == 0))) {
                 m->local_id = p->local_id;
                 p->hint = m->id;
@@ -3734,9 +3836,14 @@ static int fetch_newest_inner(tgl_chats *s)
     if (s->more.detached)
         return TGL_OK;                               /* tgl_chats_load_newer and tgl_chats_latest move the window */
     s->hist_stale = 0;
-    rc = hist_request(s, key, 0, &res);
+    if (s->thr.gone) {
+        s->hist_loaded = s->hist_complete = 1;
+        return TGL_OK;
+    }
+    rc = s->thr.on ? thr_request(s, 0, &res) : hist_request(s, key, 0, &res);
     if (rc != TGL_OK) {
         s->hist_stale |= was_stale;
+        thr_error(s, rc);
         return rc;
     }
     if (!peq(key, s->open)) {
@@ -3764,11 +3871,18 @@ static int fetch_newest_inner(tgl_chats *s)
     }
     n = j;
     pi = ht_find(s, key.type, key.id);
-    if (pi >= 0 && is(res, "messages.channelMessages"))
+    if (s->thr.on) {                      /* a thread's page says nothing about the rest of the group: its pts is not taken */
+        n = thr_filter(s, pg, n);
+        thr_take_root(s);
+    } else if (pi >= 0 && is(res, "messages.channelMessages")) {
         box_set(&s->peers[pi].box, vi(res, "pts", -1));
+    }
     hist_merge_newest(s, pg, n, S, hist_complete_hint(res, raw));
     free(pg);
-    if (was_stale && (key.type == TGL_PEER_CHANNEL ? (pi >= 0 && s->peers[pi].box.stale) : s->common.stale))
+    if (s->thr.on) {
+        thr_newest(s, res, raw);
+        thr_put_root(s);
+    } else if (was_stale && (key.type == TGL_PEER_CHANNEL ? (pi >= 0 && s->peers[pi].box.stale) : s->common.stale))
         s->hist_stale = 1;
     pend_purge(s);
     tgl_value_free(res);
@@ -3809,9 +3923,11 @@ int tgl_chats_load_older(tgl_chats *s)
     key = s->open;
     S = s->seq;
     off = s->hn ? s->h[0].id : 0;
-    rc = hist_request(s, key, off, &res);
-    if (rc != TGL_OK)
+    rc = s->thr.on ? thr_request(s, off, &res) : hist_request(s, key, off, &res);
+    if (rc != TGL_OK) {
+        thr_error(s, rc);
         return rc;
+    }
     if (!peq(key, s->open)) {
         tgl_value_free(res);
         return TGL_OK;
@@ -3829,8 +3945,11 @@ int tgl_chats_load_older(tgl_chats *s)
             pg[j++] = pg[i];
     }
     n = j;
+    if (s->thr.on)
+        n = thr_filter(s, pg, n);
     hist_merge_older(s, pg, n, is(res, "messages.messages"));
     free(pg);
+    thr_put_root(s);
     tgl_value_free(res);
     return TGL_OK;
 }
@@ -3862,7 +3981,7 @@ int tgl_chats_open(tgl_chats *s, tgl_peer p)
     }
     if (pi < 0)
         return TGL_ERR_ARG;
-    if (peq(p, s->open))
+    if (peq(p, s->open) && !s->thr.on)
         return TGL_OK;
     {
         tgl_value *ip = input_peer(s, p);
@@ -4006,6 +4125,7 @@ static void view_msg(const tgl_chats *s, const msg_t *m, int read, const peer_t 
         o->file_size = m->vc->size;
         o->file_mime = m->vc->mime;
     }
+    if (gif_savable(m, chat)) { o->gif_savable = 1; o->gif_id = m->vc->id; }
     if (gif_movie(m)) {
         const voice_t *v = m->vc;
         o->has_gif = 1;
@@ -4035,7 +4155,7 @@ size_t tgl_chats_message_count(const tgl_chats *s)
         return 0;
     n = s->hn;
     for (i = 0; i < s->npd; i++)
-        if (!s->pd[i].done && peq(s->pd[i].key, s->open))
+        if (!s->pd[i].done && pend_shown(s, &s->pd[i]))
             n++;
     return n;
 }
@@ -4072,13 +4192,14 @@ int tgl_chats_message_at(const tgl_chats *s, size_t i, tgl_message_view *out)
     if (i < s->hn) {
         const msg_t *m = &s->h[i];
         int pi = ht_find(s, s->open.type, s->open.id);
-        view_msg(s, m, is_saved(s, s->open) || (m->out && pi >= 0 && m->id <= s->peers[pi].read_out), pi >= 0 ? &s->peers[pi] : NULL, out);
+        view_msg(s, m, is_saved(s, s->open) || (m->out && pi >= 0 && m->id <= (s->thr.on ? s->thr.read_out : s->peers[pi].read_out)),
+                 pi >= 0 ? &s->peers[pi] : NULL, out);
         return 1;
     }
     i -= s->hn;
     for (k = 0; k < s->npd; k++) {
         const pend_t *p = &s->pd[k];
-        if (p->done || !peq(p->key, s->open))
+        if (p->done || !pend_shown(s, p))
             continue;
         if (i-- == 0) {
             int pi = ht_find(s, TGL_PEER_USER, self_id(s));
@@ -4116,6 +4237,8 @@ int tgl_chats_message_at(const tgl_chats *s, size_t i, tgl_message_view *out)
                     view_sticker(p->stkv, out);
                 out->kind = TGL_MSG_STICKER; out->media_name = p->stk->alt;
             }
+            if (p->gif)
+                gif_pend_view(p, out);
             return 1;
         }
     }
@@ -4137,6 +4260,8 @@ int tgl_chats_mark_read(tgl_chats *s)
     int rc;
     if (!s || s->open.type == TGL_PEER_NONE)
         return TGL_ERR_ARG;
+    if (s->thr.on)
+        return tgl_chats_thread_read(s);          /* never the group's read mark */
     key = s->open;
     pi = ht_find(s, key.type, key.id);
     if (pi < 0 || s->more.detached)
@@ -4222,6 +4347,7 @@ static void dview(const tgl_chats *s, const dlg_t *d, tgl_dialog_view *o)
     o->members = p->members;
     o->can_write = can_write(s, p);
     o->can_stickers = can_stickers(s, p);
+    o->can_gifs = can_gifs(s, p);
     o->can_video = can_video(s, p, 0);
     o->can_round = can_video(s, p, 1);
     o->can_files = can_docs(s, p);
@@ -4628,12 +4754,14 @@ int64_t tgl_chats_send_begin(tgl_chats *s, const char *utf8)
     p->local_id = s->next_local++;
     p->random_id = rid;
     p->key = s->open;
+    p->thread = s->thr.on ? s->thr.t.root : 0;
     p->state = TGL_SEND_PENDING;
     p->date = (int)time(NULL);
     p->silent = s->next_silent ? 1 : 0;
     s->next_silent = 0;
     s->npd++;
-    draft_sent(s, s->open);
+    if (!s->thr.on)
+        draft_sent(s, s->open);
     if (s->more.detached)
         window_drop(s);                          /* what we send belongs to the present */
     bump_m(s);
@@ -4691,15 +4819,23 @@ static int send_result(tgl_chats *s, int64_t local_id, tgl_peer key, int rc, tgl
 
 static int media_step(tgl_chats *s, int pi);
 static int sticker_send(tgl_chats *s, int64_t local_id);
+static int gif_send(tgl_chats *s, int64_t local_id);
 
 /* Adds reply_to = inputReplyToMessage(reply_id) to a built sendMessage / sendMedia (the flag bit is set by the serializer). The
- * same reply is sent again on every retry, like the random_id, so a resumed upload still answers the right message. */
-static tgl_value *add_reply(const tgl_chats *s, tgl_value *q, int reply_id)
+ * same reply is sent again on every retry, like the random_id, so a resumed upload still answers the right message.
+ * top > 0: written in a thread; a message that answers nothing in particular answers the root. */
+static tgl_value *add_reply(const tgl_chats *s, tgl_value *q, int reply_id, int top)
 {
     tgl_value *r;
+    if (reply_id <= 0)
+        reply_id = top;
     if (!q || reply_id <= 0)
         return q;
     r = vobj(s, "inputReplyToMessage", "reply_to_msg_id", tgl_v_int(reply_id), END);
+    if (r && top > 0 && tgl_v_set(r, "top_msg_id", tgl_v_int(top)) != TGL_OK) {
+        tgl_value_free(r);
+        r = NULL;
+    }
     if (!r || tgl_v_set(q, "reply_to", r) != TGL_OK) {
         tgl_value_free(q);                          /* NULL query: the call fails with an argument error, nothing is sent without the reply */
         return NULL;
@@ -4798,6 +4934,8 @@ int tgl_chats_send_perform(tgl_chats *s, int64_t local_id)
     }
     if (s->pd[pi].stk)
         return sticker_send(s, local_id);
+    if (s->pd[pi].gif)
+        return gif_send(s, local_id);
     key = s->pd[pi].key;
     rid = s->pd[pi].random_id;
     ip = input_peer(s, key);
@@ -4812,7 +4950,7 @@ int tgl_chats_send_perform(tgl_chats *s, int64_t local_id)
     bump_m(s);
     q = vobj(s, "messages.sendMessage", "clear_draft", tgl_v_bool(1), "peer", ip, "message", tgl_v_str(text),
              "random_id", tgl_v_int(rid), END);
-    q = add_reply(s, q, s->pd[pi].reply_id);
+    q = add_reply(s, q, s->pd[pi].reply_id, s->pd[pi].thread);
     if (q && s->pd[pi].silent && tgl_v_set(q, "silent", tgl_v_bool(1)) != TGL_OK) {
         tgl_value_free(q);
         q = NULL;
@@ -4910,7 +5048,7 @@ static int sticker_send(tgl_chats *s, int64_t local_id)
         media = vobj(s, "inputMediaDocument", "id", id, END);
         q = vobj(s, "messages.sendMedia", "clear_draft", tgl_v_bool(0), "peer", ip, "media", media, "message", tgl_v_str(""),
                  "random_id", tgl_v_int(s->pd[pi].random_id), END);
-        q = add_reply(s, q, s->pd[pi].reply_id);
+        q = add_reply(s, q, s->pd[pi].reply_id, s->pd[pi].thread);
         rc = call(s, q, &res);
         e = rc == TGL_ERR_RPC ? tgl_client_last_rpc_error(s->c) : NULL;
         if (tries == 0 && e && strncmp(e->message, "FILE_REFERENCE_", 15) == 0 && s->stk.refresh) {
@@ -4953,6 +5091,8 @@ void tgl_chats_x_set_sticker_hooks(tgl_chats *s, const tgl_sticker_hooks *h)
     else
         memset(&s->stk, 0, sizeof s->stk);
 }
+
+#include "tgl_chats_gifs.inc"
 
 /* ---- voice messages and photos: unsent ones ---- */
 
@@ -5010,6 +5150,7 @@ static int64_t pend_add_media(tgl_chats *s, vup_t *v, char *caption, int64_t rid
     p->local_id = s->next_local++;
     p->random_id = rid;
     p->key = s->open;
+    p->thread = s->thr.on ? s->thr.t.root : 0;
     p->state = TGL_SEND_PENDING;
     p->date = (int)time(NULL);
     s->npd++;
@@ -5486,7 +5627,7 @@ static int media_step(tgl_chats *s, int pi)
         }
         q = vobj(s, "messages.sendMedia", "peer", ip, "media", media, "message", tgl_v_str(v->kind == UP_VOICE ? "" : cs(p->text)),
                  "random_id", tgl_v_int(rid), END);
-        q = add_reply(s, q, p->reply_id);
+        q = add_reply(s, q, p->reply_id, p->thread);
         q = add_entities(s, q, v->kind == UP_VOICE ? NULL : p->fmt);
         bump_m(s);
         rc = call(s, q, &res);
@@ -5535,7 +5676,8 @@ static const msg_t *msg_find(const tgl_chats *s, tgl_peer key, int id)
         return NULL;
     if (peq(s->open, key)) {
         size_t at = h_pos(s, id, &found);
-        return found ? &s->h[at] : NULL;
+        if (found || !s->thr.on)
+            return found ? &s->h[at] : NULL;
     }
     ri = rc_find(s, key);
     if (ri >= 0)
@@ -6854,9 +6996,9 @@ int tgl_chats_photo_refresh(tgl_chats *s, tgl_media_ref *ref)
         tgl_sticker_doc doc;
         memset(&doc, 0, sizeof doc);
         doc.id = ref->id;
-        if (!s->stk.refresh)
-            return TGL_ERR_ARG;
-        rc = s->stk.refresh(s->stk.ctx, &doc);
+        rc = s->gifs.refresh && ref->kind == TGL_MREF_STICKER_THUMB ? s->gifs.refresh(s->gifs.ctx, &doc) : TGL_ERR_ARG;
+        if (rc == TGL_ERR_ARG && s->stk.refresh)          /* not a GIF's thumbnail */
+            rc = s->stk.refresh(s->stk.ctx, &doc);
         if (rc != TGL_OK)
             return rc;
         memcpy(ref->file_ref, doc.file_ref, (size_t)doc.file_ref_len);
@@ -7277,8 +7419,8 @@ int tgl_chats_voice_listened(tgl_chats *s, tgl_peer p, int msg_id)
 }
 
 #define SNAP_MAGIC "LGS1"
-#define SNAP_VERSION 18               /* 13 to 15 were never released and are refused.
-                                      * 17 adds, at the end of every message, its bot buttons, 18 after them its poll (each a length and a flat block, 0 = none). 1 to 4 are still read: 1 has no photos or profile pictures, 2 no edit date, forward origin or
+#define SNAP_VERSION 19               /* 13 to 15 were never released and are refused.
+                                      * 17 adds, at the end of every message, its bot buttons, 18 after them its poll, 19 after that its comments counter (each a length and a flat block, 0 = none) and, on an unsent message, the thread it was written in. 1 to 4 are still read: 1 has no photos or profile pictures, 2 no edit date, forward origin or
                                       * noforwards / delete-right bits (their messages come back as never edited and not forwarded),
                                       * 3 no voice messages (listened flag, document, unsent voice audio), 4 no unsent photos
                                       * (pending kind 2 is refused when the file says version 4 or less); 6 adds the video fields of video and round video
@@ -7462,6 +7604,12 @@ static void wmsg(wbuf *w, pset *ps, const msg_t *m)
             free(pb);
         }
     }
+    {                                                       /* version 19: the comments counter */
+        uint8_t tb[64];
+        size_t tn = tgl_replies_pack(m->th, tb);
+        w32(w, (uint32_t)tn);
+        wput(w, tb, tn);
+    }
     if (m->fwd_id > 0)
         pref(ps, ht_find(ps->s, m->fwd_type, m->fwd_id));            /* the origin's name must be available */
     if (m->from_id > 0) {                                  /* the sender's name must be available */
@@ -7549,7 +7697,7 @@ static int snap_build(const tgl_chats *s, size_t nchats, size_t ndlg, int with_c
             no++;
         }
         {
-            int have_open = s->open.type != TGL_PEER_NONE && s->hist_loaded && s->hn > 0 && !s->more.detached;
+            int have_open = s->open.type != TGL_PEER_NONE && s->hist_loaded && s->hn > 0 && !s->more.detached && !s->thr.on;
             for (k = 0; k < no + (have_open ? 1 : 0) && nch < nchats; k++) {
                 const msg_t *ms;
                 size_t cnt, st = 0, c, pidx;
@@ -7586,7 +7734,7 @@ static int snap_build(const tgl_chats *s, size_t nchats, size_t ndlg, int with_c
     }
     /* unsent messages */
     for (i = 0; i < s->npd; i++)
-        if (!s->pd[i].done && !s->pd[i].stk && !(s->pd[i].vu && s->pd[i].vu->path))   /* no sticker, no video (its temporary
+        if (!s->pd[i].done && !s->pd[i].stk && !s->pd[i].gif && !(s->pd[i].vu && s->pd[i].vu->path))   /* no sticker, no video (its temporary
                                                                                         * file is deleted at launch) */
             np_pend++;
     w32(&body, (uint32_t)np_pend);
@@ -7596,7 +7744,7 @@ static int snap_build(const tgl_chats *s, size_t nchats, size_t ndlg, int with_c
         for (i = 0; i < s->npd; i++) {
             const pend_t *p = &s->pd[i];
             int pi;
-            if (p->done || p->stk || p->album || (p->vu && p->vu->path))
+            if (p->done || p->stk || p->gif || p->album || (p->vu && p->vu->path))
                 continue;
             pi = ht_find(s, p->key.type, p->key.id);
             w32(&body, (uint32_t)pref(&ps, pi)); w64(&body, (uint64_t)p->local_id); w64(&body, (uint64_t)p->random_id);
@@ -7621,6 +7769,7 @@ static int snap_build(const tgl_chats *s, size_t nchats, size_t ndlg, int with_c
             }
             w32(&body, (uint32_t)p->reply_id);                       /* version 10 */
             wfmt(&body, p->fmt);                                     /* version 16 */
+            w32(&body, (uint32_t)p->thread);                         /* version 19 */
         }
     }
     /* version 16: drafts */
@@ -7960,6 +8109,16 @@ static void rmsg(rbuf *r, msg_t *m, unsigned ver)
                 r->bad = 1;
         }
     }
+    if (ver >= 19 && !r->bad) {
+        uint32_t tn = r32(r);
+        int bad = 0;
+        if (!r->bad && rneed(r, tn)) {
+            m->th = tgl_replies_unpack(r->p + r->pos, tn, &bad);
+            r->pos += tn;
+            if (bad)
+                r->bad = 1;
+        }
+    }
     if (r->bad || id == 0 || id > INT_MAX || date > INT_MAX || edited > 1 || out > 1 || kind > TGL_MSG_SERVICE ||
         svc > TGL_SVC_CUSTOM || (int64_t)from < 0 || (int64_t)local < 0 || local >= SNAP_MAX_LOCAL)
         r->bad = 1;
@@ -8190,6 +8349,12 @@ static int snap_parse(tgl_chats *t, rbuf *r, int64_t me, int test, int64_t *maxl
         }
         if (ver >= 16 && !r->bad)
             rfmt(r, &p->fmt, p->text);
+        if (ver >= 19 && !r->bad) {
+            uint32_t top = r32(r);
+            if (top > INT_MAX)
+                goto fail;
+            p->thread = (int)top;
+        }
         if (r->bad || pr >= np || local <= 0 || local >= SNAP_MAX_LOCAL || rid == 0 || date < 0 || !p->text ||
             (pkind == 0 && (!p->text[0] || utf8_units(p->text, strlen(p->text), &units) != 0 || units > TGL_CHATS_MAX_TEXT)))
             goto fail;
@@ -8276,6 +8441,10 @@ int tgl_chats_import(tgl_chats *s, const uint8_t *p, size_t n)
     s->timeout_ms = to;
     s->more.rev = old.more.rev + 1;
     s->drev = old.drev + 1; s->mrev = old.mrev + 1; s->ctrev = old.ctrev + 1; s->crev = old.crev;
+    /* The libraries stay hooked to this store: without this the import would cut them off, and freeing the old content would
+     * wipe them. */
+    s->stk = old.stk; s->gifs = old.gifs;
+    memset(&old.stk, 0, sizeof old.stk); memset(&old.gifs, 0, sizeof old.gifs);
     *t = old;
     tgl_chats_free(t);
     return TGL_OK;
@@ -9486,3 +9655,4 @@ void tgl_chats_x_add_mentions(tgl_chats *s, tgl_peer p, int delta, int msg_id)
 #include "tgl_chats_more.inc"
 #include "tgl_chats_search.inc"
 #include "tgl_chats_reactn.inc"
+#include "tgl_chats_thread.inc"

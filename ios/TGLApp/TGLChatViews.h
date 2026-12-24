@@ -67,6 +67,10 @@ typedef NS_ENUM(NSInteger, TGLRowKind) { TGLRowMessage = 0, TGLRowPill /* day se
 - (TGLReaction *)reactionAtPoint:(CGPoint)point;
 /* A bot's buttons under the bubble (TGLBots): one rect per button, row after row; nil when there are none. */
 @property (nonatomic, readonly, strong) NSArray *buttonRects;
+/* Comments or replies (TGLThreads.h): the bar at the foot of the bubble and the message it belongs to (in an album, the one that has
+ * the counter); zero rect and nil when there is none. */
+@property (nonatomic, readonly) CGRect threadRect;
+- (TGLMessage *)threadMessage;
 @property (nonatomic) BOOL spoilersRevealed;
 @property (nonatomic, readonly, strong) TGLPollBubble *pollBubble;      /* polls, drawn at textOrigin */
 - (void)drawText;                                                   /* message rows: text at textOrigin in the current context */
@@ -75,17 +79,18 @@ typedef NS_ENUM(NSInteger, TGLRowKind) { TGLRowMessage = 0, TGLRowPill /* day se
 
 typedef NS_ENUM(NSInteger, TGLChatMenuAction) { TGLChatMenuForward = 0, TGLChatMenuEdit, TGLChatMenuDelete, TGLChatMenuMore, TGLChatMenuReply, TGLChatMenuSeen, TGLChatMenuOpen,
                                               TGLChatMenuPin, TGLChatMenuUnpin, TGLChatMenuReact, TGLChatMenuReactions, TGLChatMenuCopied, TGLChatMenuRetract,
-                                              TGLChatMenuStopPoll };
+                                              TGLChatMenuStopPoll, TGLChatMenuSaveGif, TGLChatMenuRemoveGif };
 enum { TGLMenuCopy = 1, TGLMenuForward = 2, TGLMenuEdit = 4, TGLMenuDelete = 8, TGLMenuMore = 16, TGLMenuReply = 32,
        TGLMenuSeen = 64, TGLMenuListened = 128, TGLMenuReadAt = 256, TGLMenuOpen = 512,        /* seen, listened, read at open the same screen */
        TGLMenuPin = 1024, TGLMenuUnpin = 2048, TGLMenuReact = 4096, TGLMenuReactions = 8192,
-       TGLMenuRetract = 16384, TGLMenuStopPoll = 32768 };
+       TGLMenuRetract = 16384, TGLMenuStopPoll = 32768, TGLMenuSaveGif = 65536, TGLMenuRemoveGif = 131072 };
 
 @class TGLChatCellView;
 @protocol TGLChatCellMenuTarget <NSObject>
 /* messageID is the server id captured when the menu was opened: the row may have been replaced since, the id still names the
  * message the user pointed at. */
 - (void)chatCellView:(TGLChatCellView *)view menuAction:(TGLChatMenuAction)action messageID:(int32_t)messageID;
+- (void)threadTappedInMessage:(TGLMessage *)message;
 @end
 
 /* Small parts of the picture bubbles, shared with TGLGifView: the time pill, the download ring, the dark label and the play disc. */

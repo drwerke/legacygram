@@ -85,7 +85,7 @@
         TGLImageSpec *thumb = [[TGLImageSpec alloc] init];
         thumb.kind = TGLImageKindInline;
         thumb.mode = TGLImageModeFill;
-        thumb.photoID = -(int64_t)(peer.peerID * 41 + m.messageID) - 1;       /* only a memory key */
+        thumb.photoID = -(int64_t)(peer.peerID * 41 + (m.messageID > 0 ? m.messageID : m.localID)) - 1;   /* only a memory key */
         thumb.inlineData = m.gifThumb;
         thumb.pixels = CGSizeMake(MAX(floor(px.width / 4), 8), MAX(floor(px.height / 4), 8));
         thumb.corner = corner / 4;
@@ -127,7 +127,8 @@
     _badge.hidden = full;
     if (full) _pill.hidden = YES;
     [self layoutIfNeeded];
-    if (_key) [self requestThumbs:m peer:peer];
+    _ring.hidden = _glyph.hidden = YES;
+    if (_key || m.messageID <= 0) [self requestThumbs:m peer:peer];      /* also one still being sent */
     [self refresh];
 }
 

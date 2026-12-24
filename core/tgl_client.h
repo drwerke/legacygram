@@ -115,7 +115,8 @@ int tgl_client_dc(const tgl_client *c);
  * revoke_pm_inbox, forwarded_count_max). Seconds. Before the first connect, or when the server omits a value, the documented
  * defaults apply (48 h to edit, no limit to delete for everyone, incoming private messages revocable, 100 forwards): the
  * server stays the judge and its refusal is reported, the numbers only decide what the UI offers. */
-typedef struct { int edit_time, revoke_time, revoke_pm_time, revoke_pm_inbox, forwarded_max, from_server; } tgl_client_limits;
+typedef struct { int edit_time, revoke_time, revoke_pm_time, revoke_pm_inbox, forwarded_max, from_server;
+                 char gif_bot[33]; /* gif_search_username, "" when the server names none */ } tgl_client_limits;
 void tgl_client_get_limits(const tgl_client *c, tgl_client_limits *out);
 uint64_t tgl_client_key_id(const tgl_client *c);    /* public identifier, 0 if none */
 

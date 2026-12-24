@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Legacygram contributors */
 #import "TGLStickerPanel.h"
+#import "TGLGifPane.h"
 #import "TGLImages.h"
 #import "TGLTheme.h"
 #import <QuartzCore/QuartzCore.h>
@@ -10,6 +11,9 @@
 #define TGL_STK_CACHE_BYTES (3u << 20)
 #define TGL_STK_TAB_RECENT 0
 #define TGL_STK_TAB_FAVED 1                      /* tabs 2... are the sets */
+#define TGL_STK_GIF_W 44.0
+
+static BOOL sGifTab;                             /* the GIF tab was the last one used: kept while the app runs */
 
 /* One cell of the grid or of the strip: a picture, or a character while there is none. */
 @interface TGLStickerCell : UICollectionViewCell
@@ -59,7 +63,7 @@
 }
 @end
 
-@interface TGLStickerPanel () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+@interface TGLStickerPanel () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, TGLGifPaneDelegate>
 @end
 
 @implementation TGLStickerPanel {
@@ -76,6 +80,11 @@
     CGFloat _gridWidth;
     UIView *_preview;
     TGLImageToken *_previewToken;
+    TGLGifPane *_gifs;                                /* nil until the GIF tab is first shown */
+    UIButton *_gifButton;
+    BOOL _gifMode, _noStickers, _noGifs;
+    NSInteger _peerType;
+    int64_t _peerID;
 }
 @synthesize delegate;
 
@@ -120,6 +129,13 @@
         [self addSubview:_retry];
         _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
         [self addSubview:_spinner];
+        _gifButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _gifButton.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+        [_gifButton setTitle:@"GIF" forState:UIControlStateNormal];
+        [_gifButton setTitleColor:[TGLTheme secondaryTextColor] forState:UIControlStateNormal];
+        _gifButton.accessibilityLabel = NSLocalizedString(@"gif.tab", nil);
+        [_gifButton addTarget:self action:@selector(gifTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_gifButton];
         lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressed:)];
         lp.minimumPressDuration = 0.3;
         [_grid addGestureRecognizer:lp];
@@ -156,15 +172,78 @@
     _closed = NO;
     [self request:TGLStickerOpCached setID:0];
     [self loadLists];
+    if (_noStickers || sGifTab) [self showGifs];
 }
 
 - (void)close
 {
     _closed = YES;
+    [_gifs close];
     [self endPreview];
     for (TGLStickerCell *c in [_grid visibleCells]) [self stopCell:c];
     for (TGLStickerCell *c in [_strip visibleCells]) [self stopCell:c];
     [_cache removeAllObjects];
+}
+
+/* ---- the GIF tab ---- */
+
+- (void)setStickersAllowed:(BOOL)stickers gifsAllowed:(BOOL)gifs peerType:(NSInteger)type peerID:(int64_t)peerID
+{
+    _noStickers = !stickers;
+    _noGifs = !gifs;
+    _peerType = type;
+    _peerID = peerID;
+    _gifs.allowed = gifs;
+    if (!_closed) [self showItems];
+}
+
+- (BOOL)searching { return _gifMode && _gifs.editing; }
+
+- (void)gifTapped
+{
+    if (_gifMode) return;
+    sGifTab = YES;
+    [self showGifs];
+}
+
+- (void)showGifs
+{
+    _gifMode = YES;
+    if (!_gifs) {
+        _gifs = [[TGLGifPane alloc] initWithFrame:CGRectZero];
+        _gifs.delegate = self;
+        [_gifs setPeerType:_peerType peerID:_peerID];
+        _gifs.allowed = !_noGifs;
+        [self addSubview:_gifs];
+    }
+    _gifs.hidden = NO;
+    for (TGLStickerCell *c in [_grid visibleCells]) [self stopCell:c];
+    _items = [NSArray array];
+    [_grid reloadData];
+    [_strip reloadData];
+    [self showItems];
+    [self setNeedsLayout];
+    [_gifs open];
+}
+
+- (void)hideGifs
+{
+    _gifMode = NO;
+    sGifTab = NO;
+    [_gifs close];
+    _gifs.hidden = YES;
+    [self setNeedsLayout];
+}
+
+- (void)gifPane:(TGLGifPane *)pane didPick:(TGLGif *)gif fromResults:(BOOL)results
+{
+    [self.delegate stickerPanel:self didPickGif:gif fromResults:results];
+}
+
+- (void)gifPaneEditingChanged:(TGLGifPane *)pane
+{
+    [self setNeedsLayout];
+    [self.delegate stickerPanelSearchingChanged:self];
 }
 
 - (void)loadLists
@@ -258,7 +337,7 @@
 /* Reloads only when the stickers really changed, so that a refresh from the server does not make the grid blink. */
 - (void)showItems
 {
-    NSArray *now = [self itemsForTab];
+    NSArray *now = _noStickers || _gifMode ? [NSArray array] : [self itemsForTab];
     BOOL same = [now count] == [_items count];
     NSUInteger i;
     for (i = 0; same && i < [now count]; i++)
@@ -276,6 +355,20 @@
 {
     NSString *text = nil;
     BOOL spin = NO, retry = NO;
+    _gifButton.backgroundColor = _gifMode ? [UIColor colorWithWhite:1 alpha:0.85] : [UIColor clearColor];
+    _gifButton.accessibilityTraits = UIAccessibilityTraitButton | (_gifMode ? UIAccessibilityTraitSelected : 0);
+    if (_gifMode) {
+        _status.hidden = _retry.hidden = YES;
+        [_spinner stopAnimating];
+        return;
+    }
+    if (_noStickers) {
+        _status.text = NSLocalizedString(@"error.stickers_forbidden", nil);
+        _status.hidden = NO;
+        _retry.hidden = YES;
+        [_spinner stopAnimating];
+        return;
+    }
     if ([_items count] == 0) {
         int64_t set = [self tabSetID];
         BOOL waiting = set ? (![_contents objectForKey:[NSNumber numberWithLongLong:set]] && !_failedSet) : (_pendingLists > 0 || !_tabChosen);
@@ -309,7 +402,12 @@
     CGFloat gh = MAX(b.size.height - TGL_STK_STRIP_H, 0);
     [super layoutSubviews];
     _grid.frame = CGRectMake(0, 0, b.size.width, gh);
-    _strip.frame = CGRectMake(0, gh, b.size.width, TGL_STK_STRIP_H);
+    _strip.frame = CGRectMake(TGL_STK_GIF_W, gh, MAX(b.size.width - TGL_STK_GIF_W, 0), TGL_STK_STRIP_H);
+    _gifButton.frame = CGRectMake(0, gh, TGL_STK_GIF_W, TGL_STK_STRIP_H);
+    /* While the search keyboard is up every point counts: no strip. */
+    _strip.hidden = _gifButton.hidden = self.searching;
+    _grid.hidden = _gifMode;
+    _gifs.frame = CGRectMake(0, 0, b.size.width, self.searching ? b.size.height : gh);
     _status.frame = CGRectMake(20, floor(gh / 2) - 50, b.size.width - 40, 60);
     _retry.frame = CGRectMake(floor(b.size.width / 2) - 60, floor(gh / 2) + 14, 120, 34);
     _spinner.center = CGPointMake(floor(b.size.width / 2), floor(gh / 2));
@@ -364,7 +462,7 @@
         label = [NSString stringWithFormat:@"%@ %@", s.alt, animated ? NSLocalizedString(@"stickers.animated", nil) : NSLocalizedString(@"msg.sticker", nil)];
         c.fallback.font = [UIFont systemFontOfSize:34];
     } else {
-        chosen = ip.item == _tab;
+        chosen = !_gifMode && ip.item == _tab;
         c.fallback.font = [UIFont systemFontOfSize:20];
         if (ip.item == TGL_STK_TAB_RECENT) { fallback = @"\U0001F552"; label = NSLocalizedString(@"stickers.recent", nil); }
         else if (ip.item == TGL_STK_TAB_FAVED) { fallback = @"\u2B50"; label = NSLocalizedString(@"stickers.favourites", nil); }
@@ -474,7 +572,10 @@
 {
     [cv deselectItemAtIndexPath:ip animated:YES];
     if (cv == _strip) {
-        if (ip.item != _tab) [self selectTab:ip.item];
+        if (_gifMode && !_noStickers) {
+            [self hideGifs];
+            [self selectTab:ip.item];
+        } else if (!_gifMode && ip.item != _tab) [self selectTab:ip.item];
         return;
     }
     if ((NSUInteger)ip.item < [_items count]) [self.delegate stickerPanel:self didPick:[_items objectAtIndex:(NSUInteger)ip.item]];

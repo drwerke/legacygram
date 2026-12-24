@@ -1466,3 +1466,29 @@
 "poll.a11y.wrong" = "respuesta incorrecta";
 "poll.votes.count.one" = "%ld voto";
 "poll.votes.count.other" = "%ld votos";
+
+/* comments under channel posts and reply threads */
+"thread.leave" = "Dejar un comentario";
+"thread.comments.count.one" = "%ld comentario";
+"thread.comments.count.other" = "%ld comentarios";
+"thread.replies.count.one" = "%ld respuesta";
+"thread.replies.count.other" = "%ld respuestas";
+"thread.title.comments" = "Comentarios";
+"thread.title.replies" = "Respuestas";
+"thread.started" = "Comienzo de la discusión";
+"thread.join" = "Unirse al grupo";
+"thread.readonly" = "No puedes escribir aquí";
+"thread.error" = "No se ha podido abrir la discusión.";
+"a11y.thread.open" = "Abre la discusión";
+"a11y.thread.unread" = "sin leer";
+"a11y.thread.join" = "Te une al grupo de discusión para poder escribir";
+"thread.join.request" = "Se ha enviado tu solicitud a los administradores del grupo.";
+"gif.tab" = "GIF";
+"gif.search" = "Buscar GIF";
+"gif.save" = "Guardar GIF";
+"gif.remove" = "Quitar GIF";
+"gif.empty_saved" = "No hay GIF guardados.\nMantén pulsado un GIF en un chat para guardarlo.";
+"gif.no_results" = "No se han encontrado GIF.";
+"gif.error" = "No se han podido cargar los GIF.";
+"gif.forbidden" = "No se pueden enviar GIF en este chat.";
+"gif.notice" = "Las búsquedas se envían al bot @%@.";

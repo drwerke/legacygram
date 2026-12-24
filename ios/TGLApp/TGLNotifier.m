@@ -422,7 +422,8 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
     __weak TGLNotifier *weakSelf = self;
     TGLPeer *peer = e.peerType == TGLPeerTypeNone ? nil : [TGLPeer peerWithType:e.peerType peerID:e.peerID];
     if (!root || !window || ![root canShowBanner]) { [[TGLDiagnostics shared] count:@"ev.other"]; return; }
-    if (peer && [peer isEqual:[chats openPeer]]) { [[TGLDiagnostics shared] count:@"ev.chatopen"]; return; }   /* on screen: it shows it, and marks it read */
+    /* A discussion shows only part of its group: a message that is not in it gets its banner. */
+    if (peer && [peer isEqual:[chats openPeer]] && (!chats.openThread || [chats messageWithID:(int32_t)e.messageID])) { [[TGLDiagnostics shared] count:@"ev.chatopen"]; return; }   /* on screen: it shows it, and marks it read */
     TGLEventStrings(e, [TGLNotifySettings preview], &title, &text, &body);
     if ([TGLNotifySettings preview] && !e.noPreview && peer) {
         d = [chats dialogForPeer:peer];
