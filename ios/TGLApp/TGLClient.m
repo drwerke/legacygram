@@ -28,6 +28,7 @@
  * saves, closes, frees media, book, chats and client in that order, and builds everything again for the other server.
  * Generations keep the two worlds apart: the main thread bumps `_envGen` at the call and drops every state publication of the
  * thread that still carries the old `_threadEnv` (completions are never dropped: each command completes exactly once). */
+#import "TGLSecretChats.h"
 #import "TGLClient.h"
 #import "TGLSendFiles.h"
 #import "TGLFileSend.h"
@@ -230,6 +231,7 @@ typedef NS_ENUM(NSInteger, TGLCommandKind) {
 @property (nonatomic, strong) TGLOutVideo *video;                /* a video to send: its file is ours until the core takes it */
 @property (nonatomic, copy) NSData *blob2;                       /* voice message: the packed waveform */
 @property (nonatomic) NSInteger targetType, seconds;
+@property (nonatomic) NSInteger ttl;                             /* view once / timer of the media to send, 0 = ordinary */
 @property (nonatomic) int64_t targetID;
 @property (nonatomic) NSInteger resultType;
 @property (nonatomic) int64_t resultID;
@@ -517,7 +519,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     [self push:cmd];
 }
 
-- (void)sendVoice:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave replyTo:(int32_t)replyTo
+- (void)sendVoice:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave replyTo:(int32_t)replyTo ttl:(NSInteger)ttl
         peerType:(NSInteger)peerType peerID:(int64_t)peerID generation:(NSUInteger)generation
 {
     TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
@@ -526,19 +528,21 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     cmd.blob = ogg;                            /* the user's speech: wiped after use, never logged */
     cmd.blob2 = wave;
     cmd.seconds = durationMs;
+    cmd.ttl = ttl;
     cmd.peerType = peerType;
     cmd.peerID = peerID;
     cmd.generation = generation;
     [self push:cmd];
 }
 
-- (void)sendPhoto:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+- (void)sendPhoto:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo ttl:(NSInteger)ttl peerType:(NSInteger)peerType
           peerID:(int64_t)peerID generation:(NSUInteger)generation
 {
     TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
     cmd.kind = TGLCmdChatSendPhoto;
     cmd.targetID = replyTo;
     cmd.blob = jpeg;                           /* the user's picture: wiped after use, never logged */
+    cmd.ttl = ttl;
     cmd.arg1 = caption;                        /* cleared after use, never logged */
     cmd.peerType = peerType;
     cmd.peerID = peerID;
@@ -546,13 +550,14 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     [self push:cmd];
 }
 
-- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo ttl:(NSInteger)ttl peerType:(NSInteger)peerType
           peerID:(int64_t)peerID generation:(NSUInteger)generation
 {
     TGLClientCommand *cmd = [[TGLClientCommand alloc] init];
     cmd.kind = TGLCmdChatSendVideo;
     cmd.targetID = replyTo;
     cmd.video = video;
+    cmd.ttl = ttl;
     cmd.arg1 = caption;
     cmd.peerType = peerType;
     cmd.peerID = peerID;
@@ -589,9 +594,10 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         TGLOutVideo *ov = item.video;
         const char *words = i == 0 && u ? u : "";
         if (lid < 0) { [item discard]; continue; }
+        if (item.ttl && [items count] != 1) { [item discard]; lid = TGL_ERR_ARG; continue; }
         if (ov) {
             tgl_video_out o;
-            NSString *kept = [self keepVideo:ov];
+            NSString *kept = item.ttl ? nil : [self keepVideo:ov];
             memset(&o, 0, sizeof o);
             o.path = [ov.path fileSystemRepresentation];
             o.thumb = (const uint8_t *)[ov.thumb bytes]; o.thumb_len = [ov.thumb length];
@@ -604,6 +610,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         } else {
             lid = tgl_chats_send_photo_begin(_chats, (const uint8_t *)[item.jpeg bytes], [item.jpeg length], words);
         }
+        lid = [self pending:lid ttl:item.ttl];
         [item discard];
         if (lid < 0) continue;
         [made addObject:[NSNumber numberWithLongLong:lid]];
@@ -615,6 +622,24 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         else [self queueUnsent:[n longLongValue]];
     }
     return lid < 0 ? (NSInteger)lid : 0;
+}
+
+/* View once / timer chosen by the user: given to the message before its first try. When the core refuses, the message is dropped
+ * and an error returned: it is never sent as an ordinary one. */
+- (int64_t)pending:(int64_t)lid ttl:(NSInteger)ttl
+{
+    if (lid <= 0 || ttl == 0 || tgl_chats_send_set_ttl(_chats, lid, (int)ttl) == TGL_OK) return lid;
+    (void)tgl_chats_send_discard(_chats, lid);
+    return TGL_ERR_ARG;
+}
+
+- (void)noteNotSent:(TGLClientCommand *)cmd
+{
+    if (!cmd.ttl) return;
+    [self postMain:^{
+        [[[UIAlertView alloc] initWithTitle:NSLocalizedString(@"app.name", nil) message:NSLocalizedString(@"once.failed", nil) delegate:nil
+                          cancelButtonTitle:NSLocalizedString(@"alert.ok", nil) otherButtonTitles:nil] show];
+    }];
 }
 
 - (void)sendFile:(TGLOutFile *)file caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
@@ -1219,6 +1244,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         [TGLImages wipeAllForTest:_testEnv];
         [TGLFileOpener removeAllFiles];
         if (!_testEnv) [TGLWallpaper removePersonal];      /* the test server has its own login: it does not own the picture */
+        TGLSecretWipe(_chats, _testEnv);
     }
 }
 
@@ -1320,6 +1346,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
     _pubDC = 0;
     _initError = nil;
     _stickers = NULL; _stickersLoaded = NO;
+    TGLSecretForget();
     _gifs = NULL;
     _chats = NULL; _book = NULL; _media = NULL; _cache = nil; _callmgr = NULL; _callaudio = NULL; _callAudioOn = NO;
     _bookRestored = _bookActive = _bookRunIsDelete = NO;
@@ -2085,6 +2112,7 @@ typedef NS_ENUM(NSInteger, TGLLoopAction) {
         e.count = ev[i].count;
         e.kind = (NSInteger)ev[i].kind;
         e.secret = ev[i].ttl || ev[i].expired;
+        e.secretChat = ev[i].secret;
         e.expired = ev[i].expired != 0;
         e.summary = ev[i].summary != 0;
         e.silent = ev[i].silent != 0;
@@ -3426,6 +3454,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
          (tgl_chats_archive_complete(_chats) << 3);
     cf = tgl_chats_contacts_loaded(_chats);
     TGLMorePublish(_chats, _threadEnv);
+    TGLSecretPublish(_chats, _testEnv);                 /* also enables the engine */
     o = tgl_chats_opened(_chats);
     mf = tgl_chats_history_loaded(_chats) | (tgl_chats_history_complete(_chats) << 1) | ((int)o.type << 2);
     if (_forceDialogs || dr != _pubDialogsRev || df != _pubDialogsFlags) {
@@ -3481,6 +3510,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
     [TGLFileOpener removeAllFiles];         /* a file downloaded to be opened elsewhere */
     [TGLWallpaper removePersonal];          /* the user's own picture */
     tgl_chats_secret_forget(_chats);
+    TGLSecretWipe(_chats, _testEnv);                    /* secret chats: file and key, whether or not they were loaded */
     [self clearBook];                       /* before the store: the book merges into it; the file goes with deleteAll below */
     if (_chats) tgl_chats_clear(_chats);
     [_cache deleteAll];
@@ -3527,6 +3557,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
 {
     int64_t lid = [[_unsent objectAtIndex:0] longLongValue];
     BOOL media = tgl_chats_send_progress(_chats, lid, NULL, NULL) != 0;      /* voice or photo: uploaded in steps */
+    BOOL once = tgl_chats_send_ttl(_chats, lid) != 0;
     int rc;
     if (media) {
         rc = tgl_chats_send_step(_chats, lid);
@@ -3537,7 +3568,10 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         [_unsent removeObjectAtIndex:0];
         if (rc == TGL_CHATS_ALBUM_WAIT) [self publishVoiceProgress:lid];             /* uploaded: full until the album goes */
         else [TGLChats submitVoiceProgress:lid fraction:-1 environment:_threadEnv];  /* sent, or failed: no bar any more */
-        if (rc > 0) return;
+        if (rc > 0) {
+            if (once) [self saveCacheIfDirty];          /* the sealed cache must not keep what is to be seen once */
+            return;
+        }
     } else {
         [_unsent removeObjectAtIndex:0];
         rc = tgl_chats_send_perform(_chats, lid);       /* on error the message becomes FAILED */
@@ -3769,6 +3803,8 @@ static NSString *TGLCallInitials(const char *first, const char *last)
         } else {
             int64_t lid = tgl_chats_send_voice_begin(_chats, (const uint8_t *)[cmd.blob bytes], [cmd.blob length], (int)cmd.seconds,
                                                      [cmd.blob2 length] == TGL_VOICE_WAVE_BYTES ? (const uint8_t *)[cmd.blob2 bytes] : NULL);
+            lid = [self pending:lid ttl:cmd.ttl];
+            if (lid < 0) [self noteNotSent:cmd];
             if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);
             if (lid > 0) [self queueUnsent:lid];     /* uploaded step by step when connected */
             else err = [self simpleError:(NSInteger)lid];
@@ -3782,6 +3818,8 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             /* The same pipeline as a voice message: pending at once, uploaded one step per loop turn, same random_id on every retry. */
             const char *u = [(cmd.arg1 ? cmd.arg1 : @"") UTF8String];
             int64_t lid = tgl_chats_send_photo_begin(_chats, (const uint8_t *)[cmd.blob bytes], [cmd.blob length], u ? u : "");
+            lid = [self pending:lid ttl:cmd.ttl];
+            if (lid < 0) [self noteNotSent:cmd];
             if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);
             if (lid > 0) [self queueUnsent:lid];
             else err = [self simpleError:(NSInteger)lid];
@@ -3797,7 +3835,7 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             const char *u = [(cmd.arg1 ? cmd.arg1 : @"") UTF8String];
             tgl_video_out o;
             int64_t lid;
-            NSString *kept = [self keepVideo:ov];
+            NSString *kept = cmd.ttl ? nil : [self keepVideo:ov];      /* a disappearing one is never cached once sent */
             memset(&o, 0, sizeof o);
             o.path = [ov.path fileSystemRepresentation];
             o.thumb = (const uint8_t *)[ov.thumb bytes]; o.thumb_len = [ov.thumb length];
@@ -3805,6 +3843,8 @@ static NSString *TGLCallInitials(const char *first, const char *last)
             o.w = (int)ov.width; o.h = (int)ov.height; o.duration_ms = (int)ov.durationMs;
             o.round = ov.round; o.has_audio = ov.hasAudio;
             lid = tgl_chats_send_video_begin(_chats, &o);                        /* the file is the core's now, whatever happens */
+            lid = [self pending:lid ttl:cmd.ttl];
+            if (lid < 0) [self noteNotSent:cmd];
             [self video:kept isMessage:lid];
             if (lid > 0 && cmd.targetID > 0) (void)tgl_chats_send_set_reply(_chats, lid, (int)cmd.targetID);
             if (lid > 0) [self queueUnsent:lid];

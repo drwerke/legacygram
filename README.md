@@ -36,7 +36,7 @@ logic passes `make test` against the local fake servers, but nobody has confirme
 | Voice messages: record, play, waveform (Opus in OGG) | Host tests |
 | Sending GIFs: saved ones and search (through the @gif bot) | Used on a device |
 | Video and round video messages: play, record, send; GIFs: play | Recording a round video message used on an iPhone 3GS; the rest: host tests; playback depends on the device |
-| Disappearing and view-once media: opened once, never saved | Host tests |
+| Disappearing and view-once media: send them, and open received ones once, never saved | Sending used on an iPhone 3GS; opening: host tests |
 | Stickers: static WebP, sticker picker; animated ones show a still image | Host tests |
 | Emoji that iOS 6 cannot draw (skin tones, ZWJ, new flags, Unicode 7+) | Used on a device |
 | Replies, edit, delete, forward, formatted text, reactions, typing indicators, drafts, pins, search, mentions | Host tests |
@@ -48,8 +48,9 @@ logic passes `make test` against the local fake servers, but nobody has confirme
 | Shared media in profiles, "Seen by" / "Read at", chat backgrounds | Host tests |
 | Notifications, also of reactions to your messages, and background connection (no push: VoIP socket mechanism, wake budget) | Partly confirmed on a device; reactions used on a device |
 | Calls, one to one (protocol version 7.0.0): voice and video, four security emoji, mute, speaker, background audio, Calls tab | **Experimental.** Used between an iPhone 3GS / iPad 4 and current official apps. Voice can take 2 to 4 seconds to start. Video both ways is at the limit of a 3GS ([docs/CALLS.md](docs/CALLS.md)) |
+| Secret chats (text only) | Used on an iPhone 3GS with an official app |
 | Languages | English, Italian, German, French and Spanish (de/fr/es machine-assisted, native review wanted); more can be added without a Mac ([docs/TRANSLATING.md](docs/TRANSLATING.md)) |
-| Not implemented | Secret chats, group calls, animated stickers, two-step verification settings |
+| Not implemented | Group calls, animated stickers, two-step verification settings |
 
 The detailed history is in [CHANGELOG.md](CHANGELOG.md).
 

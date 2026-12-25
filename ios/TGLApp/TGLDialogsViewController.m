@@ -21,6 +21,9 @@
 #import "TGLSplitViewController.h"
 #import "TGLMore.h"
 #import "TGLShared.h"
+#import "TGLSecretChats.h"
+#import "TGLSecretViews.h"
+#include "tgl_e2e_ui.h"
 
 #define TGL_ROW_HEIGHT 73.0
 #define TGL_AVATAR 56.0
@@ -31,6 +34,8 @@
 
 static NSString *const kDialogCell = @"dialog";
 static NSString *const kArchiveCell = @"archive";
+static NSString *const kSecretRowCell = @"secretrow";
+enum { kSheetSecretEnd = 71 };
 /* NSUserDefaults key: the user pulled the "Archived chats" row into view (YES) or scrolled it away (NO). Absent = never chosen. */
 static NSString *const kArchiveShownKey = @"TGLArchiveRowShown";
 
@@ -448,6 +453,7 @@ static void TGLDrawArchiveIcon(CGRect r)
     UILabel *_emptyLabel;
     UISearchBar *_searchBar;
     TGLDialog *_held;                              /* the chat of the long-press sheet */
+    int32_t _endingSecret;                         /* the secret chat of the swipe confirmation */
     UIActionSheet *_heldSheet;
     UISearchDisplayController *_searchController;
     TGLStatusTitleView *_titleView;
@@ -497,6 +503,40 @@ static void TGLDrawArchiveIcon(CGRect r)
 - (BOOL)sourceComplete { return _archive ? [[TGLChats sharedChats] archiveComplete] : [[TGLChats sharedChats] dialogsComplete]; }
 /* The first row of the main list is the "Archived chats" row while an archive exists (0 points high until the user pulled it in). */
 - (BOOL)hasArchiveRow { return !_archive && [[TGLChats sharedChats] archivePresent]; }
+/* What the table shows: the dialogs and, in the main list, the secret chats among them by date (never archived, pinned or
+ * found by a search). */
+- (NSArray *)listRows
+{
+    NSArray *dialogs = [self sourceDialogs], *secret = _archive ? nil : [TGLSecretChats shared].chats;
+    NSUInteger i, na = [dialogs count], nb = [secret count];
+    NSMutableArray *rows;
+    int64_t *a, *b;
+    uint8_t *pin;
+    int32_t *order;
+    if (!nb) return dialogs;
+    a = malloc((na + 1) * sizeof *a); b = malloc(nb * sizeof *b); pin = malloc(na + 1); order = malloc((na + nb) * sizeof *order);
+    if (!a || !b || !pin || !order) { free(a); free(b); free(pin); free(order); return dialogs; }
+    for (i = 0; i < na; i++) {
+        TGLDialog *d = [dialogs objectAtIndex:i];
+        a[i] = (int64_t)d.last.timestamp;
+        pin[i] = d.pinned;
+    }
+    for (i = 0; i < nb; i++) b[i] = ((TGLSecretChat *)[secret objectAtIndex:i]).date;
+    tgl_merge_rows(a, pin, na, b, nb, order);
+    rows = [NSMutableArray arrayWithCapacity:na + nb];
+    for (i = 0; i < na + nb; i++)
+        [rows addObject:order[i] >= 0 ? [dialogs objectAtIndex:order[i]] : [secret objectAtIndex:-order[i] - 1]];
+    free(a); free(b); free(pin); free(order);
+    return rows;
+}
+
+- (BOOL)isSecretRow:(NSIndexPath *)ip table:(UITableView *)tv
+{
+    NSArray *list = [self listForTable:tv];
+    NSInteger idx = ip.row - [self offsetForTable:tv];
+    return idx >= 0 && (NSUInteger)idx < [list count] && ![self isHit:ip table:tv] && [[list objectAtIndex:idx] isKindOfClass:[TGLSecretChat class]];
+}
+
 - (NSInteger)archiveRowCount { return [self hasArchiveRow] ? 1 : 0; }
 
 - (void)loadView
@@ -559,7 +599,7 @@ static void TGLDrawArchiveIcon(CGRect r)
                                                                                                target:self action:@selector(composeTapped)];
         self.navigationItem.rightBarButtonItem.accessibilityLabel = NSLocalizedString(@"a11y.compose", nil);
     }
-    _dialogs = [self sourceDialogs];
+    _dialogs = [self listRows];
     [self updateTitle];
     [self refresh];
 }
@@ -650,7 +690,7 @@ static void TGLDrawArchiveIcon(CGRect r)
 
 - (void)dialogsChanged
 {
-    _dialogs = [self sourceDialogs];
+    _dialogs = [self listRows];
     if (![self isViewLoaded]) return;
     if (_archive && ![self sourceLoaded] && !_loadFailed) [self loadMore];
     if (_searchController.active) {
@@ -696,8 +736,10 @@ static void TGLDrawArchiveIcon(CGRect r)
     NSUInteger i;
     if (!TGLIsPad() || ![self isViewLoaded]) return;
     sel = [_table indexPathForSelectedRow];
-    for (i = 0; open && i < [_dialogs count]; i++) {
-        if (![[(TGLDialog *)[_dialogs objectAtIndex:i] peer] isEqual:open]) continue;
+    int32_t secret = [TGLSplitViewController current].shownSecretID;
+    for (i = 0; (open || secret) && i < [_dialogs count]; i++) {
+        id row = [_dialogs objectAtIndex:i];
+        if ([row isKindOfClass:[TGLSecretChat class]] ? [row chatID] != secret : !open || ![[(TGLDialog *)row peer] isEqual:open]) continue;
         [_table selectRowAtIndexPath:[NSIndexPath indexPathForRow:(NSInteger)i + [self archiveRowCount] inSection:0]
                             animated:NO scrollPosition:UITableViewScrollPositionNone];
         return;
@@ -838,6 +880,12 @@ static void TGLDrawArchiveIcon(CGRect r)
         ac.accessibilityElementsHidden = !_archiveShown;
         return ac;
     }
+    if ([self isSecretRow:ip table:tv]) {
+        TGLSecretListCell *sc = [tv dequeueReusableCellWithIdentifier:kSecretRowCell];
+        if (!sc) sc = [[TGLSecretListCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kSecretRowCell];
+        [sc setChat:[list objectAtIndex:idx]];
+        return sc;
+    }
     cell = [tv dequeueReusableCellWithIdentifier:kDialogCell];
     if (!cell) cell = [[TGLDialogCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kDialogCell];
     if (idx >= 0 && (NSUInteger)idx < [list count]) [cell setDialog:[list objectAtIndex:idx]];
@@ -879,6 +927,10 @@ static void TGLDrawArchiveIcon(CGRect r)
         return;
     }
     if (idx < 0 || (NSUInteger)idx >= [list count]) return;
+    if ([self isSecretRow:ip table:tv]) {
+        TGLSecretOpen([[list objectAtIndex:idx] chatID], self.navigationController);
+        return;
+    }
     d = [list objectAtIndex:idx];
     if (![TGLSplitViewController showPeer:d.peer])
         [self.navigationController pushViewController:[[TGLConversationViewController alloc] initWithPeer:d.peer] animated:YES];
@@ -895,6 +947,7 @@ static void TGLDrawArchiveIcon(CGRect r)
 
 - (NSString *)tableView:(UITableView *)tv titleForDeleteConfirmationButtonForRowAtIndexPath:(NSIndexPath *)ip
 {
+    if ([self isSecretRow:ip table:tv]) return NSLocalizedString(@"chat.menu.delete", nil);
     return _archive ? NSLocalizedString(@"archive.unarchive", nil) : NSLocalizedString(@"archive.archive", nil);
 }
 
@@ -903,7 +956,19 @@ static void TGLDrawArchiveIcon(CGRect r)
     NSArray *list = [self listForTable:tv];
     NSInteger idx = ip.row - [self offsetForTable:tv];
     if (style != UITableViewCellEditingStyleDelete || idx < 0 || (NSUInteger)idx >= [list count]) return;
+    if ([self isSecretRow:ip table:tv]) { [self confirmEndSecret:[list objectAtIndex:idx] table:tv at:ip]; return; }
     [self archiveDialog:[list objectAtIndex:idx]];
+}
+
+- (void)confirmEndSecret:(TGLSecretChat *)c table:(UITableView *)tv at:(NSIndexPath *)ip
+{
+    UIActionSheet *s = [[UIActionSheet alloc] initWithTitle:NSLocalizedString(@"secret.end.explain", nil) delegate:self
+                                          cancelButtonTitle:NSLocalizedString(@"alert.cancel", nil)
+                                     destructiveButtonTitle:NSLocalizedString(@"secret.end", nil) otherButtonTitles:nil];
+    _endingSecret = c.chatID;
+    s.tag = kSheetSecretEnd;
+    if (TGLIsPad()) [s showFromRect:[tv rectForRowAtIndexPath:ip] inView:tv animated:YES];
+    else [s showInView:self.view.window];
 }
 
 /* ---- long press: pin, read or unread, archive ---- */
@@ -917,7 +982,7 @@ static void TGLDrawArchiveIcon(CGRect r)
     ip = [_table indexPathForRowAtPoint:[g locationInView:_table]];
     if (!ip || [self isArchiveRow:ip table:_table]) return;
     idx = ip.row - [self offsetForTable:_table];
-    if (idx < 0 || (NSUInteger)idx >= [_dialogs count]) return;
+    if (idx < 0 || (NSUInteger)idx >= [_dialogs count] || [[_dialogs objectAtIndex:idx] isKindOfClass:[TGLSecretChat class]]) return;
     _held = [_dialogs objectAtIndex:idx];                          /* the row may move before the answer */
     s = [[UIActionSheet alloc] initWithTitle:_held.title delegate:self cancelButtonTitle:nil destructiveButtonTitle:nil
                            otherButtonTitles:
@@ -933,6 +998,13 @@ static void TGLDrawArchiveIcon(CGRect r)
 - (void)actionSheet:(UIActionSheet *)sheet clickedButtonAtIndex:(NSInteger)index
 {
     TGLDialog *d = _held;
+    if (sheet.tag == kSheetSecretEnd) {
+        if (index >= 0 && index != sheet.cancelButtonIndex)
+            [[TGLSecretChats shared] discard:_endingSecret history:NO completion:nil];
+        else
+            [_table reloadData];                      /* the swiped row goes back */
+        return;
+    }
     __weak TGLDialogsViewController *weakSelf = self;
     void (^report)(NSError *) = ^(NSError *error) {
         TGLDialogsViewController *s = weakSelf;
@@ -1029,7 +1101,7 @@ static void TGLDrawArchiveIcon(CGRect r)
     NSMutableArray *r = [NSMutableArray array];
     q = [q stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if ([q length]) {
-        for (TGLDialog *d in _dialogs)
+        for (TGLDialog *d in [self sourceDialogs])
             if ([d.title rangeOfString:q options:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch].location != NSNotFound) [r addObject:d];
     }
     _filtered = r;

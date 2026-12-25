@@ -190,6 +190,7 @@ static NSString *TGLInitialsOf(NSString *title)
     void (^_pickHandler)(TGLPeer *);
     BOOL _picker;
     void (^_newChat)(BOOL);                              /* compose: "New group" / "New channel" rows on top */
+    void (^_newSecret)(void);                            /* and "New Secret Chat" */
     UITableView *_table;
     UISearchBar *_searchBar;
     UISearchDisplayController *_searchController;
@@ -476,6 +477,7 @@ static NSString *TGLLetterFor(NSString *name)
 - (NSInteger)topRows { return _picker ? 1 : 0; }
 
 - (void)setNewChatHandler:(void (^)(BOOL channel))handler { _newChat = [handler copy]; }
+- (void)setNewSecretHandler:(void (^)(void))handler { _newSecret = [handler copy]; }
 
 /* A TGLContact, or the NSString @"" for the Saved Messages row. */
 - (id)itemAtIndexPath:(NSIndexPath *)ip inTable:(UITableView *)tv
@@ -497,7 +499,7 @@ static NSString *TGLLetterFor(NSString *name)
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s
 {
     if (tv != _table) return [_filtered count];
-    if ([self topRows] && s == 0) return _newChat ? 3 : 1;
+    if ([self topRows] && s == 0) return _newChat ? (_newSecret ? 4 : 3) : 1;
     return [[_sections objectAtIndex:s - [self topRows]] count];
 }
 
@@ -521,7 +523,8 @@ static NSString *TGLLetterFor(NSString *name)
     id item;
     if (_newChat && tv == _table && ip.section == 0 && ip.row > 0) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-        cell.textLabel.text = (ip.row == 1 ? NSLocalizedString(@"groups.new.group", nil) : NSLocalizedString(@"groups.new.channel", nil));
+        cell.textLabel.text = (ip.row == 1 ? NSLocalizedString(@"groups.new.group", nil)
+                               : ip.row == 2 ? NSLocalizedString(@"groups.new.channel", nil) : NSLocalizedString(@"secret.new", nil));
         cell.textLabel.textColor = [TGLTheme accentColor];
         cell.textLabel.font = [UIFont boldSystemFontOfSize:17];
         return cell;
@@ -593,7 +596,7 @@ static NSString *TGLLetterFor(NSString *name)
     id item;
     if (_newChat && tv == _table && ip.section == 0 && ip.row > 0) {
         [tv deselectRowAtIndexPath:ip animated:YES];
-        _newChat(ip.row == 2);
+        if (ip.row == 3) _newSecret(); else _newChat(ip.row == 2);
         return;
     }
     item = [self itemAtIndexPath:ip inTable:tv];

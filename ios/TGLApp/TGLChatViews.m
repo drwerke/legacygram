@@ -169,6 +169,7 @@ static UIImage *TGLBubbleImage(BOOL outgoing)
 - (NSString *)timeText
 {
     NSString *t = [TGLFormat messageTime:_message.timestamp];
+    if (_message.timeMark) t = [NSString stringWithFormat:@"%@ \u00b7 %@", _message.timeMark, t];       /* a secret text with a timer */
     return _message.edited ? [NSString stringWithFormat:@"%@ %@", NSLocalizedString(@"chat.edited", nil), t] : t;
 }
 
@@ -2506,7 +2507,10 @@ static UIImage *TGLCameraGlyph(void)
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event
 {
     [super touchesMoved:touches withEvent:event];
-    if (_active) [micDelegate micButton:self didMoveBy:[[touches anyObject] locationInView:self.window].x - _startX];
+    if (_active) {
+        CGPoint p = [[touches anyObject] locationInView:self.window];
+        [micDelegate micButton:self didMoveBy:p.x - _startX at:p];
+    }
 }
 
 - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event
@@ -2614,8 +2618,9 @@ static UIImage *TGLClockGlyph(void)
     UIButton *_stickerButton, *_botButton;
     BOOL _stickerOpen;
     UIButton *_scheduledButton;
-    BOOL _hasScheduled;
+    BOOL _hasScheduled, _textOnly;
 }
+@synthesize textOnly = _textOnly;
 @synthesize botButton = _botButton;
 @synthesize stickerButton = _stickerButton, stickerPanelOpen = _stickerOpen;
 @synthesize scheduledButton = _scheduledButton, hasScheduled = _hasScheduled;
@@ -2810,16 +2815,23 @@ static UIImage *TGLClockGlyph(void)
 - (void)refreshButtons
 {
     BOOL hasText = [[_textView.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length] > 0;
-    BOOL mic = !_blockedText && _editText == nil && (!hasText || _recording), attach;
+    BOOL mic = !_textOnly && !_blockedText && _editText == nil && (!hasText || _recording), attach;
     _micButton.hidden = !mic && !_recording;
     _sendButton.hidden = _blockedText != nil || mic || _recording;
-    _stickerButton.hidden = _blockedText != nil || _editText != nil || _recording;
+    _stickerButton.hidden = _textOnly || _blockedText != nil || _editText != nil || _recording;
     _botButton.alpha = _stickerButton.hidden ? 0 : 1;            /* its own `hidden` says whether there is a bot keyboard */
     attach = _attachEnabled && !_blockedText && _editText == nil && !_recording;
     if (_attachButton.hidden == attach) {                              /* the field makes room for the paperclip, or takes it back */
         _attachButton.hidden = !attach;
         [self setNeedsLayout];
     }
+}
+
+- (void)setTextOnly:(BOOL)on
+{
+    _textOnly = on;
+    [self refreshButtons];
+    [self setNeedsLayout];
 }
 
 - (void)setAttachEnabled:(BOOL)on
@@ -2896,7 +2908,7 @@ static UIImage *TGLClockGlyph(void)
 }
 
 /* The room the button takes inside the field (none while editing). */
-- (CGFloat)stickerWidth { return (_editText == nil ? TGL_STICKER_W + (_botButton.hidden ? 0 : TGL_STICKER_W) : 0) + [self clockWidth]; }
+- (CGFloat)stickerWidth { return (_editText == nil && !_textOnly ? TGL_STICKER_W + (_botButton.hidden ? 0 : TGL_STICKER_W) : 0) + [self clockWidth]; }
 
 - (CGFloat)clockWidth { return _hasScheduled && _editText == nil && ![_textView.text length] ? TGL_CLOCK_W : 0; }
 

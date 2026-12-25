@@ -3,6 +3,7 @@
 /* TGLNotifier.m */
 #import "TGLPlural.h"
 #import "TGLNotifier.h"
+#import "TGLSecretChats.h"
 #import "TGLReactnText.h"
 #import "TGLShared.h"
 #import "TGLSecretMedia.h"
@@ -23,7 +24,7 @@
 #define TGL_SOUND_ID 1007          /* the short "new message" system sound of iOS 6 */
 
 @implementation TGLNotifyEvent
-@synthesize peerType, peerID, messageID, count, kind, summary, silent, group, sender, title, text, reaction, known, noPreview, emoji;
+@synthesize peerType, peerID, messageID, count, kind, summary, silent, group, sender, title, text, reaction, known, noPreview, emoji, secretChat;
 @end
 
 /* ---- the banner (iOS 6 / 2013 style: dark translucent bar, avatar, bold name, two lines) -------------------------- */
@@ -269,6 +270,13 @@
     TGLChats *chats = [TGLChats sharedChats];
     for (i = [_posted count]; i-- > 0;) {
         NSDictionary *p = [_posted objectAtIndex:i];
+        if ([p objectForKey:@"secret"]) {                /* it does not say which chat: gone when all of them are read */
+            if ([[TGLSecretChats shared] totalUnread] == 0) {
+                [app cancelLocalNotification:[p objectForKey:@"note"]];
+                [_posted removeObjectAtIndex:i];
+            }
+            continue;
+        }
         TGLPeer *peer = [TGLPeer peerWithType:(TGLPeerType)[[p objectForKey:@"type"] integerValue]
                                        peerID:[[p objectForKey:@"id"] longLongValue]];
         TGLDialog *d = [chats dialogForPeer:peer];
@@ -344,6 +352,12 @@ static NSString *TGLEventBody(TGLNotifyEvent *e)
 static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, NSString **text, NSString **body)
 {
     NSString *tt = [e.title length] ? e.title : NSLocalizedString(@"app.name", nil), *bb;
+    if (e.secretChat) {                                 /* whatever the preview setting: no name, no text */
+        *title = NSLocalizedString(@"app.name", nil);
+        *text = e.secretChat == 2 ? NSLocalizedString(@"notify.secret.request", nil) : NSLocalizedString(@"notify.secret.message", nil);
+        *body = *text;
+        return;
+    }
     if (e.reaction) {
         bb = e.known && (e.secret || e.kind != TGL_MSG_TEXT || [e.text length]) ? TGLEventBody(e) : nil;
         TGLReactionStrings(e, preview && !e.noPreview, bb, title, text, body);
@@ -502,7 +516,11 @@ static void TGLEventStrings(TGLNotifyEvent *e, BOOL preview, NSString **title, N
     [[UIApplication sharedApplication] presentLocalNotificationNow:n];
     [[TGLDiagnostics shared] count:@"presented"];
     [[TGLDiagnostics shared] flush];
-    if (e.peerType != TGLPeerTypeNone) {
+    if (e.secretChat) {
+        [_posted addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInt:0], @"type", [NSNumber numberWithInt:0], @"id",
+                            [NSNumber numberWithInt:0], @"mid", n, @"note", [NSNumber numberWithBool:YES], @"secret", nil]];
+        while ([_posted count] > TGL_POSTED_MAX) [_posted removeObjectAtIndex:0];
+    } else if (e.peerType != TGLPeerTypeNone) {
         [_posted addObject:[NSDictionary dictionaryWithObjectsAndKeys:[NSNumber numberWithInteger:e.peerType], @"type",
                             [NSNumber numberWithLongLong:e.peerID], @"id",
                             [NSNumber numberWithInteger:(e.summary || e.count > 1) ? 0 : e.messageID], @"mid", n, @"note",

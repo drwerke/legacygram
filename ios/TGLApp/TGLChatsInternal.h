@@ -9,6 +9,20 @@
 #import "TGLShared.h"
 #include "tgl_chats.h"
 
+/* What TGLSecretChats knows about one message of a secret chat, to make the object the bubbles draw. Client thread. */
+@interface TGLSecretMessageSpec : NSObject
+@property (nonatomic) int32_t number, replyNumber;
+@property (nonatomic) int64_t randomID, date, expireAt;
+@property (nonatomic) NSInteger ttl, replyState;
+@property (nonatomic) BOOL outgoing, read, service, pending, failed, canCopy, reply;
+@property (nonatomic, copy) NSString *text, *preview, *replyName, *replyText;
+@property (nonatomic, copy) NSArray *entities;
+@end
+
+@interface TGLMessage (Secret)
++ (TGLMessage *)secretMessage:(TGLSecretMessageSpec *)spec;
+@end
+
 @interface TGLDialogsSnapshot : NSObject
 @property (nonatomic, readonly, copy) NSArray *dialogs;
 @property (nonatomic, readonly) BOOL loaded, complete;

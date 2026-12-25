@@ -296,6 +296,17 @@ static NSString *TGLEndText(NSInteger c)
     [r appendString:[self line:NSLocalizedString(@"diag.ev.chatopen", nil) count:@"ev.chatopen"]];
     [r appendString:[self line:NSLocalizedString(@"diag.ev.login", nil) count:@"ev.login"]];
     [r appendString:[self line:NSLocalizedString(@"diag.presented", nil) count:@"presented"]];
+    {
+        /* Secret chats: packets refused, by reason (0 length, 1 unknown key, 2 msg_key, 3 MTProto 1.0, 4 inner, 5 padding,
+         * 6 TL, 7 duplicate, 8 unknown chat, 9 gap, 10 aborted; our endings: 11 confirmed by the server, 12 refused, 13 already ended;
+         * 14: of the aborted, those the server refused), and the ended chats of this device by reason. Numbers only. */
+        unsigned i;
+        [r appendFormat:@"%@:", NSLocalizedString(@"diag.e2e", nil)];
+        for (i = 0; i <= 14; i++) [r appendFormat:@" %lld", [self countFor:[NSString stringWithFormat:@"e2e.%u", i]]];
+        [r appendFormat:@"\n%@:", NSLocalizedString(@"diag.e2e.ended", nil)];
+        for (i = 1; i <= 11; i++) [r appendFormat:@" %.0f", [self numberForKey:[NSString stringWithFormat:@"e2e.end%u", i]]];
+        [r appendString:@"\n"];
+    }
     [r appendString:[self line:NSLocalizedString(@"diag.banners", nil) count:@"banner"]];
     [r appendString:[self line:NSLocalizedString(@"diag.test", nil) count:@"test"]];
     [r appendString:@"\n"];

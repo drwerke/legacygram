@@ -10,11 +10,13 @@
 @interface TGLAlbumItem : NSObject
 @property (nonatomic, strong) NSMutableData *jpeg;
 @property (nonatomic, strong) TGLOutVideo *video;
+@property (nonatomic) NSInteger ttl;             /* view once / timer, only for a choice of one item; 0 = ordinary */
 - (void)discard;
 @end
 
 @interface TGLAlbumPickerViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 - (id)initWithVideos:(BOOL)videos;                 /* NO: videos may not be sent in this chat and are not listed */
+@property (nonatomic) BOOL allowsOnce;           /* the chat takes disappearing media: offered when one item is chosen */
 /* Called once: the prepared items (now the receiver's) and the caption, or nil when cancelled. The receiver dismisses. */
 @property (nonatomic, copy) void (^onDone)(NSArray *items, NSString *caption);
 @end

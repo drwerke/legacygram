@@ -1504,3 +1504,57 @@
 "gif.error" = "Impossible de charger les GIF.";
 "gif.forbidden" = "Impossible d’envoyer des GIF dans cette discussion.";
 "gif.notice" = "Les recherches sont envoyées au bot @%@.";
+
+/* Secret chats */
+"secret.new" = "Nouvelle discussion secrète";
+"secret.start" = "Démarrer une discussion secrète";
+"secret.starting" = "Création de la clé…";
+"secret.start.failed" = "Impossible de démarrer la discussion secrète";
+"secret.a11y.chat" = "Discussion secrète";
+"secret.title.sub" = "discussion secrète";
+"secret.typing" = "écrit…";
+"secret.state.waiting" = "En attente de la connexion de %@…";
+"secret.state.requested" = "%@ souhaite démarrer une discussion secrète";
+"secret.state.accepting" = "Acceptation de la discussion avec %@…";
+"secret.state.ready" = "Pas encore de messages";
+"secret.state.ended" = "Discussion secrète terminée";
+"secret.accept" = "Accepter";
+"secret.decline" = "Refuser";
+"secret.end" = "Terminer la discussion secrète";
+"secret.end.explain" = "La discussion et ses messages sont supprimés de cet appareil et plus aucun message ne pourra y être envoyé.";
+"secret.delete.explain" = "Le message est supprimé des deux côtés.";
+"secret.delete.both" = "Supprimer pour les deux";
+"secret.unsupported" = "Ce message n’est pas encore pris en charge par Legacygram";
+"secret.list.screenshot" = "Capture d’écran effectuée";
+"secret.list.timer" = "Minuteur d’autodestruction modifié";
+"secret.screenshot" = "%@ a fait une capture d’écran";
+"secret.screenshot.you" = "Vous avez fait une capture d’écran";
+"secret.timer.set" = "%@ a réglé le minuteur d’autodestruction sur %@";
+"secret.timer.youset" = "Vous avez réglé le minuteur d’autodestruction sur %@";
+"secret.timer.off" = "%@ a désactivé le minuteur d’autodestruction";
+"secret.timer.youoff" = "Vous avez désactivé le minuteur d’autodestruction";
+"secret.time.s" = "%d s";
+"secret.time.m" = "%d min";
+"secret.time.h" = "%d h";
+"secret.time.d" = "%d j";
+"secret.time.w" = "%d sem.";
+"secret.info.title" = "Infos";
+"secret.info.timer" = "Minuteur d’autodestruction : %@";
+"secret.key.title" = "Clé de chiffrement";
+"secret.key.a11y" = "Image de la clé de chiffrement";
+"secret.key.explain" = "Comparez cette image et ces chiffres avec ceux de l’écran de %@. S’ils sont identiques, personne ne se trouve entre vous et %@.";
+"secret.unreadable.title" = "Discussions secrètes illisibles";
+"secret.unreadable.text" = "Les discussions secrètes enregistrées sur cet appareil ne s’ouvrent pas. Recommencer les supprime définitivement.";
+"secret.unreadable.reset" = "Recommencer";
+"secret.unreadable.later" = "Plus tard";
+"notify.secret.message" = "Nouveau message secret";
+"notify.secret.request" = "Nouvelle demande de discussion secrète";
+"diag.e2e" = "Discussions secrètes, paquets refusés par motif";
+"diag.e2e.ended" = "Discussions secrètes terminées, par motif";
+
+/* view once and timed media: the button on the preview and while recording, its choices */
+"once.off" = "Désactivé";
+"once.once" = "Voir une fois";
+"once.seconds" = "%ld secondes";
+"once.a11y" = "Vue unique ou minuteur";
+"once.failed" = "Impossible de préparer le message éphémère. Rien n’a été envoyé.";

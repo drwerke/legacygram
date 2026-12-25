@@ -9,6 +9,8 @@
 #import "TGLMemberPickerViewController.h"
 #import "TGLSplitViewController.h"
 #import "TGLConversationViewController.h"
+#import "TGLSecretViews.h"
+#import "TGLClient.h"
 
 @implementation TGLNewChatFlow
 
@@ -23,6 +25,15 @@
         if (peer && ![TGLSplitViewController showPeer:peer])
             [s.navigationController pushViewController:[[TGLConversationViewController alloc] initWithPeer:peer] animated:NO];
     };
+    [picker setNewSecretHandler:^{
+        TGLContactsViewController *who = [[TGLContactsViewController alloc] initPickerWithHandler:^(TGLPeer *peer) {
+            UIViewController *s = from;
+            if (!s || peer.type != TGLPeerTypeUser || peer.peerID == [[[TGLClient sharedClient] loginInfo] userID]) return;
+            [s dismissViewControllerAnimated:YES completion:^{ TGLSecretStart(peer.peerID, from.navigationController); }];
+        }];
+        who.title = NSLocalizedString(@"secret.new", nil);
+        [first.navigationController pushViewController:who animated:YES];
+    }];
     return [^(BOOL channel) {
         UINavigationController *nav = first.navigationController;
         if (channel) {

@@ -2,6 +2,7 @@
  * Copyright (C) 2026 Legacygram contributors */
 #import "TGLPhotoPreviewViewController.h"
 #import "TGLPhotoPrep.h"
+#import "TGLOnceButton.h"
 #import "TGLTheme.h"
 
 #define TGL_CAPTION_MAX 1024                      /* UTF-16 units: Telegram's limit for a media caption */
@@ -17,8 +18,10 @@
     UILabel *_counter;
     CGFloat _kbHeight;
     BOOL _done, _decoding;
+    TGLOnceButton *_once;
+    NSInteger _ttl;                               /* kept while the view is unloaded */
 }
-@synthesize delegate;
+@synthesize delegate, allowsOnce;
 
 - (id)initWithJPEG:(NSMutableData *)jpeg
 {
@@ -66,6 +69,11 @@
     _counter.hidden = YES;
     _counter.isAccessibilityElement = NO;
     [_bar addSubview:_counter];
+    if (allowsOnce) {
+        _once = [[TGLOnceButton alloc] initWithFrame:CGRectZero];
+        _once.ttl = _ttl;
+        [_bar addSubview:_once];
+    }
     [v addSubview:_bar];
     self.view = v;
 }
@@ -78,6 +86,9 @@
 
 - (void)viewDidUnload
 {
+    if (_once) _ttl = _once.ttl;
+    [_once dismissChoices];
+    _once = nil;
     _imageView = nil; _bar = nil; _field = nil; _counter = nil;       /* the JPEG and the caption stay in the instance variables */
     [super viewDidUnload];
 }
@@ -142,7 +153,8 @@
     CGFloat barH = TGL_CAPTION_BAR_H, bottom = b.size.height - _kbHeight;
     [super viewDidLayoutSubviews];
     _bar.frame = CGRectMake(0, bottom - barH, b.size.width, barH);
-    _field.frame = CGRectMake(8, 8, b.size.width - 16, 32);
+    _field.frame = CGRectMake(8, 8, b.size.width - 16 - (_once ? TGL_ONCE_SIDE + 8 : 0), 32);
+    _once.frame = CGRectMake(b.size.width - 8 - TGL_ONCE_SIDE, 8, TGL_ONCE_SIDE, TGL_ONCE_SIDE);
     _counter.frame = CGRectMake(b.size.width - 70, 0, 62, 10);
     _imageView.frame = CGRectMake(0, 0, b.size.width, bottom - barH);
 }
@@ -173,6 +185,7 @@
 
 - (void)discard
 {
+    [_once dismissChoices];
     if ([_jpeg length]) memset([_jpeg mutableBytes], 0, [_jpeg length]);
     _jpeg = nil;
     _caption = @"";
@@ -193,12 +206,14 @@
     NSMutableData *j = _jpeg;
     NSString *c;
     if (_done || ![j length]) return;                                   /* a second tap while the screen is leaving */
+    if (_once) _ttl = _once.ttl;
+    [_once dismissChoices];
     [_field resignFirstResponder];                                      /* accepts a pending autocorrection, which changes the text */
     if (_field && [_field.text length] <= TGL_CAPTION_MAX) _caption = [_field.text copy];
     c = [(_caption ? _caption : @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     _done = YES;
     _jpeg = nil;                                                        /* from here the delegate owns it */
     _image = nil;
-    [delegate photoPreview:self didConfirmJPEG:j caption:c];
+    [delegate photoPreview:self didConfirmJPEG:j caption:c ttl:_ttl];
 }
 @end

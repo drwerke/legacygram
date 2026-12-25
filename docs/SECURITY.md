@@ -52,7 +52,38 @@ Verified by the host tests and the hostile fake server (`tests/mtproto_server.py
 - The address book is read only if you turn the sync on, after an explanation screen; names and numbers go only to Telegram.
 - The app-switcher snapshot is covered by an opaque view.
 
+## Secret chats
+
+One-to-one end-to-end encrypted **text** chats. Tested on a PC against a fake server whose other side is a separate Python
+implementation (`tests/test_e2e.py`, `tests/test_e2e.c`); used on an iPhone 3GS with an official app, and the screens
+have no automated test. The key picture (12x12 cells and the first 32 bytes in hex) has not been compared with an official app.
+
+- MTProto 2.0 only. Messages of the old 1.0 format are never accepted or sent; they are counted, as every undecryptable message
+  is, by reason (numbers only).
+- `p` and `g` from a fresh `messages.getDhConfig` before each new key, `g_a`/`g_b` checked on both sides, key fingerprint checked.
+  A request is accepted only by an explicit call.
+- After decryption nothing is believed before key fingerprint, length, `msg_key` (constant time), inner length, padding, layer and
+  the parity of both sequence numbers are checked. One gap is filled with one `Resend`; a second one, or numbers that cannot be
+  true, end the chat.
+- Re-keying after 100 messages or a week. The old key is wiped once nothing sent under it can still arrive.
+- The state (keys, numbers, up to 200 messages per chat within 96 KB, the queue to send) is one AES-256-GCM sealed file, bound to
+  account and environment, written atomically. Nothing is acknowledged to the server, and nothing sent, before it is on disk.
+  A file that cannot be opened is never overwritten by itself. Logout deletes it.
+- A self-destruct timer received from the other side is honoured: it starts when the text is marked read and then wipes it here.
+  Deleting does not overwrite flash, and the other side may not honour anything.
+- Not implemented: media (shown as "unsupported"), sending a self-destruct timer, screenshot notices (iOS 6 does not report
+  screenshots). A request is never accepted by itself. Drafts live in memory only; secret chats are not in search, archive or
+  forwarding. Notifications only say that there is a new secret message or request, never who or what. A secret chat lives on this
+  device only. The names of the people, as of every contact, are in the sealed chat cache.
+- The picture iOS saves of the screen in the background shows no text: the whole app is covered first, as said above.
+- The screens copy message texts into the memory of the app to draw them; copying a text puts it on the system pasteboard.
+- A peer that announces a layer below 73 is refused.
+
 ## Disappearing media
+
+- Sending: the choice (once, or 3 to 60 seconds) is fixed on the message before its first byte leaves, is part of every retry and of
+  the sealed cache, and a message that cannot carry it is not sent at all. Once sent, the app keeps neither the content nor a preview
+  on the disk; a preview may stay in memory until iOS needs it. The original in the photo library is not touched.
 
 - Received media with a time limit (`ttl_seconds`) is never downloaded, cached or written to the chat cache before the user taps:
   the store keeps only the kind, the limit and whether it expired. No thumbnail, not even the blurred one, and no file reference.
@@ -82,7 +113,8 @@ of content, and the Diagnostics screen shows counters and times only. Host tools
   SSH on untrusted networks.
 - **Use a secondary account** for experiments, and terminate the session from another device if you lose the phone.
 - MTProto 2.0 does not use TLS: the security rests on the cryptography of the core. The app uses OpenSSL 3.5 LTS (fixes until April 2030); a fix reaches users only with a new build.
-- **Cloud chats only.** Secret chats (end-to-end encrypted) are not implemented. Calls (voice and video, one to one) are encrypted end to end; compare the four emoji.
+- **Cloud chats only in the app.** Ordinary chats are encrypted between device and Telegram only;
+  secret chats are end to end, text only (see [below](#secret-chats)). Calls (voice and video, one to one) are encrypted end to end; compare the four emoji.
 - No push notifications: background delivery is best effort and stops when the app is killed or before the first unlock.
 - The device clock can be wrong; the core corrects with `time_offset`, which is not a substitute for NTP.
 - Most of the app side has not been tried on a device, and the project has had no external security review. Treat it as

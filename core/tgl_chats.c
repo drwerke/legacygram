@@ -172,6 +172,7 @@ typedef struct {                          /* an unsent voice message or photo: t
     uint8_t round, has_audio;
     uint8_t ready;                        /* album item: uploadMedia done, the server holds it as mid / mhash / mref */
     int64_t mid, mhash; uint8_t *mref; int mreflen;
+    int32_t ttl;                          /* view once / timed (TGL_TTL_ONCE or seconds), 0 = ordinary; kept in the snapshot */
     char *name; char mime[64];            /* UP_FILE: the cleaned file name and type that go on the wire */
     int duration_ms;                      /* voice */
     int w, h;                             /* photo: pixels of the (already sanitized) JPEG */
@@ -245,6 +246,7 @@ struct tgl_chats {
     int timeout_ms;
     int vdev;                                /* tgl_vdev for picking a video version, -1 = none */
     size_t up_big;                           /* files above this are uploaded with saveBigFilePart (tests lower it) */
+    struct e2e_ctx *e2e;                     /* secret chats (tgl_chats_e2e.inc), NULL: not enabled */
     peer_t *peers; size_t np, capp;
     uint32_t *ht; size_t hcap;
     int64_t self_id;
@@ -331,6 +333,10 @@ static void thr_newest(tgl_chats *s, const tgl_value *res, size_t raw);
 static void thr_error(tgl_chats *s, int rc);
 static int rpc_is(const tgl_chats *s, const char *what);
 static void rn_clear(tgl_chats *s);
+static int e2e_update(tgl_chats *s, const tgl_value *u, const char *n);
+static void e2e_mark_gap(tgl_chats *s);
+static void e2e_forget(tgl_chats *s);
+static void e2e_destroy(tgl_chats *s);
 static void rn_live(tgl_chats *s, tgl_peer key, int msg_id, const tgl_value *mr);
 static void rn_edited(tgl_chats *s, tgl_peer key, const msg_t *m, const tgl_value *mr);
 static void rn_contents(tgl_chats *s, int64_t chan, const tgl_value *ids);
@@ -1836,6 +1842,7 @@ void tgl_chats_clear(tgl_chats *s)
         s->stk.clear(s->stk.ctx);
     if (s->gifs.clear)
         s->gifs.clear(s->gifs.ctx);
+    e2e_forget(s);
     h_clear(s);
     thr_clear_all(s);
     tgl_react_state_clear(&s->react);
@@ -1899,6 +1906,7 @@ void tgl_chats_free(tgl_chats *s)
     if (!s)
         return;
     tgl_chats_clear(s);
+    e2e_destroy(s);
     free(s->peers); free(s->ht); free(s->dl); free(s->h); free(s->pd); free(s->ct); free(s->cl);
     free(s);
 }
@@ -3014,7 +3022,7 @@ static void apply_update(tgl_chats *s, const tgl_value *u, int64_t ctx_local)
             s->gifs.changed(s->gifs.ctx);
         return;
     }
-    if (tgl_sched_update(s, u) || more_update(s, u, n))
+    if (e2e_update(s, u, n) || tgl_sched_update(s, u) || more_update(s, u, n))
         return;
     if (strcmp(n, "updateMessageID") == 0) {
         int64_t rid = vi(u, "random_id", 0), id = vi(u, "id", 0);
@@ -3233,6 +3241,11 @@ static void apply_updates(tgl_chats *s, const tgl_value *v, int64_t ctx_local)
                 m.from_id = self_id(s); m.kind = TGL_MSG_TEXT;
                 m.text = xdup(cs(p->text));
                 m.fmt = vget(v, "entities") ? tgl_fmt_parse(vget(v, "entities"), m.text) : tgl_fmt_dup(p->fmt);
+                if (p->vu && p->vu->ttl) {         /* a disappearing one stays one, whatever the short answer leaves out */
+                    m.kind = p->vu->kind == UP_PHOTO ? TGL_MSG_PHOTO : p->vu->kind == UP_VOICE ? TGL_MSG_VOICE :
+                             p->vu->round ? TGL_MSG_ROUND_VIDEO : TGL_MSG_VIDEO;
+                    m.ttl = p->vu->ttl;
+                }
                 m.reply_id = p->reply_id ? p->reply_id : p->thread;
                 m.top = p->thread ? p->thread : p->reply_id;
                 if (p->stk) {
@@ -3251,6 +3264,7 @@ static void apply_updates(tgl_chats *s, const tgl_value *v, int64_t ctx_local)
         }
     } else if (strcmp(n, "updatesTooLong") == 0) {
         s->seq++;
+        e2e_mark_gap(s);
         s->common.stale = 1;
         dialogs_stale(s);
         if (s->hist_loaded)
@@ -3270,6 +3284,7 @@ void tgl_chats_mark_stale(tgl_chats *s)
     if (!s)
         return;
     s->common.stale = 1;
+    e2e_mark_gap(s);
     tgl_sched_mark_stale(&s->sched);
     s->defaults_stale = 1;                       /* a default may have changed while we were away */
     dialogs_stale(s);
@@ -3756,6 +3771,7 @@ static void hist_merge_newest(tgl_chats *s, msg_t *pg, size_t n, unsigned S, int
         for (q = n; q > 0; q--) {
             msg_t *m = &pg[q - 1];
             if (m->out && !m->local_id && m->date >= p->date - 120 &&
+                !(p->vu && p->vu->ttl) == !(m->ttl || m->expired) &&      /* a disappearing one only matches its like */
                 (p->vu ? (p->vu->kind == UP_FILE ? m->kind != TGL_MSG_TEXT : m->kind == (p->vu->kind == UP_PHOTO ? TGL_MSG_PHOTO : TGL_MSG_VOICE)) : (p->gif ? m->kind == TGL_MSG_GIF && m->vc && m->vc->id == p->gif->d.doc.id : p->stk ? m->kind == TGL_MSG_STICKER && m->vc && m->vc->id == p->stk->id :
                         m->kind == TGL_MSG_TEXT && strcmp(cs(m->text), cs(p->text)) == 0))) {
                 m->local_id = p->local_id;
@@ -4229,7 +4245,8 @@ int tgl_chats_message_at(const tgl_chats *s, size_t i, tgl_message_view *out)
             }
             out->from_name = pi >= 0 ? cs(s->peers[pi].title) : "";
             out->text = cs(p->text); out->media_name = ""; out->service_arg = ""; out->fwd_name = ""; out->sticker_set = ""; out->file_mime = "";
-            out->rights.can_copy = p->text && p->text[0];
+            out->send_ttl = p->vu ? p->vu->ttl : 0;
+            out->rights.can_copy = p->text && p->text[0] && !out->send_ttl;
             if (p->vu && p->vu->kind == UP_FILE) {
                 out->has_file = 1; out->media_name = p->vu->name; out->file_mime = p->vu->mime;
                 out->file_size = (int64_t)p->vu->len;
@@ -4461,6 +4478,8 @@ int tgl_chats_needs_sync(const tgl_chats *s)
 {
     if (!s || (int64_t)time(NULL) < s->flood_until)
         return 0;
+    if (tgl_chats_e2e_needs_sync(s))
+        return 1;
     return sec_pending(s) || draft_pending(s) || pins_pending(s) || !s->common.known || s->common.stale || s->stale_dialogs || s->defaults_stale ||
            (s->dialogs_loaded && ((s->af_present && (!s->a_loaded || !s->a_fresh)) || (s->a_loaded && s->a_stale))) ||
            (s->open.type != TGL_PEER_NONE && s->hist_loaded && s->hist_stale && !s->more.detached) || dirty_count(s) > 0 || s->rn.pending;
@@ -4573,6 +4592,9 @@ int tgl_chats_sync(tgl_chats *s)
         if (rc != TGL_OK)
             return rc;
     }
+    rc = tgl_chats_e2e_sync(s);
+    if (rc != TGL_OK)
+        return rc;
     rc = sec_flush(s);                           /* "seen" marks of disappearing media that did not get through */
     if (rc != TGL_OK)
         return rc;
@@ -4976,6 +4998,42 @@ int tgl_chats_send_step(tgl_chats *s, int64_t local_id)
         return media_step(s, pi);
     rc = tgl_chats_send_perform(s, local_id);
     return rc == TGL_OK ? 1 : rc;
+}
+
+/* The durations the sender may choose: voice and round messages only once, photos and videos also 1 to 60 seconds. */
+static int ttl_fits(int once_only, int64_t seconds)
+{
+    return seconds == TGL_TTL_ONCE || (!once_only && seconds >= 1 && seconds <= 60);
+}
+
+int tgl_chats_send_set_ttl(tgl_chats *s, int64_t local_id, int seconds)
+{
+    int pi, peer;
+    pend_t *p;
+    vup_t *v;
+    if (!s || (pi = pend_find(s, local_id)) < 0)
+        return TGL_ERR_ARG;
+    p = &s->pd[pi];
+    v = p->vu;
+    /* only before anything of it has left: afterwards the server may already hold an ordinary one */
+    if (p->done || !v || p->album || p->thread || p->dup || p->state != TGL_SEND_PENDING || v->file_id || v->ready)
+        return TGL_ERR_ARG;
+    if (v->kind != UP_PHOTO && v->kind != UP_VIDEO && v->kind != UP_VOICE)
+        return TGL_ERR_ARG;
+    peer = p->key.type == TGL_PEER_USER ? ht_find(s, TGL_PEER_USER, p->key.id) : -1;
+    if (peer < 0 || s->peers[peer].self || s->peers[peer].bot || p->key.id == self_id(s))
+        return TGL_ERR_ARG;
+    if (!ttl_fits(v->kind == UP_VOICE || v->round, seconds))
+        return TGL_ERR_ARG;
+    v->ttl = seconds;
+    bump_m(s);
+    return TGL_OK;
+}
+
+int tgl_chats_send_ttl(const tgl_chats *s, int64_t local_id)
+{
+    int pi;
+    return s && (pi = pend_find(s, local_id)) >= 0 && !s->pd[pi].done && s->pd[pi].vu ? s->pd[pi].vu->ttl : 0;
 }
 
 int tgl_chats_send_progress(const tgl_chats *s, int64_t local_id, size_t *sent, size_t *total)
@@ -5512,6 +5570,8 @@ static int media_step(tgl_chats *s, int pi)
     int rc;
     if (v->path ? !v->f : !v->data || v->len == 0)            /* restored from the snapshot without its audio / picture */
         return send_fail(s, local, TGL_ERR_ARG);
+    if (v->ttl && (p->album || v->kind == UP_FILE))             /* there is no way to say it there: nothing leaves */
+        return send_fail(s, local, TGL_ERR_ARG);
     if (p->state != TGL_SEND_PENDING) {
         p->state = TGL_SEND_PENDING;
         bump_m(s);
@@ -5609,6 +5669,12 @@ static int media_step(tgl_chats *s, int pi)
                 return send_fail(s, local, TGL_ERR_MEM);
             }
             media = vobj(s, "inputMediaUploadedDocument", "file", file, "mime_type", tgl_v_str("audio/ogg"), "attributes", attrs, END);
+        }
+        /* Every try builds the media here, so this one place keeps the message disappearing. If it cannot be said, the media is
+         * dropped and the call fails: never sent without it. */
+        if (media && v->ttl && tgl_v_set(media, "ttl_seconds", tgl_v_int(v->ttl)) != TGL_OK) {
+            tgl_value_free(media);
+            media = NULL;
         }
         if (p->album) {                                       /* leave it on the server, send nothing yet */
             q = vobj(s, "messages.uploadMedia", "peer", ip, "media", media, END);
@@ -7422,7 +7488,7 @@ int tgl_chats_voice_listened(tgl_chats *s, tgl_peer p, int msg_id)
 }
 
 #define SNAP_MAGIC "LGS1"
-#define SNAP_VERSION 19               /* 13 to 15 were never released and are refused.
+#define SNAP_VERSION 20               /* 13 to 15 were never released and are refused.
                                       * 17 adds, at the end of every message, its bot buttons, 18 after them its poll, 19 after that its comments counter (each a length and a flat block, 0 = none) and, on an unsent message, the thread it was written in. 1 to 4 are still read: 1 has no photos or profile pictures, 2 no edit date, forward origin or
                                       * noforwards / delete-right bits (their messages come back as never edited and not forwarded),
                                       * 3 no voice messages (listened flag, document, unsent voice audio), 4 no unsent photos
@@ -7439,7 +7505,9 @@ int tgl_chats_voice_listened(tgl_chats *s, tgl_peer p, int msg_id)
                                       * tgl_image_kind; the video fields precede it), bit 32 = the alternative version of a video;
                                       * 14 adds, at the end of every message, its formatting and its reactions (each a length and a
                                       * flat block, 0 = none) and, at the end of every unsent message, its formatting;
-                                      * 17 adds, after the reactions, the bot markup (length and flat block, 0 = none) */
+                                      * 17 adds, after the reactions, the bot markup (length and flat block, 0 = none);
+                                      * 20 adds one int32 at the end of every unsent message: its view once / timer choice (0 = none), so an older
+                                      * app refuses the snapshot instead of sending such a message as an ordinary one */
 #define SNAP_MAX_TEXT 16384            /* bytes of one message text in a snapshot */
 #define SNAP_MAX_SMALL 1024
 #define SNAP_MAX_LOCAL ((int64_t)1 << 40)       /* local ids stay far from overflow */
@@ -7667,6 +7735,9 @@ static int snap_build(const tgl_chats *s, size_t nchats, size_t ndlg, int with_c
     for (i = 0; i < s->np; i++)
         ps.pmap[i] = -1;
     pref(&ps, ht_find(s, TGL_PEER_USER, li ? li->user_id : 0));
+    /* The people of the secret chats: they may have no cloud chat, and the chat list needs their names after a restart. */
+    for (i = 0; i < tgl_chats_e2e_count(s); i++)
+        (void)pref(&ps, ht_find(s, TGL_PEER_USER, tgl_chats_e2e_at(s, i)->peer_id));
     /* dialogs */
     w8(&body, s->dialogs_loaded ? 1 : 0);
     w32(&body, (uint32_t)nd);
@@ -7773,6 +7844,7 @@ static int snap_build(const tgl_chats *s, size_t nchats, size_t ndlg, int with_c
             w32(&body, (uint32_t)p->reply_id);                       /* version 10 */
             wfmt(&body, p->fmt);                                     /* version 16 */
             w32(&body, (uint32_t)p->thread);                         /* version 19 */
+            w32(&body, (uint32_t)(p->vu ? p->vu->ttl : 0));          /* version 20 */
         }
     }
     /* version 16: drafts */
@@ -8357,6 +8429,14 @@ static int snap_parse(tgl_chats *t, rbuf *r, int64_t me, int test, int64_t *maxl
             if (top > INT_MAX)
                 goto fail;
             p->thread = (int)top;
+        }
+        if (ver >= 20 && !r->bad) {
+            uint32_t ttl = r32(r);
+            if (ttl && !r->bad) {
+                if (!p->vu || ttl > INT_MAX || !ttl_fits(p->vu->kind == UP_VOICE, (int64_t)ttl))
+                    goto fail;
+                p->vu->ttl = (int32_t)ttl;
+            }
         }
         if (r->bad || pr >= np || local <= 0 || local >= SNAP_MAX_LOCAL || rid == 0 || date < 0 || !p->text ||
             (pkind == 0 && (!p->text[0] || utf8_units(p->text, strlen(p->text), &units) != 0 || units > TGL_CHATS_MAX_TEXT)))
@@ -9659,3 +9739,4 @@ void tgl_chats_x_add_mentions(tgl_chats *s, tgl_peer p, int delta, int msg_id)
 #include "tgl_chats_search.inc"
 #include "tgl_chats_reactn.inc"
 #include "tgl_chats_thread.inc"
+#include "tgl_chats_e2e.inc"

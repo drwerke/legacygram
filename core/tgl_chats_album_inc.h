@@ -23,7 +23,7 @@ int tgl_chats_send_set_album(tgl_chats *s, int64_t local_id, int64_t album)
         return TGL_ERR_ARG;
     pi = pend_find(s, local_id);
     if (pi < 0 || s->pd[pi].done || !s->pd[pi].vu || (s->pd[pi].vu->kind != UP_PHOTO && s->pd[pi].vu->kind != UP_VIDEO) ||
-        s->pd[pi].vu->round || s->pd[pi].album || album_count(s, album) >= TGL_ALBUM_MAX)
+        s->pd[pi].vu->round || s->pd[pi].vu->ttl || s->pd[pi].album || album_count(s, album) >= TGL_ALBUM_MAX)
         return TGL_ERR_ARG;
     for (i = 0; i < s->npd; i++)
         if (!s->pd[i].done && s->pd[i].album == album && !peq(s->pd[i].key, s->pd[pi].key))

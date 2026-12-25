@@ -4,13 +4,14 @@
 #import "TGLAlbumViewControllers.h"
 #import "TGLClient.h"
 #import "TGLPhotoPrep.h"
+#import "TGLOnceButton.h"
 #import "TGLSendFiles.h"
 #import <AssetsLibrary/AssetsLibrary.h>
 #import <QuartzCore/QuartzCore.h>
 #include "tgl_chats.h"
 
 @implementation TGLAlbumItem
-@synthesize jpeg, video;
+@synthesize jpeg, video, ttl;
 - (void)discard
 {
     if ([jpeg length]) memset([jpeg mutableBytes], 0, [jpeg length]);
@@ -76,6 +77,7 @@ static NSString *TGLDuration(ALAsset *a)
     TGLVideoPrep *_prep;
     BOOL _busy;
     NSUInteger _token;
+    TGLOnceButton *_once;
 }
 
 - (id)initWithAssets:(NSMutableArray *)assets picker:(TGLAlbumPickerViewController *)picker
@@ -109,6 +111,12 @@ static NSString *TGLDuration(ALAsset *a)
     _field.delegate = self;
     _field.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     [head addSubview:_field];
+    if (_picker.allowsOnce && [_assets count] == 1) {
+        _field.frame = CGRectMake(10, 8, W - 28 - TGL_ONCE_SIDE, 31);
+        _once = [[TGLOnceButton alloc] initWithFrame:CGRectMake(W - 10 - TGL_ONCE_SIDE, 7, TGL_ONCE_SIDE, TGL_ONCE_SIDE)];
+        _once.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+        [head addSubview:_once];
+    }
     _status = [[UILabel alloc] initWithFrame:CGRectMake(10, 44, W - 20, 20)];
     _status.font = [UIFont systemFontOfSize:13];
     _status.textColor = [UIColor grayColor];
@@ -178,6 +186,7 @@ static NSString *TGLDuration(ALAsset *a)
     for (TGLAlbumItem *i in _done) [i discard];
     _done = nil;
     _busy = NO;
+    _once.enabled = YES;
 }
 
 - (void)viewDidDisappear:(BOOL)animated
@@ -190,6 +199,8 @@ static NSString *TGLDuration(ALAsset *a)
 {
     if (_busy || ![_assets count]) return;
     [_field resignFirstResponder];
+    [_once dismissChoices];
+    _once.enabled = NO;
     _busy = YES;
     _done = [NSMutableArray array];
     self.navigationItem.rightBarButtonItem.enabled = NO;
@@ -218,6 +229,7 @@ static NSString *TGLDuration(ALAsset *a)
         TGLAlbumPickerViewController *p = _picker;
         _done = nil;
         _busy = NO;
+        if (_once && [items count] == 1) ((TGLAlbumItem *)[items objectAtIndex:0]).ttl = _once.ttl;
         if (p.onDone) p.onDone(items, _field.text ? _field.text : @"");
         else for (TGLAlbumItem *i in items) [i discard];
         p.onDone = nil;
@@ -266,7 +278,7 @@ static NSString *TGLDuration(ALAsset *a)
     BOOL _videos, _loaded;
     NSInteger _perRow;
 }
-@synthesize onDone = _onDone;
+@synthesize onDone = _onDone, allowsOnce = _allowsOnce;
 
 - (id)initWithVideos:(BOOL)videos
 {

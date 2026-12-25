@@ -27,6 +27,7 @@
 #import "TGLForwardPickerViewController.h"
 #import "TGLFileFlow.h"
 #import "TGLAlbumViewControllers.h"
+#import "TGLOnceButton.h"
 #import "TGLPhotoViewerController.h"
 #import "TGLProfileViewController.h"
 #import "TGLRootViewController.h"
@@ -130,6 +131,8 @@ static NSString *const kChatCell = @"chat";
     NSString *_replyName, *_replyText, *_flashKey;
     /* voice recording */
     NSTimer *_recTimer;
+    TGLOnceButton *_onceButton;                  /* view once, shown while recording; its value is read when the recording ends */
+    BOOL _onceUnderFinger;
     BOOL _micDown, _recStarted, _recQuiet;       /* _recQuiet: the end of this recording needs no hint (slide, system, leaving) */
     BOOL _micPending, _roundRec;                  /* a press that may still be a tap; the recording under way is a round video */
     TGLRoundOverlay *_roundOverlay;
@@ -1056,6 +1059,9 @@ static NSString *const kChatCell = @"chat";
     if (!_visible || [TGLChats sharedChats].openPeer != _peer) return;
     _micDown = YES;
     _recQuiet = NO;
+    [_onceButton removeFromSuperview];                         /* off for every new recording */
+    _onceButton = nil;
+    _onceUnderFinger = NO;
     [[TGLVoicePlayer sharedPlayer] stop];                      /* the speaker and the microphone are not used together */
     _roundRec = [self videoMode];
     if (!_roundRec) {
@@ -1077,6 +1083,29 @@ static NSString *const kChatCell = @"chat";
     }
 }
 
+/* Disappearing media goes to a person only: not a group, channel or comments, not Saved Messages, not a bot. */
+- (BOOL)canSendOnce
+{
+    TGLDialog *d = [self dialog];
+    return !_thread && _peer.type == TGLPeerTypeUser && d && !d.isSelf && !d.bot;
+}
+
+/* While recording one finger holds the microphone: the "1" above it is reached by sliding onto it (or tapped with another). */
+- (void)showOnceButton
+{
+    if (![self canSendOnce]) return;
+    _onceButton = [[TGLOnceButton alloc] initWithFrame:CGRectZero];
+    _onceButton.toggle = YES;
+    [self.view addSubview:_onceButton];
+    [self layoutOnceButton];
+}
+
+- (void)layoutOnceButton
+{
+    _onceButton.frame = CGRectMake(self.view.bounds.size.width - 31 - TGL_ONCE_SIDE / 2, CGRectGetMinY(_bar.frame) - TGL_ONCE_SIDE - 20,
+                                   TGL_ONCE_SIDE, TGL_ONCE_SIDE);
+}
+
 - (BOOL)recorderBusy
 {
     return [TGLVoiceRecorder sharedRecorder].busy || [TGLRoundRecorder sharedRecorder].busy;
@@ -1092,6 +1121,7 @@ static NSString *const kChatCell = @"chat";
 {
     [_roundOverlay removeFromSuperview];
     _roundOverlay = nil;
+    [_onceButton removeFromSuperview];                         /* kept: the recording that just ended reads it */
     [_recTimer invalidate];
     _recTimer = nil;
     if (_recStarted && !_thread) [[TGLMore shared] setTypingAction:TGL_TYPING_NONE forPeer:_peer];
@@ -1127,9 +1157,15 @@ static NSString *const kChatCell = @"chat";
     else [self performSelector:@selector(beginHeldRecording) withObject:nil afterDelay:0.22 inModes:[NSArray arrayWithObject:NSRunLoopCommonModes]];
 }
 
-- (void)micButton:(TGLMicButton *)button didMoveBy:(CGFloat)dx
+- (void)micButton:(TGLMicButton *)button didMoveBy:(CGFloat)dx at:(CGPoint)point
 {
+    BOOL onOnce;
     if (!_micDown) return;
+    /* entering the "1" switches it, leaving it changes nothing */
+    onOnce = _onceButton.superview &&
+             CGRectContainsPoint(CGRectInset(_onceButton.bounds, -10, -10), [_onceButton convertPoint:point fromView:nil]);
+    if (onOnce && !_onceUnderFinger) [_onceButton switchOnce];
+    _onceUnderFinger = onOnce;
     [_bar setSlideOffset:dx];
     if (dx < -100 && [self recorderBusy]) {                    /* slid far enough: cancelled, even before the finger is lifted */
         _micDown = NO;
@@ -1149,6 +1185,7 @@ static NSString *const kChatCell = @"chat";
     if (!_micDown) return;
     _micDown = NO;
     if (![self recorderBusy]) return;
+    _onceButton.userInteractionEnabled = NO;                   /* what was chosen when the finger left is what goes */
     if (cancelled) {                                           /* the system took the touch (an alert, a call): no recording */
         _recQuiet = YES;
         [self cancelRecording];
@@ -1169,6 +1206,7 @@ static NSString *const kChatCell = @"chat";
         if (v.delegate != self) return;
         [_bar setRecordingElapsedMs:v.elapsedMs];
         [_roundOverlay setElapsedMs:v.elapsedMs];
+        [self layoutOnceButton];
         _roundOverlay.frame = CGRectMake(0, 0, self.view.bounds.size.width, CGRectGetMinY(_bar.frame));
         if ([[TGLCalls shared] inCall]) {
             _micDown = NO;
@@ -1181,6 +1219,7 @@ static NSString *const kChatCell = @"chat";
     }
     if (r.delegate != self) return;
     [_bar setRecordingElapsedMs:r.elapsedMs];
+    [self layoutOnceButton];
     if (r.limitReached) {                                      /* the 10 minutes are over: it is sent as it is */
         _micDown = NO;
         [r finish];
@@ -1195,6 +1234,7 @@ static NSString *const kChatCell = @"chat";
     _roundOverlay = [[TGLRoundOverlay alloc] initWithRecorder:recorder];
     _roundOverlay.frame = CGRectMake(0, 0, self.view.bounds.size.width, CGRectGetMinY(_bar.frame));
     [self.view addSubview:_roundOverlay];
+    [self showOnceButton];
     [_recTimer invalidate];
     _recTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(recTick) userInfo:nil repeats:YES];
 }
@@ -1205,7 +1245,7 @@ static NSString *const kChatCell = @"chat";
     [self endRecordingUI];
     if (c.openPeer == _peer) {
         _forceBottom = YES;
-        [c sendVideo:video caption:nil replyTo:_replyToID];
+        [c sendVideo:video caption:nil replyTo:_replyToID ttl:_onceButton.ttl];
         [self endReply];
     } else {
         [TGLSendFiles remove:video.path];
@@ -1234,6 +1274,7 @@ static NSString *const kChatCell = @"chat";
     _recStarted = YES;
     [[TGLGifPlayer sharedPlayer] stop];
     [_bar setRecording:YES];
+    [self showOnceButton];
     [_recTimer invalidate];
     _recTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(recTick) userInfo:nil repeats:YES];
 }
@@ -1244,7 +1285,7 @@ static NSString *const kChatCell = @"chat";
     [self endRecordingUI];
     if (c.openPeer == _peer) {
         _forceBottom = YES;
-        [c sendVoiceData:ogg durationMs:ms waveform:wave replyTo:_replyToID];     /* wiped there */
+        [c sendVoiceData:ogg durationMs:ms waveform:wave replyTo:_replyToID ttl:_onceButton.ttl];     /* wiped there */
         [self endReply];
     } else if ([ogg length]) {
         memset([ogg mutableBytes], 0, [ogg length]);
@@ -3026,6 +3067,7 @@ static NSString *const kChatCell = @"chat";
     if (![TGLPhotoPrep libraryAllowed]) { [self alertText:NSLocalizedString(@"chat.photo.denied.library", nil)]; return; }
     [[TGLVoicePlayer sharedPlayer] stop];
     pick = [[TGLAlbumPickerViewController alloc] initWithVideos:![self limits] || [self limits].canVideo];
+    pick.allowsOnce = [self canSendOnce];
     pick.onDone = ^(NSArray *items, NSString *caption) { [weak sendAlbum:items caption:caption]; };
     nav = [[UINavigationController alloc] initWithRootViewController:pick];
     if (TGLIsPad()) nav.modalPresentationStyle = UIModalPresentationFormSheet;
@@ -3143,6 +3185,7 @@ static NSString *const kChatCell = @"chat";
         return;
     }
     pv = [[TGLPhotoPreviewViewController alloc] initWithJPEG:jpeg];
+    pv.allowsOnce = [self canSendOnce];
     pv.delegate = self;
     _preview = pv;
     _photoNav = [[UINavigationController alloc] initWithRootViewController:pv];
@@ -3171,6 +3214,7 @@ static NSString *const kChatCell = @"chat";
     }
     _videoPreview = [[TGLVideoPreviewViewController alloc] initWithURL:url];
     _videoPreview.delegate = self;
+    _videoPreview.allowsOnce = [self canSendOnce];
     _photoNav = [[UINavigationController alloc] initWithRootViewController:_videoPreview];
     if (TGLIsPad()) _photoNav.modalPresentationStyle = UIModalPresentationFormSheet;
     [self presentViewController:_photoNav animated:YES completion:nil];
@@ -3181,7 +3225,7 @@ static NSString *const kChatCell = @"chat";
     [self endPhotoPreviewAnimated:YES];
 }
 
-- (void)videoPreview:(TGLVideoPreviewViewController *)preview didPrepare:(TGLOutVideo *)video caption:(NSString *)caption
+- (void)videoPreview:(TGLVideoPreviewViewController *)preview didPrepare:(TGLOutVideo *)video caption:(NSString *)caption ttl:(NSInteger)ttl
 {
     TGLChats *c = [TGLChats sharedChats];
     TGLDialog *d = [self limits];
@@ -3189,7 +3233,7 @@ static NSString *const kChatCell = @"chat";
     [self endPhotoPreviewAnimated:YES];
     if (ok) {
         _forceBottom = YES;
-        [c sendVideo:video caption:caption replyTo:_replyToID];
+        [c sendVideo:video caption:caption replyTo:_replyToID ttl:ttl];
         [self endReply];
     } else {
         [TGLSendFiles remove:video.path];
@@ -3214,7 +3258,7 @@ static NSString *const kChatCell = @"chat";
     [self endPhotoPreviewAnimated:YES];
 }
 
-- (void)photoPreview:(TGLPhotoPreviewViewController *)preview didConfirmJPEG:(NSMutableData *)jpeg caption:(NSString *)caption
+- (void)photoPreview:(TGLPhotoPreviewViewController *)preview didConfirmJPEG:(NSMutableData *)jpeg caption:(NSString *)caption ttl:(NSInteger)ttl
 {
     TGLChats *c = [TGLChats sharedChats];
     TGLDialog *d = [self limits];
@@ -3222,7 +3266,7 @@ static NSString *const kChatCell = @"chat";
     [self endPhotoPreviewAnimated:YES];
     if (ok) {
         _forceBottom = YES;
-        [c sendPhotoJPEG:jpeg caption:caption replyTo:_replyToID];    /* wiped there once the core has its copy */
+        [c sendPhotoJPEG:jpeg caption:caption replyTo:_replyToID ttl:ttl];    /* wiped there once the core has its copy */
         [self endReply];
     } else {
         if ([jpeg length]) memset([jpeg mutableBytes], 0, [jpeg length]);

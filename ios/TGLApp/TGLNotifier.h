@@ -21,6 +21,8 @@
 @property (nonatomic) NSInteger messageID, count, kind;          /* kind: tgl_msg_kind */
 @property (nonatomic) BOOL summary, silent, group;
 @property (nonatomic) BOOL secret, expired;                  /* disappearing media: the words only */
+/* Secret chats: 1 a new message, 2 a request. Nothing else is known about it, on purpose. */
+@property (nonatomic) NSInteger secretChat;
 @property (nonatomic, copy) NSString *sender, *title, *text;
 @property (nonatomic) NSInteger reaction;                    /* != 0: somebody (sender) reacted to our message messageID */
 @property (nonatomic) BOOL known, noPreview;

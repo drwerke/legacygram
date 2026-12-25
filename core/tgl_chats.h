@@ -16,6 +16,7 @@
 #include "tgl_media.h"
 #include "tgl_mp4.h"
 #include "tgl_stickers.h"
+#include "tgl_e2e.h"
 
 typedef struct tgl_chats tgl_chats;
 
@@ -151,6 +152,7 @@ typedef struct {
      * view once, 0 = not one. expired = gone (opened, expired on the server). Such a message never has has_* set and no thumbnail:
      * an incoming one is opened with tgl_chats_secret_fetch. */
     int ttl, expired;
+    int send_ttl;                  /* a PENDING or FAILED message of ours: what it will be sent with (view once / timer), 0 = ordinary */
     int has_image, image_kind, image_download;
     int image_w, image_h, image_size;
     const uint8_t *image_thumb; size_t image_thumb_len;
@@ -298,6 +300,8 @@ typedef struct {
     int no_preview;                /* reaction: the account asks for no names and texts */
     char emoji[32];                /* TGL_NOTIFY_RX_EMOJI */
     int actor_type; int64_t actor_id; uint64_t rx_hash;    /* who and what, to replace and cancel */
+    int secret;                    /* 1: there is a new message in a secret chat, 2: somebody asks to start one. Nothing else is
+                                    * said: no chat, name or text */
 } tgl_notify_event;
 enum { TGL_NOTIFY_RX_EMOJI = 1, TGL_NOTIFY_RX_CUSTOM = 2 };
 /* The app's own "Reactions" switch: off queues nothing and asks the server for nothing. On by default. */
@@ -345,6 +349,12 @@ int tgl_chats_send_discard(tgl_chats *s, int64_t local_id);     /* removes a PEN
  * reply_to_id of the same chat: messages.sendMessage / sendMedia carry inputReplyToMessage on every try, and the reply survives a
  * snapshot (version 10). TGL_ERR_ARG: unknown or finished message, reply_to_id <= 0. */
 int tgl_chats_send_set_reply(tgl_chats *s, int64_t local_id, int reply_to_id);
+/* View once / timed media: the pending photo, video, voice or round message local_id, just created and not yet performed, goes out
+ * with ttl_seconds, on every try and after a restart. Only to a person (not oneself, not a bot), not in an album or a thread; voice
+ * and round accept TGL_TTL_ONCE only, photo and video TGL_TTL_ONCE or 1..60. Otherwise TGL_ERR_ARG and nothing changes: the caller
+ * must then discard the message, never send it as an ordinary one. */
+int tgl_chats_send_set_ttl(tgl_chats *s, int64_t local_id, int seconds);
+int tgl_chats_send_ttl(const tgl_chats *s, int64_t local_id);           /* what a pending message was given, 0 = none */
 /* The next tgl_chats_send_begin is sent without sound. Not kept in the snapshot: a retry after a restart rings. */
 void tgl_chats_next_silent(tgl_chats *s);
 
@@ -697,4 +707,51 @@ int tgl_chats_shared_index(const tgl_chats *s, tgl_peer p, int msg_id, size_t *i
 unsigned tgl_chats_shared_rev(const tgl_chats *s);
 void tgl_chats_shared_close(tgl_chats *s, tgl_peer p);                      /* frees the lists if they are p's */
 
+
+/* ---- secret chats (tgl_e2e.h, tgl_chats_e2e.inc) ----
+ * Off until tgl_chats_e2e_enable: a store that never enables them ignores requests (another device may accept them).
+ * Everything is kept in one sealed file at `path`, which the caller puts where neither a cache clean-up nor the system
+ * deletes it (not Caches); its key is the client's blob "e2e.key". Functions marked [net] block; the others only touch the
+ * memory and that file. Network work owed (sending, answering, catching up) is done by tgl_chats_sync / _e2e_sync. */
+typedef enum {
+    TGL_E2E_STORE_OFF = 0,     /* not enabled */
+    TGL_E2E_STORE_WAITING,     /* enabled, not loaded yet (not signed in) */
+    TGL_E2E_STORE_OK,
+    TGL_E2E_STORE_UNREADABLE,  /* the file does not open: it is left alone until tgl_chats_e2e_reset */
+    TGL_E2E_STORE_IO           /* cannot be read or written now; tried again */
+} tgl_e2e_store_state;
+int tgl_chats_e2e_enable(tgl_chats *s, const char *path);    /* TGL_OK also while WAITING or UNREADABLE: see the status */
+tgl_e2e_store_state tgl_chats_e2e_status(const tgl_chats *s);
+void tgl_chats_e2e_reset(tgl_chats *s);       /* only after the user agreed: deletes the file and starts empty */
+void tgl_chats_e2e_wipe(tgl_chats *s);        /* logout: file, key and memory. Every logout path of a front end calls it */
+size_t tgl_chats_e2e_count(const tgl_chats *s);
+/* Views are valid until the next tgl_chats_* / tgl_client_* call. They point into the store, keys included: copy only
+ * what is shown. */
+const tgl_e2e_chat *tgl_chats_e2e_at(const tgl_chats *s, size_t i);
+const tgl_e2e_chat *tgl_chats_e2e_find(const tgl_chats *s, int32_t chat_id);
+unsigned tgl_chats_e2e_rev(const tgl_chats *s);
+int tgl_chats_e2e_request(tgl_chats *s, int64_t user_id, int32_t *chat_id);         /* [net] a known user */
+int tgl_chats_e2e_accept(tgl_chats *s, int32_t chat_id);                            /* [net] only when the user agrees */
+/* Refuses, cancels, ends or removes a chat; the server is told by the next sync. */
+int tgl_chats_e2e_discard(tgl_chats *s, int32_t chat_id, int delete_history);
+/* Markers in utf8 become formatting, as in cloud chats. Saved to disk before it returns TGL_OK; sent by sync. If saving
+ * fails the message stays in the chat, unsent, and goes out once the file can be written again. */
+int tgl_chats_e2e_send(tgl_chats *s, int32_t chat_id, const char *utf8, int64_t reply_to_random_id, int64_t *random_id);
+int tgl_chats_e2e_set_ttl(tgl_chats *s, int32_t chat_id, int32_t seconds);
+int tgl_chats_e2e_delete(tgl_chats *s, int32_t chat_id, const int64_t *random_ids, size_t n);
+int tgl_chats_e2e_flush(tgl_chats *s, int32_t chat_id);
+int tgl_chats_e2e_read(tgl_chats *s, int32_t chat_id);        /* the chat is on screen: timers of received texts start */
+void tgl_chats_e2e_tick(tgl_chats *s);                        /* wipes expired texts (no network) */
+/* Seconds until the next text has to be wiped (0: now), -1: no timer runs. */
+int64_t tgl_chats_e2e_next_expiry(const tgl_chats *s);
+int64_t tgl_chats_e2e_now(const tgl_chats *s);     /* the clock the message dates and timers are in */
+/* The chat that is on screen with the app in use, 0 none: its new messages are not announced. */
+void tgl_chats_e2e_set_shown(tgl_chats *s, int32_t chat_id);
+int tgl_chats_e2e_needs_sync(const tgl_chats *s);
+int tgl_chats_e2e_sync(tgl_chats *s);                         /* [net] one round; network errors only */
+void tgl_chats_e2e_stats(const tgl_chats *s, unsigned out[TGL_E2E_STAT_COUNT]);     /* numbers only */
+/* Tests only. */
+void tgl_chats_e2e_test_clock(tgl_chats *s, int64_t offset_seconds);
+void tgl_chats_e2e_test_rekey(tgl_chats *s, int32_t chat_id);
+void tgl_chats_e2e_test_no_send(tgl_chats *s, int on);
 #endif

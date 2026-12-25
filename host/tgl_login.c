@@ -1663,6 +1663,7 @@ static void groups_cmd(char *args)
 }
 
 #include "sched_cmds.h"
+#include "e2e_cmds.h"
 
 static int repl_cmd(tgl_client *c, char *line)
 {
@@ -1697,6 +1698,11 @@ static int repl_cmd(tgl_client *c, char *line)
     }
     if (!strncmp(p, "gf ", 3)) {
         gif_cmd(c, p + 3);
+        say("DONE");
+        return 0;
+    }
+    if (!strncmp(p, "e ", 2)) {
+        e2e_cmd(g_chats, g_fs->dir, p + 2);
         say("DONE");
         return 0;
     }
@@ -1767,9 +1773,9 @@ static int repl_cmd(tgl_client *c, char *line)
         say("EVENTS %lu pending=%lu", (unsigned long)n, (unsigned long)tgl_chats_notify_pending(g_chats));
         for (i = 0; i < n; i++) {
             char t[400], x[800], sn[400];
-            say("EVENT peer=%s:%lld id=%d count=%d summary=%d silent=%d group=%d kind=%d date=%d rx=%d known=%d nopv=%d emoji=%s\tsender=%s\ttitle=%s\ttext=%s",
+            say("EVENT peer=%s:%lld id=%d count=%d summary=%d silent=%d group=%d kind=%d date=%d rx=%d known=%d nopv=%d emoji=%s secret=%d\tsender=%s\ttitle=%s\ttext=%s",
                 ptype_name(ev[i].peer.type), (long long)ev[i].peer.id, ev[i].msg_id, ev[i].count, ev[i].summary, ev[i].silent,
-                ev[i].is_group, (int)ev[i].kind, ev[i].date, ev[i].reaction, ev[i].known, ev[i].no_preview, ev[i].emoji,
+                ev[i].is_group, (int)ev[i].kind, ev[i].date, ev[i].reaction, ev[i].known, ev[i].no_preview, ev[i].emoji, ev[i].secret,
                 oneline(ev[i].sender, sn, sizeof sn),
                 oneline(ev[i].title, t, sizeof t), oneline(ev[i].text, x, sizeof x));
         }
@@ -1908,6 +1914,9 @@ static int repl_cmd(tgl_client *c, char *line)
         int ok = tgl_chats_send_photo_data(g_chats, atoll(tok[1]), &d, &n);
         if (ok) { FILE *fp = fopen(tok[2], "wb"); if (fp) { fwrite(d, 1, n, fp); fclose(fp); } else ok = 0; }
         say("PDATA ok=%d bytes=%lu", ok, (unsigned long)n);
+    } else if (!strcmp(tok[0], "ttl") && nt == 3) {                  /* ttl LOCAL SECONDS: view once / timer for a pending media */
+        int trc = tgl_chats_send_set_ttl(g_chats, atoll(tok[1]), atoi(tok[2]));
+        say("TTL rc=%d now=%d", trc, tgl_chats_send_ttl(g_chats, atoll(tok[1])));
     } else if (!strcmp(tok[0], "reply") && nt == 3) {                /* reply LOCAL MSGID: the pending message answers MSGID */
         say("REPLY rc=%d", tgl_chats_send_set_reply(g_chats, atoll(tok[1]), atoi(tok[2])));
     } else if (!strcmp(tok[0], "rpreview") && nt == 2) {             /* rpreview MSGID: preview of a replied-to message of the open chat */
@@ -2160,7 +2169,7 @@ static int repl_cmd(tgl_client *c, char *line)
         say("SAVECACHE");
     } else if (!strcmp(tok[0], "logout")) {
         rc = tgl_login_log_out(c);
-        if (rc == TGL_OK) { tgl_chats_clear(g_chats); tgl_book_clear(g_book); book_delete_file(); g_book_saved_rev = tgl_book_rev(g_book); cache_delete(); }
+        if (rc == TGL_OK) { tgl_chats_e2e_wipe(g_chats); tgl_chats_clear(g_chats); tgl_book_clear(g_book); book_delete_file(); g_book_saved_rev = tgl_book_rev(g_book); cache_delete(); }
         say("LOGOUT rc=%d", rc);
     } else if (!strcmp(tok[0], "state")) {
         tgl_peer o = tgl_chats_opened(g_chats);

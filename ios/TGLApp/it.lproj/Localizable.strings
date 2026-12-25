@@ -1005,3 +1005,57 @@
 "gif.error" = "Impossibile caricare le GIF.";
 "gif.forbidden" = "In questa chat non si possono inviare GIF.";
 "gif.notice" = "Le ricerche vengono inviate al bot @%@.";
+
+/* Secret chats */
+"secret.new" = "Nuova chat segreta";
+"secret.start" = "Avvia chat segreta";
+"secret.starting" = "Creazione della chiave…";
+"secret.start.failed" = "Impossibile avviare la chat segreta";
+"secret.a11y.chat" = "Chat segreta";
+"secret.title.sub" = "chat segreta";
+"secret.typing" = "sta scrivendo…";
+"secret.state.waiting" = "In attesa che %@ si colleghi…";
+"secret.state.requested" = "%@ vuole avviare una chat segreta";
+"secret.state.accepting" = "Accettazione della chat con %@…";
+"secret.state.ready" = "Ancora nessun messaggio";
+"secret.state.ended" = "Chat segreta terminata";
+"secret.accept" = "Accetta";
+"secret.decline" = "Rifiuta";
+"secret.end" = "Termina chat segreta";
+"secret.end.explain" = "La chat e i suoi messaggi vengono eliminati da questo dispositivo e non si potranno più inviare messaggi al suo interno.";
+"secret.delete.explain" = "Il messaggio viene eliminato per entrambi.";
+"secret.delete.both" = "Elimina per entrambi";
+"secret.unsupported" = "Questo messaggio non è ancora supportato da Legacygram";
+"secret.list.screenshot" = "Screenshot effettuato";
+"secret.list.timer" = "Timer di autodistruzione modificato";
+"secret.screenshot" = "%@ ha fatto uno screenshot";
+"secret.screenshot.you" = "Hai fatto uno screenshot";
+"secret.timer.set" = "%@ ha impostato il timer di autodistruzione su %@";
+"secret.timer.youset" = "Hai impostato il timer di autodistruzione su %@";
+"secret.timer.off" = "%@ ha disattivato il timer di autodistruzione";
+"secret.timer.youoff" = "Hai disattivato il timer di autodistruzione";
+"secret.time.s" = "%d s";
+"secret.time.m" = "%d min";
+"secret.time.h" = "%d h";
+"secret.time.d" = "%d g";
+"secret.time.w" = "%d sett.";
+"secret.info.title" = "Info";
+"secret.info.timer" = "Timer di autodistruzione: %@";
+"secret.key.title" = "Chiave di crittografia";
+"secret.key.a11y" = "Immagine della chiave di crittografia";
+"secret.key.explain" = "Confronta questa immagine e questi numeri con quelli sullo schermo di %@. Se sono identici, nessuno si trova tra te e %@.";
+"secret.unreadable.title" = "Impossibile leggere le chat segrete";
+"secret.unreadable.text" = "Le chat segrete salvate su questo dispositivo non si aprono. Ricominciando verranno eliminate definitivamente.";
+"secret.unreadable.reset" = "Ricomincia";
+"secret.unreadable.later" = "Non ora";
+"notify.secret.message" = "Nuovo messaggio segreto";
+"notify.secret.request" = "Nuova richiesta di chat segreta";
+"diag.e2e" = "Chat segrete, pacchetti rifiutati per motivo";
+"diag.e2e.ended" = "Chat segrete terminate, per motivo";
+
+/* view once and timed media: the button on the preview and while recording, its choices */
+"once.off" = "No";
+"once.once" = "Visualizza una volta";
+"once.seconds" = "%ld secondi";
+"once.a11y" = "Visualizzazione singola o timer";
+"once.failed" = "Impossibile preparare il messaggio a scomparsa. Non è stato inviato nulla.";

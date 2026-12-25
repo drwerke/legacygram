@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 (2026-12-25)
+
+- Secret chats (end-to-end encrypted, one to one, text only): start one from a profile or from the new message screen, accept or
+  decline requests, reply, delete for both sides, self-destruct timers of the other side are honoured, and a key picture to
+  compare. Used on an iPhone 3GS with an official app; the key picture has not been compared yet.
+- Send photos and videos to view once or with a 3 to 60 second timer, and voice and round messages to play once, in private chats
+  with a person. Off for every new one; once sent, the app keeps no copy of it.
+
 ## 0.5.1 (2026-12-24)
 
 - Notifications of reactions: the account's own choice (everybody, contacts, nobody) can be seen and changed in the settings. When it is

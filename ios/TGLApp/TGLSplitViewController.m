@@ -3,6 +3,8 @@
 /* TGLSplitViewController.m */
 #import "TGLSplitViewController.h"
 #import "TGLConversationViewController.h"
+#import "TGLSecretChatViewController.h"
+#import "TGLSecretChats.h"
 #import "TGLTheme.h"
 #import "TGLWallpaper.h"
 #include "tgl_layout.h"
@@ -78,6 +80,7 @@ static __weak TGLSplitViewController *sCurrent;
     TGLPlaceholderViewController *_placeholder;
     UIView *_divider;
     TGLPeer *_shownPeer;
+    TGLSecretChatViewController *_secret;       /* instead of _chat */
     BOOL _hadRow;                 /* the chat on the right had a row in the list: losing it means it was deleted or left */
 }
 
@@ -171,13 +174,16 @@ static __weak TGLSplitViewController *sCurrent;
 /* The chat and any discussion pushed over it. */
 - (void)closeScreens
 {
-    for (UIViewController *vc in [_detail.viewControllers reverseObjectEnumerator])
+    for (UIViewController *vc in [_detail.viewControllers reverseObjectEnumerator]) {
         if ([vc isKindOfClass:[TGLConversationViewController class]]) [(TGLConversationViewController *)vc closeChat];
+        if ([vc isKindOfClass:[TGLSecretChatViewController class]]) [(TGLSecretChatViewController *)vc closeChat];
+    }
+    _secret = nil;
 }
 
 - (void)closeChat
 {
-    if (!_chat) return;
+    if (!_chat && !_secret) return;
     [self closeScreens];
     [self dismissSheet];
     _chat = nil;
@@ -189,9 +195,30 @@ static __weak TGLSplitViewController *sCurrent;
 
 /* Deleted here or elsewhere, left, or migrated: the row is gone from both lists (archived chats keep theirs). A contact never
  * written to has no row at all and stays. */
+- (int32_t)shownSecretID { return _secret.chatID; }
+
+- (void)showSecretChat:(int32_t)chatID
+{
+    [_master.view endEditing:YES];
+    if (_secret && _secret.chatID == chatID) {
+        [self dismissSheet];
+        if (_detail.topViewController != _secret) [_detail popToViewController:_secret animated:NO];
+        return;
+    }
+    [self closeScreens];
+    [self dismissSheet];
+    _chat = nil;
+    _shownPeer = nil;
+    _hadRow = NO;
+    _secret = [[TGLSecretChatViewController alloc] initWithChat:chatID];
+    [_detail setViewControllers:[NSArray arrayWithObject:_secret] animated:NO];
+    [[NSNotificationCenter defaultCenter] postNotificationName:TGLSplitSelectionDidChangeNotification object:self];
+}
+
 - (void)dialogsChanged
 {
     TGLChats *chats = [TGLChats sharedChats];
+    if (_secret && ![[TGLSecretChats shared] chatWithID:_secret.chatID]) { [self closeChat]; return; }
     if (!_shownPeer || !chats.dialogsLoaded) return;
     if ([chats dialogForPeer:_shownPeer]) _hadRow = YES;
     else if (_hadRow) [self closeChat];

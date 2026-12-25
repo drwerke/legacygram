@@ -41,7 +41,7 @@ LDID ?= $(TOOLCHAIN_PREFIX)ldid
 PYTHON ?= python3
 ARCHS ?= armv7 armv7s
 MINVER := 6.0
-VERSION := 0.5.1
+VERSION := 0.6.0
 
 APP_NAME := Legacygram
 SRC_DIR := TGLApp

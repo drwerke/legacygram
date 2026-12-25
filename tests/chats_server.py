@@ -1047,6 +1047,7 @@ class ChatConn(ls.Conn):
             raise RpcError(400, 'PEER_ID_INVALID')
         media, rid = q['media'], q['random_id']
         srv.sent_random_ids.append(rid)
+        srv.media_ttls.append(media.get('ttl_seconds'))        # every request, refused ones too
         if srv.media_errors:
             raise RpcError(400, srv.media_errors.pop(0))
         if media['_'] == 'inputMediaDocument':
@@ -1056,7 +1057,7 @@ class ChatConn(ls.Conn):
             srv.violation('sendMedia: media %s' % media['_'])
             raise RpcError(400, 'MEDIA_INVALID')
         if photo:
-            extra = [k for k in media if k not in ('_', 'file', 'flags') and media[k] not in (None, False, [], b'')]
+            extra = [k for k in media if k not in ('_', 'file', 'flags', 'ttl_seconds') and media[k] not in (None, False, [], b'')]
             if extra:
                 srv.violation('sendMedia: photo fields %s' % extra)
             if len(q['message'].encode() if isinstance(q['message'], str) else q['message']) > 4096:
@@ -1142,6 +1143,8 @@ class ChatConn(ls.Conn):
         ents = self.check_entities('sendMedia', q, q['message'])
         if ents:
             m['entities'] = ents
+        if media.get('ttl_seconds') is not None:                # echoed with the whole content: the client must drop it
+            m['media']['ttl_seconds'] = media['ttl_seconds']
         srv.random_seen[rid] = (key, m['id'])
         srv.media_calls.append((key, rid, f['id'], f['parts']))
         upd = srv.update_for_message(key, m)
@@ -1529,6 +1532,7 @@ class ChatsServer(ls.LoginServer):
         self.sent_photos = []           # every photo created by sendMedia: bytes, caption, size, the photo record
         self.media_calls = []           # (key, random_id, file_id, parts) of every sendMedia that created a message
         self.contents_calls = []        # (kind, [ids]) of every readMessageContents
+        self.media_ttls = []
         self.media_errors = []          # errors for the next sendMedia calls (after the random id was logged)
         self.stk_sets = []              # sticker sets: dict(id, access_hash, short, title, hash, docs, installed, thumb, masks, emojis)
         self.stk_recent, self.stk_faved = [], []

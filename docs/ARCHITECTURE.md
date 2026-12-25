@@ -34,6 +34,7 @@ between the device and Telegram. Telegram's official clients are used as protoco
 | Voice | `tgl_voice.c` | OGG/Opus muxer and hardened demuxer, streaming encoder, decoder with seek, Telegram waveform packing (libopus, fixed point). |
 | Emoji | `tgl_emoji.c`, `tgl_emoji_data.c` | UTS #51 cluster segmentation; says which clusters iOS 6 cannot draw so the app can use Twemoji pictures. See [EMOJI.md](EMOJI.md). |
 | Calls (signalling, network and audio; experimental) | `tgl_call.c`, `tgl_callsig.c`, `tgl_callmgr.c`, `tgl_call_emoji.c` | `phone.*` state machine, DH for the call key, encrypted signalling packets (tgcalls 7.0.0), the call manager (one call, busy, timeouts, media plug point), key-verification emoji. Network layer: `tgl_stun.c`, `tgl_ice.c` (ICE, TURN, reflector framing), `tgl_dtls.c` (DTLS 1.2, OpenSSL memory BIOs, needs libssl.a), `tgl_srtp.c`, `tgl_callnet.c` (UDP sockets, demux, RTP interface). Audio: `tgl_callaudio.c` (negotiation, Opus, RTP, owns the callnet), `tgl_jitter.c`, `tgl_resample.c`, `tgl_rtcp.c`, `tgl_ring.h` (lock-free ring); the app side is `TGLCallAudio.m` (voice-processing unit, session) and `TGLCalls.m`. See [CALLS.md](CALLS.md). |
+| Secret chats | `tgl_e2e.c`, `tgl_e2e_store.c`, `tgl_chats_e2e.inc` | The protocol with no network or files (keys, numbers, envelope, inner messages, re-keying, state as bytes); the sealed state file; the updates, qts queue and requests on the chat store. |
 | Address book | `tgl_book.c` | Opt-in contact sync in bounded batches; sealed local state. |
 | Cache | `tgl_cache.c` | AES-256-GCM sealed files (`LGC1`: nonce, ciphertext, tag; magic and context authenticated). |
 | Wake budget | `tgl_wakebudget.c` | Pure decision logic for background wakeups (below). |
@@ -130,6 +131,20 @@ The profile's photos, videos, files, voice messages, music and links come from `
 category, in memory only, not in the snapshot, freed when the profile closes. A message there is addressed by an index from
 `TGL_SHARED_BASE` up, so the media getters and the file-reference refresh work on it unchanged. Self-destructing media is not
 listed. Short updates carry no media object, so such a new message appears at the next load.
+
+## Secret chats
+
+`tgl_e2e.c` holds the whole state and is driven with time and randomness as arguments, so it is tested alone.
+`tgl_chats_e2e.inc` connects it to the chat store: `tgl_chats_e2e_enable(store, path)` loads or creates the file (never in
+`Library/Caches`: it cannot be rebuilt), updates only change memory, and `tgl_chats_e2e_sync` does the owed work in this order:
+catch up with `updates.getDifference` from the stored qts, save, `messages.receivedQueue`, then per chat the discards, accepts,
+re-keying, the send queue (one message at a time, saved before it leaves) and read receipts. The chat snapshot is not involved.
+The app (`TGLSecretChats`) enables the engine on the client thread and builds plain copies of what is shown for the main thread;
+no key crosses except the 36 bytes of the key picture, on demand. Reads, sends and deletes go through the same command queue as
+the rest, and the core's `needs_sync` makes the client loop send at once. The file is in Application Support
+(`secret-test.box` / `secret-prod.box`), excluded from backups and readable after the first unlock; every logout path removes it
+and its key. The screens are their own classes (`TGLSecretChatViewController` reuses the bubbles and input bar) with the pure parts
+(key picture, remaining time, order of the chat list) in `core/tgl_e2e_ui.c`.
 
 ## Background connection and the wake budget
 

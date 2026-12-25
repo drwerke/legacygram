@@ -16,4 +16,6 @@
 - (id)initPickerWithHandler:(void (^)(TGLPeer *peer))handler;
 /* Picker only (compose): adds "New group" and "New channel" rows on top. */
 - (void)setNewChatHandler:(void (^)(BOOL channel))handler;
+/* A third row, "New Secret Chat". Only together with the handler above. */
+- (void)setNewSecretHandler:(void (^)(void))handler;
 @end

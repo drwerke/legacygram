@@ -56,6 +56,7 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
  * when the snapshot could not keep it: then the message is failed and can only be deleted). While Pending the progress comes from
  * -uploadFractionForMessage:. After delivery the same message (same localID) has photoID and no local data. */
 @property (nonatomic, readonly) BOOL photoPending;
+@property (nonatomic, readonly) NSInteger sendTTL;      /* pending of ours: it will disappear (view once / timer) */
 @property (nonatomic, readonly, strong) NSData *photoLocalData;
 /* Voice messages: hasVoice = the file can be downloaded (or is still being sent); otherwise the message is a label only.
  * Duration in seconds (0 = unknown), size in bytes as announced, the waveform exactly as Telegram sends it (packed 5 bits, may be
@@ -133,6 +134,11 @@ typedef NS_ENUM(NSInteger, TGLSendState) { TGLSendStateNone = 0, TGLSendStatePen
 @property (nonatomic, readonly, copy) NSString *replyName, *replyText;
 /* Channels and supergroups: a deletion is always for everyone (there is only one choice). */
 @property (nonatomic, readonly) BOOL deleteForAllOnly;
+/* Secret chats (TGLSecretChats): when the text disappears (server seconds, 0: the timer has not started), its duration (0: it
+ * stays), and the mark drawn before the time, which the conversation keeps up to date. */
+@property (nonatomic, readonly) int64_t expireAt;
+@property (nonatomic, readonly) NSInteger timerSeconds;
+@property (nonatomic, copy) NSString *timeMark;
 @end
 
 @interface TGLDialog : NSObject
@@ -239,20 +245,21 @@ typedef void (^TGLChatsCompletion)(NSError *error);               /* main thread
  * the open chat and is uploaded by the client thread, one step per loop turn. The bytes are wiped from `ogg` once the core has its
  * own copy. Without an open chat nothing happens. */
 - (void)sendVoiceData:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave;
-- (void)sendVoiceData:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave replyTo:(int32_t)replyTo;
+/* ttl: view once (TGL_TTL_ONCE) or, for photos and videos, seconds; 0 = ordinary. If it cannot be honoured nothing is sent. */
+- (void)sendVoiceData:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave replyTo:(int32_t)replyTo ttl:(NSInteger)ttl;
 /* A sticker of the library (TGLStickerPanel) into the open chat. completion: an error when it could not even be queued. */
 - (void)sendSticker:(int64_t)docID replyTo:(int32_t)replyTo completion:(TGLChatsCompletion)completion;
 /* A prepared photo (JPEG without metadata, see TGLPhotoPrep) with an optional caption (at most 1024 characters): it appears at once as
  * pending in the open chat and is uploaded like a voice message. `jpeg` is wiped once the core has its own copy. Without an open
  * chat nothing happens. */
 - (void)sendPhotoJPEG:(NSMutableData *)jpeg caption:(NSString *)caption;
-- (void)sendPhotoJPEG:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo;
+- (void)sendPhotoJPEG:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo ttl:(NSInteger)ttl;
 /* Prepared TGLAlbumItems for the open chat as one album. */
 - (void)sendAlbum:(NSArray *)items caption:(NSString *)caption replyTo:(int32_t)replyTo completion:(void (^)(NSError *error))completion;
 
 /* A video or round video message produced by TGLVideoPrep: its file is handed over (deleted once sent, on cancel, on failure to
  * queue). Shown at once as a pending bubble with progress, like a photo. */
-- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo;
+- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo ttl:(NSInteger)ttl;
 /* The localized reason why a message failed, when the server gave one (forbidden, dimensions, ...); nil otherwise. */
 - (NSString *)failureReasonForMessage:(TGLMessage *)message;
 /* 0..1 for a voice message that is being uploaded, -1 for any other message. */

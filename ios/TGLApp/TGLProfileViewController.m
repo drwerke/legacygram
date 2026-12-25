@@ -18,13 +18,14 @@
 #import "TGLCalls.h"
 #import "TGLSharedViewController.h"
 #import <QuartzCore/QuartzCore.h>
+#import "TGLSecretViews.h"
 
 enum { kSheetPhone = 1, kSheetMute, kSheetDelete };
 enum { kAlertPlain = 0, kAlertNeedsNet };
 
 typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     TGLRowPhone, TGLRowUsername, TGLRowAbout, TGLRowInvite, TGLRowMembers, TGLRowOnline, TGLRowCommon,
-    TGLRowSend, TGLRowMute, TGLRowAdd, TGLRowDelete, TGLRowCall, TGLRowStrip, TGLRowShared, TGLRowSearch, TGLRowManage
+    TGLRowSend, TGLRowMute, TGLRowAdd, TGLRowDelete, TGLRowCall, TGLRowStrip, TGLRowShared, TGLRowSearch, TGLRowManage, TGLRowSecret
 };
 
 /* A cell with a small blue caption and a value below it that may wrap over many lines (a bio). */
@@ -376,6 +377,8 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     if (p.info) [actions addObject:[self rowKind:TGLRowSearch caption:NSLocalizedString(@"profile.search", nil) value:nil]];
     if (user && !me && !p.isBot && !p.isDeleted && [[TGLCalls shared] canCallPeer:_peer])
         [actions addObject:[self rowKind:TGLRowCall caption:NSLocalizedString(@"profile.voicecall", nil) value:nil]];
+    if (user && !me && p.info && !p.isBot && !p.isDeleted)
+        [actions addObject:[self rowKind:TGLRowSecret caption:NSLocalizedString(@"secret.start", nil) value:nil]];
     if (!me && p.info) [actions addObject:[self rowKind:TGLRowMute caption:NSLocalizedString(@"profile.notifications", nil)
                                                   value:p.info.muted ? NSLocalizedString(@"profile.muted", nil) : NSLocalizedString(@"profile.unmuted", nil)]];
     if (user && !me && !p.isBot && !p.isDeleted) {
@@ -510,6 +513,7 @@ typedef NS_ENUM(NSInteger, TGLProfileRowKind) {
     case TGLRowSearch:   [self searchTapped]; break;
     case TGLRowManage:   [self.navigationController pushViewController:[[TGLManageViewController alloc] initWithPeer:_peer] animated:YES]; break;
     case TGLRowCall:     [[TGLCalls shared] startCallToPeer:_peer]; break;
+    case TGLRowSecret:   TGLSecretStart(_peer.peerID, self.navigationController); break;
     case TGLRowMute:     [self muteTapped]; break;
     case TGLRowAdd:      [self addTapped]; break;
     case TGLRowDelete:   [self deleteTapped]; break;

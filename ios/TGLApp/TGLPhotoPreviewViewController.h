@@ -8,7 +8,8 @@
 @class TGLPhotoPreviewViewController;
 @protocol TGLPhotoPreviewDelegate <NSObject>
 /* Send was tapped: `jpeg` now belongs to the delegate (wipe it after use); caption may be empty. The delegate dismisses the screen. */
-- (void)photoPreview:(TGLPhotoPreviewViewController *)preview didConfirmJPEG:(NSMutableData *)jpeg caption:(NSString *)caption;
+- (void)photoPreview:(TGLPhotoPreviewViewController *)preview didConfirmJPEG:(NSMutableData *)jpeg caption:(NSString *)caption
+                 ttl:(NSInteger)ttl;                          /* view once / timer (TGLOnceButton), 0 = an ordinary photo */
 /* Cancel was tapped (the JPEG has been wiped). The delegate dismisses the screen. */
 - (void)photoPreviewDidCancel:(TGLPhotoPreviewViewController *)preview;
 @end
@@ -16,6 +17,7 @@
 @interface TGLPhotoPreviewViewController : UIViewController <UITextFieldDelegate>
 @property (nonatomic, weak) id<TGLPhotoPreviewDelegate> delegate;
 - (id)initWithJPEG:(NSMutableData *)jpeg;
+@property (nonatomic) BOOL allowsOnce;           /* set before presenting: the chat takes disappearing media */
 /* Wipes the picture and the caption (logout, server switch, chat closed). */
 - (void)discard;
 @end

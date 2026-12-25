@@ -9,12 +9,14 @@
 @class TGLVideoPreviewViewController;
 @protocol TGLVideoPreviewDelegate <NSObject>
 /* The video and its file are the delegate's from here. The delegate dismisses the screen. */
-- (void)videoPreview:(TGLVideoPreviewViewController *)preview didPrepare:(TGLOutVideo *)video caption:(NSString *)caption;
+- (void)videoPreview:(TGLVideoPreviewViewController *)preview didPrepare:(TGLOutVideo *)video caption:(NSString *)caption
+                 ttl:(NSInteger)ttl;                          /* view once / timer (TGLOnceButton), 0 = an ordinary video */
 - (void)videoPreviewDidCancel:(TGLVideoPreviewViewController *)preview;
 @end
 
 @interface TGLVideoPreviewViewController : UIViewController <UITextFieldDelegate>
 @property (nonatomic, weak) id<TGLVideoPreviewDelegate> delegate;
 - (id)initWithURL:(NSURL *)url;
+@property (nonatomic) BOOL allowsOnce;           /* set before presenting: the chat takes disappearing media */
 - (void)discard;                /* logout, chat closed: stops the compression, deletes the picked file */
 @end

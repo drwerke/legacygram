@@ -1001,3 +1001,57 @@
 "gif.error" = "The GIFs could not be loaded.";
 "gif.forbidden" = "GIFs cannot be sent in this chat.";
 "gif.notice" = "Searches are sent to the @%@ bot.";
+
+/* Secret chats */
+"secret.new" = "New Secret Chat";
+"secret.start" = "Start Secret Chat";
+"secret.starting" = "Creating the key…";
+"secret.start.failed" = "The secret chat could not be started";
+"secret.a11y.chat" = "Secret chat";
+"secret.title.sub" = "secret chat";
+"secret.typing" = "typing…";
+"secret.state.waiting" = "Waiting for %@ to come online…";
+"secret.state.requested" = "%@ wants to start a secret chat";
+"secret.state.accepting" = "Accepting the chat with %@…";
+"secret.state.ready" = "No messages yet";
+"secret.state.ended" = "Secret chat ended";
+"secret.accept" = "Accept";
+"secret.decline" = "Decline";
+"secret.end" = "End secret chat";
+"secret.end.explain" = "The chat and its messages are deleted from this device and no more messages can be sent in it.";
+"secret.delete.explain" = "The message is deleted on both sides.";
+"secret.delete.both" = "Delete for both";
+"secret.unsupported" = "This message is not supported by Legacygram yet";
+"secret.list.screenshot" = "Screenshot taken";
+"secret.list.timer" = "Self-destruct timer changed";
+"secret.screenshot" = "%@ took a screenshot";
+"secret.screenshot.you" = "You took a screenshot";
+"secret.timer.set" = "%@ set the self-destruct timer to %@";
+"secret.timer.youset" = "You set the self-destruct timer to %@";
+"secret.timer.off" = "%@ disabled the self-destruct timer";
+"secret.timer.youoff" = "You disabled the self-destruct timer";
+"secret.time.s" = "%d s";
+"secret.time.m" = "%d min";
+"secret.time.h" = "%d h";
+"secret.time.d" = "%d d";
+"secret.time.w" = "%d wk";
+"secret.info.title" = "Info";
+"secret.info.timer" = "Self-destruct timer: %@";
+"secret.key.title" = "Encryption Key";
+"secret.key.a11y" = "Picture of the encryption key";
+"secret.key.explain" = "Compare this picture and these numbers with the ones on %@’s screen. If they are the same, nobody stands between you and %@.";
+"secret.unreadable.title" = "Secret chats cannot be read";
+"secret.unreadable.text" = "The secret chats saved on this device cannot be opened. Starting again deletes them for good.";
+"secret.unreadable.reset" = "Start again";
+"secret.unreadable.later" = "Not now";
+"notify.secret.message" = "New secret message";
+"notify.secret.request" = "New secret chat request";
+"diag.e2e" = "Secret chats, refused packets by reason";
+"diag.e2e.ended" = "Secret chats ended, by reason";
+
+/* view once and timed media: the button on the preview and while recording, its choices */
+"once.off" = "Off";
+"once.once" = "View once";
+"once.seconds" = "%ld seconds";
+"once.a11y" = "View once or timer";
+"once.failed" = "The disappearing message could not be prepared. Nothing was sent.";

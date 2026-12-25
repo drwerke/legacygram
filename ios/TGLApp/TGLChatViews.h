@@ -138,7 +138,8 @@ UIImage *TGLVideoGlyph(BOOL unplayable);
 @class TGLMicButton;
 @protocol TGLMicButtonDelegate <NSObject>
 - (void)micButtonDidBegin:(TGLMicButton *)button;
-- (void)micButton:(TGLMicButton *)button didMoveBy:(CGFloat)dx;                     /* horizontal distance from the first touch, negative = left */
+/* dx: horizontal distance from the first touch, negative = left; at: where the finger is, in the window. */
+- (void)micButton:(TGLMicButton *)button didMoveBy:(CGFloat)dx at:(CGPoint)point;
 - (void)micButtonDidEnd:(TGLMicButton *)button systemCancelled:(BOOL)cancelled;     /* finger lifted (or the system took the touch away) */
 @end
 @interface TGLMicButton : UIButton
@@ -166,6 +167,8 @@ UIImage *TGLVideoGlyph(BOOL unplayable);
 - (void)setRecordingElapsedMs:(NSInteger)ms;
 - (void)setSlideOffset:(CGFloat)dx;                                 /* dx <= 0: the finger's distance to the left */
 @property (nonatomic, copy) NSString *blockedText;                  /* non-nil: show this instead of the field */
+/* Only text goes into this chat (secret chats): no microphone, stickers or paperclip. */
+@property (nonatomic) BOOL textOnly;
 /* Editing a message: a bar above the field ("Edit message", the original text, a cancel cross) and the Send button reads as a
  * confirmation. nil: normal. */
 @property (nonatomic, copy) NSString *editText;

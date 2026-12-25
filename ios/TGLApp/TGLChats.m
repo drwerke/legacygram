@@ -17,6 +17,7 @@
 #include "tgl_gif.h"
 #include "tgl_media.h"
 #import "TGLSecretMedia.h"
+#import "TGLSecretChats.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -108,6 +109,7 @@ static NSString *TGLStrN(const char *s)
 @property (nonatomic, readwrite, strong) NSData *photoThumb;
 @property (nonatomic, readwrite) BOOL hasVoice, voiceUnread, photoPending;
 @property (nonatomic, readwrite, strong) NSData *photoLocalData;
+@property (nonatomic, readwrite) NSInteger sendTTL;
 @property (nonatomic, readwrite) NSInteger voiceDuration, voiceSize;
 @property (nonatomic, readwrite, copy) NSData *voiceWave;
 @property (nonatomic, readwrite) BOOL hasVideo, videoRound, videoThumbDownload;
@@ -135,13 +137,20 @@ static NSString *TGLStrN(const char *s)
 @property (nonatomic, readwrite) int64_t groupedID;
 @property (nonatomic, readwrite) NSInteger replyState;
 @property (nonatomic, readwrite, copy) NSString *replyName, *replyText;
+@property (nonatomic, readwrite) int64_t expireAt;
+@property (nonatomic, readwrite) NSInteger timerSeconds;
+@end
+
+@implementation TGLSecretMessageSpec
+@synthesize number, replyNumber, randomID, date, expireAt, ttl, replyState, outgoing, read, service, pending, failed, canCopy, reply;
+@synthesize text, preview, replyName, replyText, entities;
 @end
 
 @implementation TGLMessage
 @synthesize messageID, localID, outgoing, read, edited, service, sendState, fromID, fromName, displayText, stableKey, caption, hasPhoto,
     photoID, photoWidth, photoHeight, photoThumb;
 @synthesize secret, secretExpired, secretKind, secretTTL;
-@synthesize hasVoice, voiceUnread, voiceDuration, voiceSize, voiceWave, photoPending, photoLocalData;
+@synthesize hasVoice, voiceUnread, voiceDuration, voiceSize, voiceWave, photoPending, photoLocalData, sendTTL;
 @synthesize gifSavable, gifID, hasGif, gifImage, gifDownload, gifThumbDownload, gifWidth, gifHeight, gifSize, gifThumb;
 @synthesize hasVideo, videoRound, videoThumbDownload, videoDuration, videoSize, videoWidth, videoHeight, videoMime, videoThumb;
 @synthesize hasImage, imageDownload, imageUnreadable, imageThumbDownload, imageWidth, imageHeight, imageSize, imageThumb, fileName, hasFile, fileSize, fileMime;
@@ -149,6 +158,38 @@ static NSString *TGLStrN(const char *s)
 @synthesize displayEntities, entities, maskedText, reactions, canListReactions, markup, botName, poll, threadInfo;
 @synthesize forwarded, hasEntities, canCopy, canEdit, canDeleteForMe, canDeleteForAll, canForward, deleteForAllOnly, forwardName;
 @synthesize groupedID, canReply, replyToID, replyState, replyName, replyText;
+@synthesize expireAt, timerSeconds, timeMark;
+
++ (TGLMessage *)secretMessage:(TGLSecretMessageSpec *)p
+{
+    TGLMessage *m = [[TGLMessage alloc] init];
+    m.messageID = p.number;
+    m.localID = p.randomID;
+    m->_timestamp = p.date;
+    m.outgoing = p.outgoing;
+    m.read = p.read;
+    m.service = p.service;
+    m.sendState = p.pending ? TGLSendStatePending : p.failed ? TGLSendStateFailed : TGLSendStateNone;
+    m.fromName = @"";
+    m.forwardName = @"";
+    m.displayText = p.text;
+    m.entities = p.entities;
+    m.displayEntities = p.entities;
+    m.maskedText = p.preview;
+    m.stableKey = [NSString stringWithFormat:@"s%lld", p.randomID];
+    m.canCopy = p.canCopy;
+    m.canDeleteForAll = !p.service;
+    m.canReply = !p.service;
+    if (p.reply) {
+        m.replyToID = p.replyNumber ? p.replyNumber : INT32_MAX;          /* gone: a quote that says so */
+        m.replyState = p.replyState;
+        m.replyName = p.replyName;
+        m.replyText = p.replyText;
+    }
+    m.expireAt = p.expireAt;
+    m.timerSeconds = p.ttl;
+    return m;
+}
 
 - (NSTimeInterval)timestamp { return _timestamp; }
 - (NSDate *)date { return [NSDate dateWithTimeIntervalSince1970:_timestamp]; }
@@ -762,6 +803,7 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
             size_t jn = 0;
             m.hasPhoto = YES;
             m.photoPending = YES;
+            m.sendTTL = v->send_ttl;
             m.videoRound = v->kind == TGL_MSG_ROUND_VIDEO;
             m.photoWidth = v->photo_w;
             m.photoHeight = v->photo_h;
@@ -1094,6 +1136,9 @@ static NSInteger TGLReplyInfo(tgl_chats *store, int replyID, NSString **name, NS
     archivePresent = _archivePresent, archiveUnread = _archiveUnread, openPeer = _openPeer, messages = _messages, historyLoaded = _historyLoaded,
     historyComplete = _historyComplete, contacts = _contacts, contactsLoaded = _contactsLoaded, openInfo = _openInfo,
     selfPhotoID = _selfPhotoID, openThread = _openThread;
+
+/* The secret chats count in the badges like the others. */
+- (NSInteger)totalUnread { return _totalUnread + [[TGLSecretChats shared] totalUnread]; }
 
 + (TGLChats *)sharedChats
 {
@@ -1441,42 +1486,42 @@ static TGLPeer *TGLPeerFromResult(NSInteger type, int64_t peerID)
 
 - (void)sendVoiceData:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave
 {
-    [self sendVoiceData:ogg durationMs:durationMs waveform:wave replyTo:0];
+    [self sendVoiceData:ogg durationMs:durationMs waveform:wave replyTo:0 ttl:0];
 }
 
-- (void)sendVoiceData:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave replyTo:(int32_t)replyTo
+- (void)sendVoiceData:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave replyTo:(int32_t)replyTo ttl:(NSInteger)ttl
 {
     TGLPeer *p = _openPeer;
     if (!p || [ogg length] == 0) {
         if (ogg) memset([ogg mutableBytes], 0, [ogg length]);
         return;
     }
-    [[TGLClient sharedClient] sendVoice:ogg durationMs:durationMs waveform:wave replyTo:replyTo peerType:p.type peerID:p.peerID generation:_generation];
+    [[TGLClient sharedClient] sendVoice:ogg durationMs:durationMs waveform:wave replyTo:replyTo ttl:ttl peerType:p.type peerID:p.peerID generation:_generation];
 }
 
 - (void)sendPhotoJPEG:(NSMutableData *)jpeg caption:(NSString *)caption
 {
-    [self sendPhotoJPEG:jpeg caption:caption replyTo:0];
+    [self sendPhotoJPEG:jpeg caption:caption replyTo:0 ttl:0];
 }
 
-- (void)sendPhotoJPEG:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo
+- (void)sendPhotoJPEG:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo ttl:(NSInteger)ttl
 {
     TGLPeer *p = _openPeer;
     if (!p || [jpeg length] == 0) {
         if (jpeg) memset([jpeg mutableBytes], 0, [jpeg length]);
         return;
     }
-    [[TGLClient sharedClient] sendPhoto:jpeg caption:caption ? caption : @"" replyTo:replyTo peerType:p.type peerID:p.peerID generation:_generation];
+    [[TGLClient sharedClient] sendPhoto:jpeg caption:caption ? caption : @"" replyTo:replyTo ttl:ttl peerType:p.type peerID:p.peerID generation:_generation];
 }
 
-- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo
+- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo ttl:(NSInteger)ttl
 {
     TGLPeer *p = _openPeer;
     if (!p) {
         [TGLSendFiles remove:video.path];
         return;
     }
-    [[TGLClient sharedClient] sendVideo:video caption:caption ? caption : @"" replyTo:replyTo peerType:p.type peerID:p.peerID generation:_generation];
+    [[TGLClient sharedClient] sendVideo:video caption:caption ? caption : @"" replyTo:replyTo ttl:ttl peerType:p.type peerID:p.peerID generation:_generation];
 }
 
 - (void)sendAlbum:(NSArray *)items caption:(NSString *)caption replyTo:(int32_t)replyTo completion:(void (^)(NSError *))completion
@@ -1513,7 +1558,7 @@ static TGLPeer *TGLPeerFromResult(NSInteger type, int64_t peerID)
         if (m.localID == 0 || !m.hasPhoto) continue;
         k = [NSNumber numberWithLongLong:m.localID];
         if (m.photoPending) {
-            if ([m.photoLocalData length]) [seen setObject:m.photoLocalData forKey:k];
+            if ([m.photoLocalData length] && !m.sendTTL) [seen setObject:m.photoLocalData forKey:k];
         } else if (m.photoID != 0) {
             NSData *d = [_sentPhotos objectForKey:k];
             if (d) [[TGLImages sharedImages] seedPhotoID:m.photoID jpeg:d];           /* delivered: the picture is already here */

@@ -198,7 +198,7 @@ typedef NS_ENUM(NSInteger, TGLCallCommand) { TGLCallCmdStart, TGLCallCmdAccept, 
  * `ogg` is wiped after the core copied it. The upload then proceeds on the client thread, ONE step per loop turn, so that messages,
  * notifications and other commands are never starved; it carries on while the app is in the active phase of the background and
  * otherwise waits for the foreground; a lost connection resumes it; the random id never changes (no duplicates). */
-- (void)sendVoice:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave replyTo:(int32_t)replyTo
+- (void)sendVoice:(NSMutableData *)ogg durationMs:(NSInteger)durationMs waveform:(NSData *)wave replyTo:(int32_t)replyTo ttl:(NSInteger)ttl
         peerType:(NSInteger)peerType peerID:(int64_t)peerID generation:(NSUInteger)generation;
 
 /* A text message for the open chat that answers message replyTo of that chat (0: no reply): a local command like Send; the reply is kept
@@ -208,7 +208,7 @@ typedef NS_ENUM(NSInteger, TGLCallCommand) { TGLCallCmdStart, TGLCallCmdAccept, 
 /* A prepared photo (JPEG without metadata from TGLPhotoPrep) for the open chat, same pipeline as sendVoice: pending at once, uploaded
  * one step per loop turn (continues in the active phase of the background, otherwise resumes in the foreground), the same random id
  * on every retry. `jpeg` is wiped after the core copied it. caption: may be empty, at most 1024 characters. */
-- (void)sendPhoto:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+- (void)sendPhoto:(NSMutableData *)jpeg caption:(NSString *)caption replyTo:(int32_t)replyTo ttl:(NSInteger)ttl peerType:(NSInteger)peerType
           peerID:(int64_t)peerID generation:(NSUInteger)generation;
 /* Prepared TGLAlbumItems for the open chat, sent as one album (a lone item as an ordinary photo or video). All become pending or
  * none does; the items are the client's from here. */
@@ -218,7 +218,7 @@ typedef NS_ENUM(NSInteger, TGLCallCommand) { TGLCallCmdStart, TGLCallCmdAccept, 
  * completion: an error when it could not even become a pending message. */
 - (void)sendFile:(TGLOutFile *)file caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
           peerID:(int64_t)peerID completion:(TGLChatOpCompletion)completion;
-- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo peerType:(NSInteger)peerType
+- (void)sendVideo:(TGLOutVideo *)video caption:(NSString *)caption replyTo:(int32_t)replyTo ttl:(NSInteger)ttl peerType:(NSInteger)peerType
           peerID:(int64_t)peerID generation:(NSUInteger)generation;
 
 /* ---- stickers ---- */

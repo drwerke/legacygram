@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Legacygram contributors */
 #import "TGLVideoPreviewViewController.h"
+#import "TGLOnceButton.h"
 #import "TGLSendFiles.h"
 #import "TGLFormat.h"
 #import <AVFoundation/AVFoundation.h>
@@ -25,8 +26,10 @@
     NSString *_infoText;
     CGFloat _kbHeight;
     BOOL _done;
+    TGLOnceButton *_once;
+    NSInteger _ttl;                               /* kept while the view is unloaded */
 }
-@synthesize delegate;
+@synthesize delegate, allowsOnce;
 
 - (id)initWithURL:(NSURL *)url
 {
@@ -90,6 +93,12 @@
     _field.delegate = self;
     _field.text = _caption;
     [_bar addSubview:_field];
+    if (allowsOnce) {
+        _once = [[TGLOnceButton alloc] initWithFrame:CGRectZero];
+        _once.ttl = _ttl;
+        _once.enabled = !_prep;
+        [_bar addSubview:_once];
+    }
     [v addSubview:_bar];
     self.view = v;
     _imageView.image = _still;
@@ -98,6 +107,9 @@
 
 - (void)viewDidUnload
 {
+    if (_once) _ttl = _once.ttl;
+    [_once dismissChoices];
+    _once = nil;
     _imageView = nil; _play = nil; _info = nil; _field = nil; _bar = nil; _progress = nil; _layer = nil;
     [super viewDidUnload];
 }
@@ -159,7 +171,8 @@
     CGFloat bottom = b.size.height - _kbHeight, h = bottom - 48;
     [super viewDidLayoutSubviews];
     _bar.frame = CGRectMake(0, bottom - 48, b.size.width, 48);
-    _field.frame = CGRectMake(8, 8, b.size.width - 16, 32);
+    _field.frame = CGRectMake(8, 8, b.size.width - 16 - (_once ? TGL_ONCE_SIDE + 8 : 0), 32);
+    _once.frame = CGRectMake(b.size.width - 8 - TGL_ONCE_SIDE, 8, TGL_ONCE_SIDE, TGL_ONCE_SIDE);
     _imageView.frame = CGRectMake(0, 0, b.size.width, h);
     _layer.frame = _imageView.frame;
     _play.frame = CGRectMake(floor(b.size.width / 2 - 30), floor(h / 2 - 30), 60, 60);
@@ -214,6 +227,7 @@
     _progress.hidden = YES;
     _play.hidden = NO;
     _field.enabled = YES;
+    _once.enabled = YES;
     _info.text = _infoText;
     self.navigationItem.rightBarButtonItem.enabled = YES;
 }
@@ -232,6 +246,9 @@
     [self stopPlaying];
     _play.hidden = YES;
     _field.enabled = NO;
+    if (_once) _ttl = _once.ttl;                   /* the choice as it was when Send was tapped */
+    [_once dismissChoices];
+    _once.enabled = NO;
     self.navigationItem.rightBarButtonItem.enabled = NO;
     _info.text = NSLocalizedString(@"video.compressing", nil);
     _progress.progress = 0;
@@ -251,13 +268,14 @@
         }
         NSString *c = [(s->_caption ? s->_caption : @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         [s discard];
-        [s->delegate videoPreview:s didPrepare:video caption:c];
+        [s->delegate videoPreview:s didPrepare:video caption:c ttl:s->_ttl];
     }];
 }
 
 - (void)discard
 {
     _done = YES;
+    [_once dismissChoices];
     [_prep cancel];
     _prep = nil;
     [_timer invalidate];

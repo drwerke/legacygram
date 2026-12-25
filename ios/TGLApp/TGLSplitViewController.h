@@ -24,6 +24,9 @@ extern NSString *const TGLSplitSelectionDidChangeNotification;
 + (TGLSplitViewController *)current;
 /* Every "open this chat" goes through here: YES when the split took it, NO when the caller has to push as on a phone. */
 + (BOOL)showPeer:(TGLPeer *)peer;
+/* The same for a secret chat; shownSecretID is 0 when something else is on the right. */
+@property (nonatomic, readonly) int32_t shownSecretID;
+- (void)showSecretChat:(int32_t)chatID;
 @end
 
 /* A form sheet with its own navigation bar. A screen without a left button of its own gets "Done". */
